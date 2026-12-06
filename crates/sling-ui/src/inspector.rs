@@ -13,7 +13,7 @@ use crate::{
     launcher::SlingLauncher,
     model::{ActionEntry, AppActionKind, UiItem},
     theme::Palette,
-    widgets::{app_squircle, flag_chip, kbd_cap, meta_row, source_badge},
+    widgets::{app_icon_view, flag_chip, kbd_cap, meta_row, source_badge},
 };
 
 pub fn render_inspector(
@@ -76,7 +76,8 @@ pub fn render_inspector(
                     h_flex()
                         .gap(px(11.0))
                         .items_center()
-                        .child(app_squircle(
+                        .child(app_icon_view(
+                            item.icon_path.as_ref(),
                             item.icon,
                             item.gradient,
                             px(42.0),
@@ -124,7 +125,12 @@ pub fn render_inspector(
                 .child(
                     v_flex()
                         .gap(px(9.0))
-                        .child(meta_row("来源类型", item.source.label_zh(), false, p))
+                        .child(meta_row(
+                            "来源 / 分类",
+                            format!("{} · {}", item.source.label_zh(), item.category),
+                            false,
+                            p,
+                        ))
                         .child(meta_row("主程序", item.executable.clone(), true, p))
                         .child(meta_row(
                             "工作目录 (CWD)",

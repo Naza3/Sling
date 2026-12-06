@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use sling_core::{AppId, ScoreBreakdown, SourceKind};
-use sling_engine::IndexedApp;
+use sling_engine::{IndexedApp, SlingEngine};
 
 pub const RESCAN_COMMAND_ID: &str = "cmd::rescan";
 
@@ -64,11 +64,13 @@ pub struct UiItem {
     pub executable: String,
     pub target_path: PathBuf,
     pub working_dir: String,
+    pub working_dir_path: PathBuf,
     pub version: String,
+    pub category: String,
+    pub custom_aliases: Vec<String>,
     pub aliases_display: String,
-    pub aliases: Vec<String>,
-    pub tags: Vec<String>,
     pub icon: IconName,
+    pub icon_path: Option<PathBuf>,
     pub gradient: (u32, u32),
     pub pinned: bool,
     pub launches: u32,
@@ -79,7 +81,7 @@ pub struct UiItem {
 }
 
 impl UiItem {
-    pub fn from_indexed(app: &IndexedApp) -> Self {
+    pub fn from_indexed(app: &IndexedApp, engine: &SlingEngine) -> Self {
         let name = app.display_name().to_string();
         let executable = app
             .entry
@@ -88,11 +90,16 @@ impl UiItem {
             .and_then(|n| n.to_str())
             .map(str::to_string)
             .unwrap_or_else(|| app.entry.target_path.display().to_string());
-        let working_dir = app.effective_working_dir().display().to_string();
+        let working_dir_path = app.effective_working_dir().to_path_buf();
+        let working_dir = if working_dir_path.as_os_str().is_empty() {
+            "—".to_string()
+        } else {
+            working_dir_path.display().to_string()
+        };
 
         let mut aliases = app.entry.aliases.clone();
         for a in &app.custom_aliases {
-            if !aliases.contains(a) {
+            if !aliases.iter().any(|x| x.eq_ignore_ascii_case(a)) {
                 aliases.push(a.clone());
             }
         }
@@ -103,6 +110,7 @@ impl UiItem {
         };
 
         let (icon, gradient) = visual_for(app.entry.source, &name, &executable);
+        let icon_path = engine.cached_icon_path(&app.entry);
         let last_used = match app.last_launched_at {
             Some(_) => "近期使用".to_string(),
             None => "尚未启动".to_string(),
@@ -117,11 +125,16 @@ impl UiItem {
             executable,
             target_path: app.entry.target_path.clone(),
             working_dir,
+            working_dir_path,
             version: app.entry.version.clone().unwrap_or_else(|| "—".to_string()),
+            category: app
+                .effective_category()
+                .unwrap_or(app.entry.source.label_zh())
+                .to_string(),
+            custom_aliases: app.custom_aliases.clone(),
             aliases_display,
-            aliases,
-            tags: app.entry.tags.clone(),
             icon,
+            icon_path,
             gradient,
             pinned: app.pinned,
             launches: app.launch_count,
@@ -140,24 +153,19 @@ impl UiItem {
                 "Sling Command · 刷新开始菜单 / UWP / Scoop 与 {root_count} 个便携目录"
             ),
             description:
-                "立即在后台重新扫描全部已配置目录并刷新 SQLite 缓存（保留全部置顶与隐藏设置）。"
+                "立即在后台重新扫描全部已配置目录并刷新 SQLite 缓存（保留全部置顶、别名与隐藏设置）。"
                     .into(),
             source: SourceKind::Command,
             executable: "sling://rescan".into(),
             target_path: PathBuf::from("sling://rescan"),
             working_dir: "—".into(),
+            working_dir_path: PathBuf::new(),
             version: "Built-in".into(),
+            category: "命令".into(),
+            custom_aliases: vec![],
             aliases_display: "rescan, scan, refresh, 扫描, 刷新".into(),
-            aliases: vec![
-                "rescan".into(),
-                "scan".into(),
-                "refresh".into(),
-                "sx".into(),
-                "扫描".into(),
-                "刷新".into(),
-            ],
-            tags: vec!["command".into(), "index".into()],
             icon: IconName::Zap,
+            icon_path: None,
             gradient: (0xA855F7FF, 0x7E22CEFF),
             pinned: false,
             launches: 0,
@@ -168,55 +176,18 @@ impl UiItem {
         }
     }
 
-    pub fn match_score(&self, query: &str) -> Option<i32> {
+    pub fn matches_builtin_command(&self, query: &str) -> bool {
         let q = query.trim().to_lowercase();
         if q.is_empty() {
-            let pin_bonus = if self.pinned { 500 } else { 0 };
-            return Some(pin_bonus + self.launches as i32);
+            return true;
         }
-
-        let name_l = self.name.to_lowercase();
-        let sub_l = self.subtitle.to_lowercase();
-        let exe_l = self.executable.to_lowercase();
-
-        let best = if name_l == q {
-            Some(1000)
-        } else if name_l.starts_with(&q) {
-            Some(860 - (name_l.len() as i32 - q.len() as i32).min(80))
-        } else if self
-            .aliases
-            .iter()
-            .any(|a| a.to_lowercase().starts_with(&q))
-        {
-            Some(820)
-        } else if let Some(pos) = name_l.find(&q) {
-            Some(740 - (pos as i32 * 4).min(120))
-        } else if exe_l.contains(&q) {
-            Some(660)
-        } else if self.aliases.iter().any(|a| a.to_lowercase().contains(&q)) {
-            Some(640)
-        } else if self.tags.iter().any(|t| t.to_lowercase().contains(&q)) {
-            Some(600)
-        } else if sub_l.contains(&q) || self.description.to_lowercase().contains(&q) {
-            Some(520)
-        } else if is_subsequence(&q, &name_l) {
-            Some(460)
-        } else {
-            None
-        };
-
-        best.map(|s| s + (self.launches as i32).min(120) + if self.pinned { 40 } else { 0 })
+        let hay = format!(
+            "{} {}",
+            self.name.to_lowercase(),
+            self.aliases_display.to_lowercase()
+        );
+        hay.contains(&q)
     }
-}
-
-fn is_subsequence(needle: &str, haystack: &str) -> bool {
-    let mut h_chars = haystack.chars();
-    for nc in needle.chars() {
-        if !h_chars.any(|hc| hc == nc) {
-            return false;
-        }
-    }
-    true
 }
 
 fn visual_for(source: SourceKind, name: &str, exe: &str) -> (IconName, (u32, u32)) {
@@ -286,6 +257,7 @@ pub enum AppActionKind {
     OpenFolder,
     CopyPath,
     TogglePin,
+    EditMetadata,
     HideFromIndex,
 }
 
@@ -343,6 +315,13 @@ pub fn actions_for(item: &UiItem) -> Vec<ActionEntry> {
             },
             shortcut: "Ctrl+P",
             icon: IconName::Pin,
+            destructive: false,
+        });
+        actions.push(ActionEntry {
+            kind: AppActionKind::EditMetadata,
+            label: "编辑别名与分类".to_string(),
+            shortcut: "Ctrl+E",
+            icon: IconName::Pencil,
             destructive: false,
         });
         actions.push(ActionEntry {

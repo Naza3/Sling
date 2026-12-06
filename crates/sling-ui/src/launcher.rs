@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui_kit::{
@@ -15,14 +16,15 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use sling_core::{SourceKind, StorageMode};
+use sling_core::{AppExecutor, AppId, LaunchSpec, SourceKind, StorageMode};
 use sling_engine::{IndexSnapshot, SlingEngine, eval_quick_calc};
 
 use crate::{
+    editor_modal::{MetadataEditorState, render_metadata_editor},
     inspector::{render_actions_popover, render_inspector},
     model::{ActionEntry, AppActionKind, FilterTab, RESCAN_COMMAND_ID, UiItem, actions_for},
     theme::Palette,
-    widgets::{app_squircle, footer_hint, kbd_cap, source_badge},
+    widgets::{app_icon_view, app_squircle, footer_hint, highlighted_label, kbd_cap, source_badge},
 };
 
 const MAX_RENDERED_ITEMS: usize = 80;
@@ -40,6 +42,10 @@ actions!(
         ToggleInspector,
         TogglePin,
         ToggleTheme,
+        EditMetadata,
+        OpenFolderAction,
+        HideAppAction,
+        CopyPathAction,
         QuitApp,
     ]
 );
@@ -49,6 +55,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", SelectUp, Some("SlingLauncher")),
         KeyBinding::new("down", SelectDown, Some("SlingLauncher")),
         KeyBinding::new("ctrl-p", TogglePin, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-e", EditMetadata, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-o", OpenFolderAction, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-h", HideAppAction, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-shift-c", CopyPathAction, Some("SlingLauncher")),
         KeyBinding::new("ctrl-k", ToggleActions, Some("SlingLauncher")),
         KeyBinding::new("ctrl-i", ToggleInspector, Some("SlingLauncher")),
         KeyBinding::new("ctrl-t", ToggleTheme, Some("SlingLauncher")),
@@ -65,6 +75,7 @@ enum ListRow {
     Item {
         item_idx: usize,
         selectable_idx: usize,
+        matched_indices: Vec<usize>,
     },
 }
 
@@ -73,16 +84,19 @@ pub struct SlingLauncher {
     search_input: Entity<InputState>,
     scroll_handle: ScrollHandle,
     engine: Arc<SlingEngine>,
+    executor: Arc<dyn AppExecutor>,
     snapshot: Arc<IndexSnapshot>,
     on_rescan: Arc<dyn Fn() + Send + Sync>,
     is_scanning: bool,
     portable_root_label: SharedString,
     items: Vec<UiItem>,
+    id_to_idx: HashMap<AppId, usize>,
     filter: FilterTab,
     selected_idx: usize,
     show_inspector: bool,
     show_actions: bool,
     action_idx: usize,
+    metadata_editor: Option<MetadataEditorState>,
     dark_mode: bool,
     status_toast: Option<(SharedString, bool)>,
     _subscriptions: Vec<Subscription>,
@@ -91,13 +105,14 @@ pub struct SlingLauncher {
 impl SlingLauncher {
     pub fn new(
         engine: Arc<SlingEngine>,
+        executor: Arc<dyn AppExecutor>,
         on_rescan: Arc<dyn Fn() + Send + Sync>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("搜索已安装 / 便携程序、别名或即时算式 (如 128 * 4)...")
+                .placeholder("搜索程序、拼音首字母 (如 wyy / bfq)、别名或算式 (128 * 4)...")
         });
         search_input.update(cx, |input, cx| input.focus(window, cx));
 
@@ -126,23 +141,26 @@ impl SlingLauncher {
         } else {
             format!("{root_count} 个便携根目录 · StartMenu · UWP · Scoop").into()
         };
-        let items = project_items(&snapshot, root_count);
+        let (items, id_to_idx) = project_items(&snapshot, &engine, root_count);
 
         Self {
             focus_handle: cx.focus_handle(),
             search_input,
             scroll_handle: ScrollHandle::new(),
             engine,
+            executor,
             snapshot,
             on_rescan,
             is_scanning: true,
             portable_root_label,
             items,
+            id_to_idx,
             filter: FilterTab::All,
             selected_idx: 0,
             show_inspector: cfg.show_inspector,
             show_actions: false,
             action_idx: 0,
+            metadata_editor: None,
             dark_mode: true,
             status_toast: None,
             _subscriptions: vec![sub],
@@ -157,10 +175,29 @@ impl SlingLauncher {
             .iter()
             .filter(|r| r.enabled)
             .count();
-        self.items = project_items(&snapshot, root_count);
+        let (items, id_to_idx) = project_items(&snapshot, &self.engine, root_count);
+        self.items = items;
+        self.id_to_idx = id_to_idx;
         self.snapshot = snapshot;
         self.is_scanning = false;
         cx.notify();
+    }
+
+    /// Lightweight update invoked when background icon extraction caches new PNG files.
+    pub fn refresh_icons(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for indexed in &self.snapshot.entries {
+            if let Some(&idx) = self.id_to_idx.get(&indexed.entry.id)
+                && self.items[idx].icon_path.is_none()
+                && let Some(path) = self.engine.cached_icon_path(&indexed.entry)
+            {
+                self.items[idx].icon_path = Some(path);
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
     }
 
     pub fn set_scanning(&mut self, scanning: bool, cx: &mut Context<Self>) {
@@ -168,29 +205,88 @@ impl SlingLauncher {
         cx.notify();
     }
 
+    pub fn close_metadata_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.metadata_editor = None;
+        self.search_input
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn save_metadata_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.metadata_editor.take() else {
+            return;
+        };
+        let aliases_raw = editor.aliases_input.read(cx).value().to_string();
+        let category_raw = editor.category_input.read(cx).value().to_string();
+        let aliases: Vec<String> = aliases_raw
+            .split([',', '，'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let category = {
+            let trimmed = category_raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        };
+
+        let engine = Arc::clone(&self.engine);
+        let app_id = editor.app_id;
+        let app_name = editor.app_name;
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    engine.update_alias_and_category(&app_id, &aliases, category.as_deref())
+                })
+                .await;
+            if let Ok(snap) = res {
+                let _ = this.update(cx, |view, cx| {
+                    view.status_toast =
+                        Some((format!("已保存 {app_name} 的别名与分类").into(), true));
+                    view.apply_snapshot(snap, cx);
+                });
+            }
+        })
+        .detach();
+
+        self.search_input
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
     fn query(&self, cx: &App) -> String {
         self.search_input.read(cx).value().to_string()
     }
 
-    fn filtered_indices(&self, query: &str) -> (Vec<usize>, usize) {
-        let mut scored: Vec<(usize, i32)> = self
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| !item.hidden && self.filter.matches(item.source))
-            .filter_map(|(idx, item)| item.match_score(query).map(|s| (idx, s)))
+    fn matched_items(&self, query: &str) -> (Vec<(usize, Vec<usize>)>, usize) {
+        let hits = self.engine.search_in_snapshot(&self.snapshot, query);
+        let mut results: Vec<(usize, Vec<usize>)> = hits
+            .into_iter()
+            .filter_map(|hit| {
+                let &idx = self.id_to_idx.get(&hit.app_id)?;
+                let item = &self.items[idx];
+                if item.hidden || !self.filter.matches(item.source) {
+                    return None;
+                }
+                Some((idx, hit.matched_indices))
+            })
             .collect();
-        scored.sort_by(|a, b| {
-            b.1.cmp(&a.1)
-                .then_with(|| self.items[a.0].name.cmp(&self.items[b.0].name))
-        });
-        let total = scored.len();
-        scored.truncate(MAX_RENDERED_ITEMS);
-        (scored.into_iter().map(|(idx, _)| idx).collect(), total)
+
+        // Append built-in Rescan command when matching filter & query.
+        if let Some(&cmd_idx) = self.id_to_idx.get(&AppId::new(RESCAN_COMMAND_ID)) {
+            let cmd = &self.items[cmd_idx];
+            if self.filter.matches(cmd.source) && cmd.matches_builtin_command(query) {
+                results.push((cmd_idx, Vec::new()));
+            }
+        }
+
+        let total = results.len();
+        results.truncate(MAX_RENDERED_ITEMS);
+        (results, total)
     }
 
     fn build_rows(&self, query: &str) -> (Vec<ListRow>, Vec<usize>, Vec<usize>, usize) {
-        let (matched, total_matched) = self.filtered_indices(query);
+        let (matched, total_matched) = self.matched_items(query);
         let mut rows = Vec::new();
         let mut selectable_item_indices = Vec::new();
         let mut selectable_row_positions = Vec::new();
@@ -198,13 +294,14 @@ impl SlingLauncher {
         if !query.trim().is_empty() {
             if !matched.is_empty() {
                 rows.push(ListRow::Heading("匹配结果"));
-                for item_idx in matched {
+                for (item_idx, matched_indices) in matched {
                     let sel_ix = selectable_item_indices.len();
                     selectable_item_indices.push(item_idx);
                     selectable_row_positions.push(rows.len());
                     rows.push(ListRow::Item {
                         item_idx,
                         selectable_idx: sel_ix,
+                        matched_indices,
                     });
                 }
             }
@@ -231,22 +328,23 @@ impl SlingLauncher {
         ];
 
         for (title, pred) in groups {
-            let group_items: Vec<usize> = matched
+            let group_items: Vec<(usize, Vec<usize>)> = matched
                 .iter()
-                .copied()
-                .filter(|&idx| pred(&self.items[idx]))
+                .filter(|(idx, _)| pred(&self.items[*idx]))
+                .cloned()
                 .collect();
             if group_items.is_empty() {
                 continue;
             }
             rows.push(ListRow::Heading(title));
-            for item_idx in group_items {
+            for (item_idx, matched_indices) in group_items {
                 let sel_ix = selectable_item_indices.len();
                 selectable_item_indices.push(item_idx);
                 selectable_row_positions.push(rows.len());
                 rows.push(ListRow::Item {
                     item_idx,
                     selectable_idx: sel_ix,
+                    matched_indices,
                 });
             }
         }
@@ -302,46 +400,68 @@ impl SlingLauncher {
         }
 
         match kind {
-            AppActionKind::Open => {
+            AppActionKind::Open | AppActionKind::RunAsAdmin => {
+                let run_as_admin = kind == AppActionKind::RunAsAdmin;
+                let spec = LaunchSpec {
+                    target_path: item.target_path.clone(),
+                    working_dir: (!item.working_dir_path.as_os_str().is_empty())
+                        .then(|| item.working_dir_path.clone()),
+                    args: Vec::new(),
+                    run_as_admin,
+                };
+                let executor = Arc::clone(&self.executor);
                 let engine = Arc::clone(&self.engine);
                 let id = item.id.clone();
                 let q = self.query(cx);
                 let name = item.name.clone();
                 let wd = item.working_dir.clone();
-                let is_portable = item.source == SourceKind::Portable;
-
-                self.status_toast = Some((
-                    if is_portable {
-                        format!("已记录启动 {name} · CWD: {wd}")
-                    } else {
-                        format!("已记录启动 {name} ({})", item.executable)
-                    }
-                    .into(),
-                    true,
-                ));
 
                 cx.spawn(async move |this, cx| {
-                    let res = cx
+                    let outcome = cx
                         .background_executor()
-                        .spawn(async move { engine.record_launch(&id, Some(&q)) })
+                        .spawn(async move {
+                            executor.launch(&spec)?;
+                            engine.record_launch(&id, Some(&q))
+                        })
                         .await;
-                    if let Ok(snap) = res {
-                        let _ = this.update(cx, |view, cx| view.apply_snapshot(snap, cx));
-                    }
+                    let _ = this.update(cx, |view, cx| match outcome {
+                        Ok(snap) => {
+                            let msg = if run_as_admin {
+                                format!("已以管理员启动 {name}")
+                            } else if wd != "—" {
+                                format!("已启动 {name} · CWD: {wd}")
+                            } else {
+                                format!("已启动 {name}")
+                            };
+                            view.status_toast = Some((msg.into(), true));
+                            view.apply_snapshot(snap, cx);
+                        }
+                        Err(err) => {
+                            view.status_toast = Some((format!("启动失败: {err}").into(), false));
+                            cx.notify();
+                        }
+                    });
                 })
                 .detach();
             }
-            AppActionKind::RunAsAdmin => {
-                self.status_toast = Some((
-                    format!("管理员运行将在 M2 接入真实进程执行 ({})", item.executable).into(),
-                    false,
-                ));
-            }
             AppActionKind::OpenFolder => {
-                self.status_toast = Some((
-                    format!("目录定位将在 M2 接入 Explorer ({})", item.working_dir).into(),
-                    false,
-                ));
+                let executor = Arc::clone(&self.executor);
+                let target = item.target_path.clone();
+                let wd = item.working_dir.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move { executor.open_containing_folder(&target) })
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.status_toast = Some(match res {
+                            Ok(()) => (format!("已在资源管理器定位 {wd}").into(), true),
+                            Err(e) => (format!("无法打开目录: {e}").into(), false),
+                        });
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             AppActionKind::CopyPath => {
                 let path = item.target_path.display().to_string();
@@ -361,7 +481,7 @@ impl SlingLauncher {
                         let _ = this.update(cx, |view, cx| {
                             view.status_toast = Some((
                                 if pinned {
-                                    format!("已置顶 {name} (已持久化)")
+                                    format!("已置顶 {name}")
                                 } else {
                                     format!("已取消置顶 {name}")
                                 }
@@ -373,6 +493,35 @@ impl SlingLauncher {
                     }
                 })
                 .detach();
+            }
+            AppActionKind::EditMetadata => {
+                let initial_aliases = item.custom_aliases.join(", ");
+                let initial_category = item.category.clone();
+                let aliases_input = cx.new(|cx| {
+                    let mut st =
+                        InputState::new(window, cx).placeholder("例如: pot, 播放器, video");
+                    if !initial_aliases.is_empty() {
+                        st.set_value(initial_aliases, window, cx);
+                    }
+                    st
+                });
+                let category_input = cx.new(|cx| {
+                    let mut st =
+                        InputState::new(window, cx).placeholder("例如: 影音工具 / 系统诊断");
+                    if !initial_category.is_empty() {
+                        st.set_value(initial_category, window, cx);
+                    }
+                    st
+                });
+                aliases_input.update(cx, |input, cx| input.focus(window, cx));
+                self.metadata_editor = Some(MetadataEditorState {
+                    app_id: item.id,
+                    app_name: item.name,
+                    aliases_input,
+                    category_input,
+                });
+                cx.notify();
+                return;
             }
             AppActionKind::HideFromIndex => {
                 let engine = Arc::clone(&self.engine);
@@ -386,8 +535,7 @@ impl SlingLauncher {
                         .await;
                     if let Ok(snap) = res {
                         let _ = this.update(cx, |view, cx| {
-                            view.status_toast =
-                                Some((format!("已从索引隐藏 {name} (已持久化)").into(), true));
+                            view.status_toast = Some((format!("已从索引隐藏 {name}").into(), true));
                             view.apply_snapshot(snap, cx);
                         });
                     }
@@ -402,6 +550,10 @@ impl SlingLauncher {
     }
 
     fn confirm_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.metadata_editor.is_some() {
+            self.save_metadata_editor(window, cx);
+            return;
+        }
         if self.show_actions {
             let acts = self.current_actions(cx);
             if let Some(act) = acts.get(self.action_idx) {
@@ -420,6 +572,9 @@ impl SlingLauncher {
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.metadata_editor.is_some() {
+            return;
+        }
         if self.show_actions {
             let len = self.current_actions(cx).len();
             if len > 0 {
@@ -471,10 +626,24 @@ impl SlingLauncher {
     }
 }
 
-fn project_items(snapshot: &IndexSnapshot, portable_root_count: usize) -> Vec<UiItem> {
-    let mut items: Vec<UiItem> = snapshot.entries.iter().map(UiItem::from_indexed).collect();
+fn project_items(
+    snapshot: &IndexSnapshot,
+    engine: &SlingEngine,
+    portable_root_count: usize,
+) -> (Vec<UiItem>, HashMap<AppId, usize>) {
+    let mut items: Vec<UiItem> = snapshot
+        .entries
+        .iter()
+        .map(|app| UiItem::from_indexed(app, engine))
+        .collect();
     items.push(UiItem::rescan_command(portable_root_count));
-    items
+
+    let id_to_idx = items
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| (item.id.clone(), idx))
+        .collect();
+    (items, id_to_idx)
 }
 
 impl Focusable for SlingLauncher {
@@ -705,7 +874,7 @@ impl Render for SlingLauncher {
                                     div()
                                         .text_size(px(11.0))
                                         .text_color(p.text_muted)
-                                        .child("可按 Esc 清空搜索或切换筛选范围"),
+                                        .child("支持模糊匹配与中文拼音首字母，按 Esc 清空"),
                                 ),
                         )
                     })
@@ -724,10 +893,16 @@ impl Render for SlingLauncher {
                             ListRow::Item {
                                 item_idx,
                                 selectable_idx,
+                                matched_indices,
                             } => {
                                 let item = &self.items[item_idx];
                                 let selected = selectable_idx == sel_idx && calc_result.is_none();
                                 let hover_bg = p.row_hover_bg;
+                                let title_color = if selected {
+                                    p.text_primary
+                                } else {
+                                    p.text_secondary
+                                };
 
                                 h_flex()
                                     .id(SharedString::from(item.id.as_str().to_string()))
@@ -769,7 +944,8 @@ impl Render for SlingLauncher {
                                                 .bg(p.accent),
                                         )
                                     })
-                                    .child(app_squircle(
+                                    .child(app_icon_view(
+                                        item.icon_path.as_ref(),
                                         item.icon,
                                         item.gradient,
                                         px(30.0),
@@ -785,18 +961,13 @@ impl Render for SlingLauncher {
                                                 h_flex()
                                                     .items_center()
                                                     .gap(px(6.0))
-                                                    .child(
-                                                        div()
-                                                            .truncate()
-                                                            .text_size(px(13.0))
-                                                            .font_medium()
-                                                            .text_color(if selected {
-                                                                p.text_primary
-                                                            } else {
-                                                                p.text_secondary
-                                                            })
-                                                            .child(item.name.clone()),
-                                                    )
+                                                    .min_w_0()
+                                                    .child(highlighted_label(
+                                                        &item.name,
+                                                        &matched_indices,
+                                                        title_color,
+                                                        p.accent_text,
+                                                    ))
                                                     .when(item.pinned, |this| {
                                                         this.child(
                                                             Icon::new(IconName::Pin)
@@ -958,6 +1129,9 @@ impl Render for SlingLauncher {
                 this.confirm_current(window, cx);
             }))
             .on_action(cx.listener(|this, _: &NextFilter, window, cx| {
+                if this.metadata_editor.is_some() {
+                    return;
+                }
                 this.filter = this.filter.next();
                 this.selected_idx = 0;
                 this.show_actions = false;
@@ -966,6 +1140,9 @@ impl Render for SlingLauncher {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &PrevFilter, window, cx| {
+                if this.metadata_editor.is_some() {
+                    return;
+                }
                 this.filter = this.filter.prev();
                 this.selected_idx = 0;
                 this.show_actions = false;
@@ -974,6 +1151,9 @@ impl Render for SlingLauncher {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleActions, _, cx| {
+                if this.metadata_editor.is_some() {
+                    return;
+                }
                 this.show_actions = !this.show_actions;
                 this.action_idx = 0;
                 cx.notify();
@@ -985,10 +1165,26 @@ impl Render for SlingLauncher {
             .on_action(cx.listener(|this, _: &TogglePin, window, cx| {
                 this.run_action_kind(AppActionKind::TogglePin, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &EditMetadata, window, cx| {
+                this.run_action_kind(AppActionKind::EditMetadata, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenFolderAction, window, cx| {
+                this.run_action_kind(AppActionKind::OpenFolder, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &HideAppAction, window, cx| {
+                this.run_action_kind(AppActionKind::HideFromIndex, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopyPathAction, window, cx| {
+                this.run_action_kind(AppActionKind::CopyPath, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleTheme, window, cx| {
                 this.toggle_theme(window, cx);
             }))
             .on_action(cx.listener(|this, _: &EscapeAction, window, cx| {
+                if this.metadata_editor.is_some() {
+                    this.close_metadata_editor(window, cx);
+                    return;
+                }
                 if this.show_actions {
                     this.show_actions = false;
                 } else if !this.query(cx).is_empty() {
@@ -1033,6 +1229,9 @@ impl Render for SlingLauncher {
                     &p,
                     cx,
                 ))
+            })
+            .when_some(self.metadata_editor.as_ref(), |this, editor| {
+                this.child(render_metadata_editor(editor, &p, cx))
             })
     }
 }

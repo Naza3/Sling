@@ -2,9 +2,10 @@ use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use sling_core::{AppId, ScoreBreakdown, SourceKind};
-use sling_engine::{IndexedApp, SlingEngine};
-
-pub const RESCAN_COMMAND_ID: &str = "cmd::rescan";
+use sling_engine::{
+    CMD_EMPTY_RECYCLE_ID, CMD_GRID_ID, CMD_LOCK_ID, CMD_RESCAN_ID, CMD_SETTINGS_ID, CMD_SLEEP_ID,
+    IndexedApp, SlingEngine,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilterTab {
@@ -109,7 +110,8 @@ impl UiItem {
             aliases.join(", ")
         };
 
-        let (icon, gradient) = visual_for(app.entry.source, &name, &executable);
+        let (icon, gradient) =
+            visual_for(app.entry.id.as_str(), app.entry.source, &name, &executable);
         let icon_path = engine.cached_icon_path(&app.entry);
         let last_used = match app.last_launched_at {
             Some(_) => "近期使用".to_string(),
@@ -144,53 +146,18 @@ impl UiItem {
             hidden: app.hidden,
         }
     }
-
-    pub fn rescan_command(root_count: usize) -> Self {
-        Self {
-            id: AppId::new(RESCAN_COMMAND_ID),
-            name: "Rescan Applications & Portable Roots".into(),
-            subtitle: format!(
-                "Sling Command · 刷新开始菜单 / UWP / Scoop 与 {root_count} 个便携目录"
-            ),
-            description:
-                "立即在后台重新扫描全部已配置目录并刷新 SQLite 缓存（保留全部置顶、别名与隐藏设置）。"
-                    .into(),
-            source: SourceKind::Command,
-            executable: "sling://rescan".into(),
-            target_path: PathBuf::from("sling://rescan"),
-            working_dir: "—".into(),
-            working_dir_path: PathBuf::new(),
-            version: "Built-in".into(),
-            category: "命令".into(),
-            custom_aliases: vec![],
-            aliases_display: "rescan, scan, refresh, 扫描, 刷新".into(),
-            icon: IconName::Zap,
-            icon_path: None,
-            gradient: (0xA855F7FF, 0x7E22CEFF),
-            pinned: false,
-            launches: 0,
-            last_used: "随时可用".into(),
-            usb_relative: false,
-            score: None,
-            hidden: false,
-        }
-    }
-
-    pub fn matches_builtin_command(&self, query: &str) -> bool {
-        let q = query.trim().to_lowercase();
-        if q.is_empty() {
-            return true;
-        }
-        let hay = format!(
-            "{} {}",
-            self.name.to_lowercase(),
-            self.aliases_display.to_lowercase()
-        );
-        hay.contains(&q)
-    }
 }
 
-fn visual_for(source: SourceKind, name: &str, exe: &str) -> (IconName, (u32, u32)) {
+fn visual_for(id: &str, source: SourceKind, name: &str, exe: &str) -> (IconName, (u32, u32)) {
+    match id {
+        CMD_LOCK_ID => return (IconName::Lock, (0x6366F1FF, 0x4338CAFF)),
+        CMD_SLEEP_ID => return (IconName::Power, (0x0EA5E9FF, 0x0369A1FF)),
+        CMD_EMPTY_RECYCLE_ID => return (IconName::Trash, (0xEF4444FF, 0xB91C1CFF)),
+        CMD_GRID_ID => return (IconName::LayoutGrid, (0x10B981FF, 0x047857FF)),
+        CMD_SETTINGS_ID => return (IconName::Settings, (0x64748BFF, 0x334155FF)),
+        CMD_RESCAN_ID => return (IconName::Zap, (0xA855F7FF, 0x7E22CEFF)),
+        _ => {}
+    }
     let key = format!("{} {}", name.to_ascii_lowercase(), exe.to_ascii_lowercase());
     if key.contains("code") || key.contains("studio") || key.contains("vim") || key.contains("idea")
     {

@@ -2,11 +2,13 @@
 
 mod assets;
 mod editor_modal;
+mod grid_view;
 mod inspector;
 mod launcher;
 mod model;
+mod settings_modal;
 mod theme;
 mod widgets;
 
 pub use assets::SlingAssets;
-pub use launcher::{SlingLauncher, bind_keys};
+pub use launcher::{LauncherCallbacks, SlingLauncher, bind_keys};

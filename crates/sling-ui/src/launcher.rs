@@ -1,8 +1,9 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, actions,
     assets::IconName,
@@ -16,13 +17,17 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use sling_core::{AppExecutor, AppId, LaunchSpec, SourceKind, StorageMode};
-use sling_engine::{IndexSnapshot, SlingEngine, eval_quick_calc};
+use sling_core::{AppExecutor, AppId, LaunchSpec, SourceKind, StorageMode, ViewMode};
+use sling_engine::{
+    CMD_GRID_ID, CMD_RESCAN_ID, CMD_SETTINGS_ID, IndexSnapshot, SlingEngine, eval_quick_calc,
+};
 
 use crate::{
     editor_modal::{MetadataEditorState, render_metadata_editor},
+    grid_view::render_category_grid,
     inspector::{render_actions_popover, render_inspector},
-    model::{ActionEntry, AppActionKind, FilterTab, RESCAN_COMMAND_ID, UiItem, actions_for},
+    model::{ActionEntry, AppActionKind, FilterTab, UiItem, actions_for},
+    settings_modal::{SettingsModalProps, SettingsModalState, render_settings_modal},
     theme::Palette,
     widgets::{app_icon_view, app_squircle, footer_hint, highlighted_label, kbd_cap, source_badge},
 };
@@ -40,6 +45,8 @@ actions!(
         PrevFilter,
         ToggleActions,
         ToggleInspector,
+        ToggleGrid,
+        OpenSettings,
         TogglePin,
         ToggleTheme,
         EditMetadata,
@@ -61,6 +68,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-c", CopyPathAction, Some("SlingLauncher")),
         KeyBinding::new("ctrl-k", ToggleActions, Some("SlingLauncher")),
         KeyBinding::new("ctrl-i", ToggleInspector, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-g", ToggleGrid, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-,", OpenSettings, Some("SlingLauncher")),
         KeyBinding::new("ctrl-t", ToggleTheme, Some("SlingLauncher")),
         KeyBinding::new("tab", NextFilter, Some("SlingLauncher")),
         KeyBinding::new("shift-tab", PrevFilter, Some("SlingLauncher")),
@@ -68,6 +77,32 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", EscapeAction, Some("SlingLauncher")),
         KeyBinding::new("ctrl-q", QuitApp, Some("SlingLauncher")),
     ]);
+}
+
+/// Volume serial resolver callback injected by `apps/sling`.
+pub type VolumeSerialResolver = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
+
+/// Host callbacks injected by `apps/sling` (keeps `sling-ui` decoupled from `sling-win`).
+pub struct LauncherCallbacks {
+    pub on_rescan: Arc<dyn Fn() + Send + Sync>,
+    pub on_hide: Arc<dyn Fn() + Send + Sync>,
+    pub on_hotkey_change: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub is_autostart_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub set_autostart_enabled: Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
+    pub resolve_volume_serial: VolumeSerialResolver,
+}
+
+impl Default for LauncherCallbacks {
+    fn default() -> Self {
+        Self {
+            on_rescan: Arc::new(|| {}),
+            on_hide: Arc::new(|| {}),
+            on_hotkey_change: Arc::new(|_| true),
+            is_autostart_enabled: Arc::new(|| false),
+            set_autostart_enabled: Arc::new(|_| Ok(())),
+            resolve_volume_serial: Arc::new(|_| None),
+        }
+    }
 }
 
 enum ListRow {
@@ -83,21 +118,23 @@ pub struct SlingLauncher {
     focus_handle: FocusHandle,
     search_input: Entity<InputState>,
     scroll_handle: ScrollHandle,
+    grid_scroll_handle: ScrollHandle,
     engine: Arc<SlingEngine>,
     executor: Arc<dyn AppExecutor>,
     snapshot: Arc<IndexSnapshot>,
-    on_rescan: Arc<dyn Fn() + Send + Sync>,
-    on_hide: Arc<dyn Fn() + Send + Sync>,
+    callbacks: LauncherCallbacks,
     is_scanning: bool,
     portable_root_label: SharedString,
     items: Vec<UiItem>,
     id_to_idx: HashMap<AppId, usize>,
+    view_mode: ViewMode,
     filter: FilterTab,
     selected_idx: usize,
     show_inspector: bool,
     show_actions: bool,
     action_idx: usize,
     metadata_editor: Option<MetadataEditorState>,
+    settings_modal: Option<SettingsModalState>,
     dark_mode: bool,
     status_toast: Option<(SharedString, bool)>,
     _subscriptions: Vec<Subscription>,
@@ -107,14 +144,13 @@ impl SlingLauncher {
     pub fn new(
         engine: Arc<SlingEngine>,
         executor: Arc<dyn AppExecutor>,
-        on_rescan: Arc<dyn Fn() + Send + Sync>,
-        on_hide: Arc<dyn Fn() + Send + Sync>,
+        callbacks: LauncherCallbacks,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("搜索程序、拼音首字母 (如 wyy / bfq)、别名或算式 (128 * 4)...")
+                .placeholder("搜索程序、拼音首字母 (如 wyy / suoping)、别名或算式 (128 * 4)...")
         });
         search_input.update(cx, |input, cx| input.focus(window, cx));
 
@@ -136,48 +172,47 @@ impl SlingLauncher {
         );
 
         let blur_sub = cx.observe_window_activation(window, |this, window, _cx| {
-            if !window.is_window_active() && this.metadata_editor.is_none() {
+            if !window.is_window_active()
+                && this.metadata_editor.is_none()
+                && this.settings_modal.is_none()
+            {
                 this.show_actions = false;
-                (this.on_hide)();
+                (this.callbacks.on_hide)();
             }
         });
 
         let snapshot = engine.snapshot();
         let cfg = engine.config();
-        let root_count = cfg.portable_roots.iter().filter(|r| r.enabled).count();
-        let portable_root_label: SharedString = if root_count == 0 {
-            "StartMenu · UWP · Scoop (config.toml 可添便携目录)".into()
-        } else {
-            format!("{root_count} 个便携根目录 · StartMenu · UWP · Scoop").into()
-        };
-        let (items, id_to_idx) = project_items(&snapshot, &engine, root_count);
+        let portable_root_label = format_root_summary(&cfg);
+        let (items, id_to_idx) = project_items(&snapshot, &engine);
 
         Self {
             focus_handle: cx.focus_handle(),
             search_input,
             scroll_handle: ScrollHandle::new(),
+            grid_scroll_handle: ScrollHandle::new(),
             engine,
             executor,
             snapshot,
-            on_rescan,
-            on_hide,
+            callbacks,
             is_scanning: true,
             portable_root_label,
             items,
             id_to_idx,
+            view_mode: cfg.default_view,
             filter: FilterTab::All,
             selected_idx: 0,
             show_inspector: cfg.show_inspector,
             show_actions: false,
             action_idx: 0,
             metadata_editor: None,
+            settings_modal: None,
             dark_mode: true,
             status_toast: None,
             _subscriptions: vec![sub, blur_sub],
         }
     }
 
-    /// Prepares the launcher immediately before showing via global hotkey or tray click.
     pub fn prepare_for_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_actions = false;
         self.status_toast = None;
@@ -190,23 +225,211 @@ impl SlingLauncher {
         cx.notify();
     }
 
+    pub fn view_mode(&self) -> ViewMode {
+        self.view_mode
+    }
+
+    pub fn toggle_view_mode(&mut self, cx: &mut Context<Self>) {
+        self.view_mode = match self.view_mode {
+            ViewMode::SearchList => ViewMode::CategoryGrid,
+            ViewMode::CategoryGrid => ViewMode::SearchList,
+        };
+        self.show_actions = false;
+        self.selected_idx = 0;
+        cx.notify();
+    }
+
+    pub fn select_index(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if self.selected_idx != idx {
+            self.selected_idx = idx;
+            cx.notify();
+        }
+    }
+
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_actions = false;
+        self.metadata_editor = None;
+        let current_hotkey = self.engine.config().hotkey;
+        let root_path_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(r"例如: D:\Portable"));
+        let root_label_input = cx.new(|cx| InputState::new(window, cx).placeholder("分组名称"));
+        let hotkey_input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("Alt+Space");
+            st.set_value(current_hotkey, window, cx);
+            st
+        });
+        root_path_input.update(cx, |i, cx| i.focus(window, cx));
+        self.settings_modal = Some(SettingsModalState {
+            root_path_input,
+            root_label_input,
+            hotkey_input,
+        });
+        cx.notify();
+    }
+
+    pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_modal = None;
+        self.search_input
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn add_root_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(modal) = &self.settings_modal else {
+            return;
+        };
+        let raw_path = modal.root_path_input.read(cx).value().trim().to_string();
+        let label = modal.root_label_input.read(cx).value().trim().to_string();
+        if raw_path.is_empty() {
+            return;
+        }
+        let path = PathBuf::from(&raw_path);
+        if !path.is_dir() {
+            self.status_toast = Some((format!("目录不存在: {raw_path}").into(), false));
+            cx.notify();
+            return;
+        }
+        let serial = (self.callbacks.resolve_volume_serial)(&path);
+        if let Ok(cfg) = self.engine.add_portable_root(label, path, serial) {
+            self.portable_root_label = format_root_summary(&cfg);
+            modal
+                .root_path_input
+                .update(cx, |i, cx| i.set_value("", window, cx));
+            modal
+                .root_label_input
+                .update(cx, |i, cx| i.set_value("", window, cx));
+            self.status_toast = Some((format!("已添加便携根目录: {raw_path}").into(), true));
+            (self.callbacks.on_rescan)();
+            cx.notify();
+        }
+    }
+
+    pub fn remove_portable_root_by_id(&mut self, root_id: &str, cx: &mut Context<Self>) {
+        if let Ok(cfg) = self.engine.remove_portable_root(root_id) {
+            self.portable_root_label = format_root_summary(&cfg);
+            self.status_toast = Some(("已移除便携根目录并触发重扫".into(), true));
+            (self.callbacks.on_rescan)();
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_portable_root_by_id(&mut self, root_id: &str, cx: &mut Context<Self>) {
+        if let Ok(cfg) = self.engine.toggle_portable_root(root_id) {
+            self.portable_root_label = format_root_summary(&cfg);
+            (self.callbacks.on_rescan)();
+            cx.notify();
+        }
+    }
+
+    pub fn apply_hotkey_from_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(modal) = &self.settings_modal else {
+            return;
+        };
+        let spec = modal.hotkey_input.read(cx).value().trim().to_string();
+        if (self.callbacks.on_hotkey_change)(&spec) {
+            let mut cfg = self.engine.config();
+            cfg.hotkey = spec.clone();
+            let _ = self.engine.save_config(cfg);
+            self.status_toast = Some((format!("全局热键已更新为 {spec}").into(), true));
+        } else {
+            self.status_toast = Some((format!("无效热键格式: {spec}").into(), false));
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_autostart(&mut self, cx: &mut Context<Self>) {
+        let next = !(self.callbacks.is_autostart_enabled)();
+        match (self.callbacks.set_autostart_enabled)(next) {
+            Ok(()) => {
+                let mut cfg = self.engine.config();
+                cfg.launch_at_startup = next;
+                let _ = self.engine.save_config(cfg);
+                self.status_toast = Some((
+                    if next {
+                        "已开启开机自动启动"
+                    } else {
+                        "已关闭开机自动启动"
+                    }
+                    .into(),
+                    true,
+                ));
+            }
+            Err(err) => {
+                self.status_toast = Some((format!("设置开机自启失败: {err}").into(), false));
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_theme_public(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_theme(window, cx);
+    }
+
+    pub fn unhide_app_by_id(&mut self, app_id: AppId, name: String, cx: &mut Context<Self>) {
+        let engine = Arc::clone(&self.engine);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { engine.set_hidden(&app_id, false) })
+                .await;
+            if let Ok(snap) = res {
+                let _ = this.update(cx, |view, cx| {
+                    view.status_toast = Some((format!("已从黑名单恢复 {name}").into(), true));
+                    view.apply_snapshot(snap, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Handles external folders or `.exe` files dropped onto the Sling window.
+    fn handle_external_drop(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        let mut added = 0usize;
+        for raw in paths.paths() {
+            let dir = if raw.is_dir() {
+                raw.clone()
+            } else if raw.is_file()
+                && raw
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                && let Some(parent) = raw.parent()
+            {
+                parent.to_path_buf()
+            } else {
+                continue;
+            };
+            let label = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Portable")
+                .to_string();
+            let serial = (self.callbacks.resolve_volume_serial)(&dir);
+            if let Ok(cfg) = self.engine.add_portable_root(label, dir, serial) {
+                self.portable_root_label = format_root_summary(&cfg);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.status_toast = Some((
+                format!("已拖入收录 {added} 个便携目录，正在后台扫描...").into(),
+                true,
+            ));
+            (self.callbacks.on_rescan)();
+            cx.notify();
+        }
+    }
+
     pub fn apply_snapshot(&mut self, snapshot: Arc<IndexSnapshot>, cx: &mut Context<Self>) {
-        let root_count = self
-            .engine
-            .config()
-            .portable_roots
-            .iter()
-            .filter(|r| r.enabled)
-            .count();
-        let (items, id_to_idx) = project_items(&snapshot, &self.engine, root_count);
+        let (items, id_to_idx) = project_items(&snapshot, &self.engine);
         self.items = items;
         self.id_to_idx = id_to_idx;
         self.snapshot = snapshot;
+        self.portable_root_label = format_root_summary(&self.engine.config());
         self.is_scanning = false;
         cx.notify();
     }
 
-    /// Lightweight update invoked when background icon extraction caches new PNG files.
     pub fn refresh_icons(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
         for indexed in &self.snapshot.entries {
@@ -295,14 +518,6 @@ impl SlingLauncher {
             })
             .collect();
 
-        // Append built-in Rescan command when matching filter & query.
-        if let Some(&cmd_idx) = self.id_to_idx.get(&AppId::new(RESCAN_COMMAND_ID)) {
-            let cmd = &self.items[cmd_idx];
-            if self.filter.matches(cmd.source) && cmd.matches_builtin_command(query) {
-                results.push((cmd_idx, Vec::new()));
-            }
-        }
-
         let total = results.len();
         results.truncate(MAX_RENDERED_ITEMS);
         (results, total)
@@ -345,7 +560,7 @@ impl SlingLauncher {
             ("已安装 · INSTALLED", |i| {
                 !i.pinned && matches!(i.source, SourceKind::Installed | SourceKind::Uwp)
             }),
-            ("SCOOP 与快捷命令", |i| {
+            ("SCOOP 与系统命令", |i| {
                 !i.pinned && matches!(i.source, SourceKind::Scoop | SourceKind::Command)
             }),
         ];
@@ -381,7 +596,16 @@ impl SlingLauncher {
     }
 
     fn selected_item_index(&self, cx: &App) -> Option<usize> {
-        let (_, sel_items, _, _) = self.build_rows(&self.query(cx));
+        let q = self.query(cx);
+        let sel_items: Vec<usize> = match self.view_mode {
+            ViewMode::SearchList => self.build_rows(&q).1,
+            ViewMode::CategoryGrid => self
+                .matched_items(&q)
+                .0
+                .into_iter()
+                .map(|(i, _)| i)
+                .collect(),
+        };
         if sel_items.is_empty() {
             None
         } else {
@@ -412,14 +636,27 @@ impl SlingLauncher {
         let item = self.items[item_idx].clone();
         self.show_actions = false;
 
-        if item.id.as_str() == RESCAN_COMMAND_ID {
-            self.is_scanning = true;
-            self.status_toast = Some(("正在后台重新扫描全部程序目录...".into(), false));
-            (self.on_rescan)();
-            self.search_input
-                .update(cx, |input, cx| input.focus(window, cx));
-            cx.notify();
-            return;
+        match item.id.as_str() {
+            CMD_RESCAN_ID => {
+                self.is_scanning = true;
+                self.status_toast = Some(("正在后台重新扫描全部程序目录...".into(), false));
+                (self.callbacks.on_rescan)();
+                self.search_input
+                    .update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
+                return;
+            }
+            CMD_GRID_ID => {
+                self.toggle_view_mode(cx);
+                self.search_input
+                    .update(cx, |input, cx| input.focus(window, cx));
+                return;
+            }
+            CMD_SETTINGS_ID => {
+                self.open_settings(window, cx);
+                return;
+            }
+            _ => {}
         }
 
         match kind {
@@ -438,7 +675,7 @@ impl SlingLauncher {
                 let q = self.query(cx);
                 let name = item.name.clone();
                 let wd = item.working_dir.clone();
-                let on_hide = Arc::clone(&self.on_hide);
+                let on_hide = Arc::clone(&self.callbacks.on_hide);
 
                 cx.spawn(async move |this, cx| {
                     let outcome = cx
@@ -455,14 +692,14 @@ impl SlingLauncher {
                             } else if wd != "—" {
                                 format!("已启动 {name} · CWD: {wd}")
                             } else {
-                                format!("已启动 {name}")
+                                format!("已执行 {name}")
                             };
                             view.status_toast = Some((msg.into(), true));
                             view.apply_snapshot(snap, cx);
                             (on_hide)();
                         }
                         Err(err) => {
-                            view.status_toast = Some((format!("启动失败: {err}").into(), false));
+                            view.status_toast = Some((format!("执行失败: {err}").into(), false));
                             cx.notify();
                         }
                     });
@@ -575,6 +812,10 @@ impl SlingLauncher {
     }
 
     fn confirm_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_modal.is_some() {
+            self.add_root_from_settings(window, cx);
+            return;
+        }
         if self.metadata_editor.is_some() {
             self.save_metadata_editor(window, cx);
             return;
@@ -597,7 +838,7 @@ impl SlingLauncher {
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.metadata_editor.is_some() {
+        if self.metadata_editor.is_some() || self.settings_modal.is_some() {
             return;
         }
         if self.show_actions {
@@ -609,16 +850,30 @@ impl SlingLauncher {
             }
             return;
         }
-        let (_, sel_items, row_positions, _) = self.build_rows(&self.query(cx));
-        let len = sel_items.len();
-        if len == 0 {
-            return;
-        }
-        let cur = self.selected_idx.min(len - 1);
-        let next = (cur as isize + delta).rem_euclid(len as isize) as usize;
-        self.selected_idx = next;
-        if let Some(&row_ix) = row_positions.get(next) {
-            self.scroll_handle.scroll_to_item(row_ix);
+        let q = self.query(cx);
+        match self.view_mode {
+            ViewMode::SearchList => {
+                let (_, sel_items, row_positions, _) = self.build_rows(&q);
+                let len = sel_items.len();
+                if len == 0 {
+                    return;
+                }
+                let cur = self.selected_idx.min(len - 1);
+                let next = (cur as isize + delta).rem_euclid(len as isize) as usize;
+                self.selected_idx = next;
+                if let Some(&row_ix) = row_positions.get(next) {
+                    self.scroll_handle.scroll_to_item(row_ix);
+                }
+            }
+            ViewMode::CategoryGrid => {
+                let (matched, _) = self.matched_items(&q);
+                let len = matched.len();
+                if len == 0 {
+                    return;
+                }
+                let cur = self.selected_idx.min(len - 1);
+                self.selected_idx = (cur as isize + delta).rem_euclid(len as isize) as usize;
+            }
         }
         cx.notify();
     }
@@ -651,18 +906,24 @@ impl SlingLauncher {
     }
 }
 
+fn format_root_summary(cfg: &sling_core::SlingConfig) -> SharedString {
+    let root_count = cfg.portable_roots.iter().filter(|r| r.enabled).count();
+    if root_count == 0 {
+        "StartMenu · UWP · Scoop (Ctrl+, 或拖入便携目录)".into()
+    } else {
+        format!("{root_count} 个便携根目录 · StartMenu · UWP · Scoop").into()
+    }
+}
+
 fn project_items(
     snapshot: &IndexSnapshot,
     engine: &SlingEngine,
-    portable_root_count: usize,
 ) -> (Vec<UiItem>, HashMap<AppId, usize>) {
-    let mut items: Vec<UiItem> = snapshot
+    let items: Vec<UiItem> = snapshot
         .entries
         .iter()
         .map(|app| UiItem::from_indexed(app, engine))
         .collect();
-    items.push(UiItem::rescan_command(portable_root_count));
-
     let id_to_idx = items
         .iter()
         .enumerate()
@@ -682,7 +943,19 @@ impl Render for SlingLauncher {
         let p = Palette::for_mode(self.dark_mode);
         let query = self.query(cx);
         let calc_result = eval_quick_calc(&query);
-        let (rows, sel_items, _, total_matched) = self.build_rows(&query);
+
+        let (rows, grid_matched, sel_items, total_matched) = match self.view_mode {
+            ViewMode::SearchList => {
+                let (rows, sel_items, _, total) = self.build_rows(&query);
+                (rows, Vec::new(), sel_items, total)
+            }
+            ViewMode::CategoryGrid => {
+                let (matched, total) = self.matched_items(&query);
+                let sel_items: Vec<usize> = matched.iter().map(|&(idx, _)| idx).collect();
+                (Vec::new(), matched, sel_items, total)
+            }
+        };
+
         let sel_idx = if sel_items.is_empty() {
             0
         } else {
@@ -755,6 +1028,28 @@ impl Render for SlingLauncher {
                         cx.stop_propagation();
                     })
                     .child(self.icon_btn(
+                        "btn-grid",
+                        if self.view_mode == ViewMode::CategoryGrid {
+                            IconName::List
+                        } else {
+                            IconName::LayoutGrid
+                        },
+                        self.view_mode == ViewMode::CategoryGrid,
+                        &p,
+                        cx.listener(|this, _, _, cx| {
+                            this.toggle_view_mode(cx);
+                        }),
+                    ))
+                    .child(self.icon_btn(
+                        "btn-settings",
+                        IconName::Settings,
+                        self.settings_modal.is_some(),
+                        &p,
+                        cx.listener(|this, _, window, cx| {
+                            this.open_settings(window, cx);
+                        }),
+                    ))
+                    .child(self.icon_btn(
                         "btn-inspector",
                         IconName::PanelRight,
                         self.show_inspector,
@@ -783,7 +1078,7 @@ impl Render for SlingLauncher {
                         false,
                         &p,
                         cx.listener(|this, _, _, _| {
-                            (this.on_hide)();
+                            (this.callbacks.on_hide)();
                         }),
                     )),
             );
@@ -841,8 +1136,13 @@ impl Render for SlingLauncher {
                 ))
                 .child(
                     h_flex()
+                        .id("portable-summary-trigger")
                         .items_center()
                         .gap(px(5.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_settings(window, cx);
+                        }))
                         .child(
                             Icon::new(IconName::Usb)
                                 .size(px(11.5))
@@ -856,7 +1156,324 @@ impl Render for SlingLauncher {
                         ),
                 );
 
-        let list_body = div()
+        let main_body = match self.view_mode {
+            ViewMode::SearchList => self
+                .render_list_body(rows, &query, calc_result, sel_idx, &p, cx)
+                .into_any_element(),
+            ViewMode::CategoryGrid => render_category_grid(
+                &self.items,
+                &grid_matched,
+                sel_idx,
+                &self.grid_scroll_handle,
+                &p,
+                cx,
+            )
+            .into_any_element(),
+        };
+
+        let footer_status = if self.is_scanning {
+            format!("Sling · {mode_tag} · 正在同步扫描...")
+        } else if scan_ms > 0 {
+            format!("Sling · {mode_tag} · {total_matched} 项就绪 ({scan_ms}ms)")
+        } else {
+            format!("Sling · {mode_tag} · {total_matched} 项就绪")
+        };
+
+        let footer = h_flex()
+            .h(px(38.0))
+            .w_full()
+            .flex_none()
+            .px(px(14.0))
+            .items_center()
+            .justify_between()
+            .bg(p.footer_bg)
+            .border_t_1()
+            .border_color(p.divider)
+            .child(match &self.status_toast {
+                Some((msg, is_ok)) => h_flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .min_w_0()
+                    .flex_1()
+                    .mr(px(12.0))
+                    .px(px(7.0))
+                    .py(px(2.5))
+                    .rounded(px(6.0))
+                    .when(*is_ok, |this| this.bg(p.success_bg))
+                    .when(!*is_ok, |this| this.bg(p.accent_soft))
+                    .child(
+                        Icon::new(if *is_ok {
+                            IconName::Check
+                        } else {
+                            IconName::Sparkles
+                        })
+                        .size(px(12.5))
+                        .text_color(if *is_ok {
+                            p.success
+                        } else {
+                            p.accent_text
+                        }),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.0))
+                            .text_color(if *is_ok { p.success } else { p.text_secondary })
+                            .child(msg.clone()),
+                    ),
+                None => h_flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        Icon::new(IconName::Rocket)
+                            .size(px(12.5))
+                            .text_color(p.accent_text),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(p.text_muted)
+                            .child(footer_status),
+                    ),
+            })
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .flex_none()
+                    .child(footer_hint("↑↓", "选择", &p))
+                    .child(footer_hint("Tab", "筛选", &p))
+                    .child(footer_hint(
+                        "Ctrl+G",
+                        if self.view_mode == ViewMode::CategoryGrid {
+                            "列表"
+                        } else {
+                            "网格"
+                        },
+                        &p,
+                    ))
+                    .child(footer_hint("↵", "启动", &p))
+                    .child(
+                        h_flex()
+                            .id("footer-actions-btn")
+                            .items_center()
+                            .gap(px(5.0))
+                            .px(px(7.0))
+                            .py(px(3.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .when(self.show_actions, |this| this.bg(p.accent_soft))
+                            .hover(move |s| s.bg(p.pill_hover_bg))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_actions = !this.show_actions;
+                                this.action_idx = 0;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(if self.show_actions {
+                                        p.accent_text
+                                    } else {
+                                        p.text_secondary
+                                    })
+                                    .child("更多操作"),
+                            )
+                            .child(kbd_cap("Ctrl+K", &p)),
+                    ),
+            );
+
+        let _ = window;
+
+        v_flex()
+            .id("sling-root")
+            .relative()
+            .size_full()
+            .key_context("SlingLauncher")
+            .track_focus(&self.focus_handle)
+            .bg(p.shell_bg)
+            .text_color(p.text_primary)
+            .border_1()
+            .border_color(p.shell_border)
+            .overflow_hidden()
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.handle_external_drop(paths, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.show_actions {
+                        this.show_actions = false;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_action(cx.listener(|this, _: &SelectUp, _, cx| {
+                this.move_selection(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectDown, _, cx| {
+                this.move_selection(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ConfirmItem, window, cx| {
+                this.confirm_current(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextFilter, window, cx| {
+                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                    return;
+                }
+                this.filter = this.filter.next();
+                this.selected_idx = 0;
+                this.show_actions = false;
+                this.scroll_handle.scroll_to_item(0);
+                this.search_input.update(cx, |i, cx| i.focus(window, cx));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &PrevFilter, window, cx| {
+                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                    return;
+                }
+                this.filter = this.filter.prev();
+                this.selected_idx = 0;
+                this.show_actions = false;
+                this.scroll_handle.scroll_to_item(0);
+                this.search_input.update(cx, |i, cx| i.focus(window, cx));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleActions, _, cx| {
+                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                    return;
+                }
+                this.show_actions = !this.show_actions;
+                this.action_idx = 0;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| {
+                this.show_inspector = !this.show_inspector;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleGrid, _, cx| {
+                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                    return;
+                }
+                this.toggle_view_mode(cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                if this.settings_modal.is_some() {
+                    this.close_settings(window, cx);
+                } else {
+                    this.open_settings(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &TogglePin, window, cx| {
+                this.run_action_kind(AppActionKind::TogglePin, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &EditMetadata, window, cx| {
+                this.run_action_kind(AppActionKind::EditMetadata, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenFolderAction, window, cx| {
+                this.run_action_kind(AppActionKind::OpenFolder, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &HideAppAction, window, cx| {
+                this.run_action_kind(AppActionKind::HideFromIndex, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopyPathAction, window, cx| {
+                this.run_action_kind(AppActionKind::CopyPath, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTheme, window, cx| {
+                this.toggle_theme(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &EscapeAction, window, cx| {
+                if this.settings_modal.is_some() {
+                    this.close_settings(window, cx);
+                    return;
+                }
+                if this.metadata_editor.is_some() {
+                    this.close_metadata_editor(window, cx);
+                    return;
+                }
+                if this.show_actions {
+                    this.show_actions = false;
+                } else if !this.query(cx).is_empty() {
+                    this.search_input
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    this.selected_idx = 0;
+                } else if this.filter != FilterTab::All {
+                    this.filter = FilterTab::All;
+                    this.selected_idx = 0;
+                } else {
+                    this.status_toast = None;
+                    (this.callbacks.on_hide)();
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|_, _: &QuitApp, _, cx| {
+                cx.quit();
+            }))
+            .child(header)
+            .child(filter_bar)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(main_body)
+                    .when(self.show_inspector, |this| {
+                        this.child(render_inspector(active_item.as_ref(), &p, cx))
+                    }),
+            )
+            .child(footer)
+            .when(self.show_actions && !active_actions.is_empty(), |this| {
+                let name: SharedString = active_item
+                    .as_ref()
+                    .map(|i| i.name.clone())
+                    .unwrap_or_else(|| "Sling".to_string())
+                    .into();
+                this.child(render_actions_popover(
+                    name,
+                    &active_actions,
+                    self.action_idx.min(active_actions.len() - 1),
+                    &p,
+                    cx,
+                ))
+            })
+            .when_some(self.metadata_editor.as_ref(), |this, editor| {
+                this.child(render_metadata_editor(editor, &p, cx))
+            })
+            .when_some(self.settings_modal.as_ref(), |this, modal| {
+                let cfg = self.engine.config();
+                let storage_root = self.engine.paths().root_dir.display().to_string();
+                let autostart_on = (self.callbacks.is_autostart_enabled)();
+                let hidden_items: Vec<(AppId, String)> = self
+                    .items
+                    .iter()
+                    .filter(|i| i.hidden)
+                    .map(|i| (i.id.clone(), i.name.clone()))
+                    .collect();
+                let props = SettingsModalProps {
+                    config: &cfg,
+                    storage_mode: self.engine.paths().mode,
+                    storage_root: &storage_root,
+                    hidden_items: &hidden_items,
+                    autostart_on,
+                    dark_mode: self.dark_mode,
+                };
+                this.child(render_settings_modal(modal, &props, &p, cx))
+            })
+    }
+}
+
+impl SlingLauncher {
+    fn render_list_body(
+        &self,
+        rows: Vec<ListRow>,
+        query: &str,
+        calc_result: Option<String>,
+        sel_idx: usize,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
             .relative()
             .flex_1()
             .h_full()
@@ -872,7 +1489,7 @@ impl Render for SlingLauncher {
                     .py(px(8.0))
                     .gap(px(2.0))
                     .when_some(calc_result.clone(), |this, ans| {
-                        this.child(self.render_calc_card(&query, &ans, &p, cx))
+                        this.child(self.render_calc_card(query, &ans, p, cx))
                     })
                     .when(rows.is_empty() && calc_result.is_none(), |this| {
                         this.child(
@@ -1010,259 +1627,16 @@ impl Render for SlingLauncher {
                                                     .child(item.subtitle.clone()),
                                             ),
                                     )
-                                    .child(source_badge(item.source, &p))
-                                    .when(selected, |this| this.child(kbd_cap("↵", &p)))
+                                    .child(source_badge(item.source, p))
+                                    .when(selected, |this| this.child(kbd_cap("↵", p)))
                                     .into_any_element()
                             }
                         }
                     })),
             )
-            .child(Scrollbar::vertical(&self.scroll_handle));
-
-        let footer_status = if self.is_scanning {
-            format!("Sling · {mode_tag} · 正在同步扫描...")
-        } else if scan_ms > 0 {
-            format!("Sling · {mode_tag} · {total_matched} 项就绪 ({scan_ms}ms)")
-        } else {
-            format!("Sling · {mode_tag} · {total_matched} 项就绪")
-        };
-
-        let footer = h_flex()
-            .h(px(38.0))
-            .w_full()
-            .flex_none()
-            .px(px(14.0))
-            .items_center()
-            .justify_between()
-            .bg(p.footer_bg)
-            .border_t_1()
-            .border_color(p.divider)
-            .child(match &self.status_toast {
-                Some((msg, is_ok)) => h_flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .min_w_0()
-                    .flex_1()
-                    .mr(px(12.0))
-                    .px(px(7.0))
-                    .py(px(2.5))
-                    .rounded(px(6.0))
-                    .when(*is_ok, |this| this.bg(p.success_bg))
-                    .when(!*is_ok, |this| this.bg(p.accent_soft))
-                    .child(
-                        Icon::new(if *is_ok {
-                            IconName::Check
-                        } else {
-                            IconName::Sparkles
-                        })
-                        .size(px(12.5))
-                        .text_color(if *is_ok {
-                            p.success
-                        } else {
-                            p.accent_text
-                        }),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(11.0))
-                            .text_color(if *is_ok { p.success } else { p.text_secondary })
-                            .child(msg.clone()),
-                    ),
-                None => h_flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        Icon::new(IconName::Rocket)
-                            .size(px(12.5))
-                            .text_color(p.accent_text),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(p.text_muted)
-                            .child(footer_status),
-                    ),
-            })
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .flex_none()
-                    .child(footer_hint("↑↓", "选择", &p))
-                    .child(footer_hint("Tab", "筛选", &p))
-                    .child(footer_hint("↵", "启动", &p))
-                    .child(
-                        h_flex()
-                            .id("footer-actions-btn")
-                            .items_center()
-                            .gap(px(5.0))
-                            .px(px(7.0))
-                            .py(px(3.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .when(self.show_actions, |this| this.bg(p.accent_soft))
-                            .hover(move |s| s.bg(p.pill_hover_bg))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_actions = !this.show_actions;
-                                this.action_idx = 0;
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(if self.show_actions {
-                                        p.accent_text
-                                    } else {
-                                        p.text_secondary
-                                    })
-                                    .child("更多操作"),
-                            )
-                            .child(kbd_cap("Ctrl+K", &p)),
-                    ),
-            );
-
-        let _ = window;
-
-        v_flex()
-            .id("sling-root")
-            .relative()
-            .size_full()
-            .key_context("SlingLauncher")
-            .track_focus(&self.focus_handle)
-            .bg(p.shell_bg)
-            .text_color(p.text_primary)
-            .border_1()
-            .border_color(p.shell_border)
-            .overflow_hidden()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if this.show_actions {
-                        this.show_actions = false;
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_action(cx.listener(|this, _: &SelectUp, _, cx| {
-                this.move_selection(-1, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SelectDown, _, cx| {
-                this.move_selection(1, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ConfirmItem, window, cx| {
-                this.confirm_current(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NextFilter, window, cx| {
-                if this.metadata_editor.is_some() {
-                    return;
-                }
-                this.filter = this.filter.next();
-                this.selected_idx = 0;
-                this.show_actions = false;
-                this.scroll_handle.scroll_to_item(0);
-                this.search_input.update(cx, |i, cx| i.focus(window, cx));
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &PrevFilter, window, cx| {
-                if this.metadata_editor.is_some() {
-                    return;
-                }
-                this.filter = this.filter.prev();
-                this.selected_idx = 0;
-                this.show_actions = false;
-                this.scroll_handle.scroll_to_item(0);
-                this.search_input.update(cx, |i, cx| i.focus(window, cx));
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &ToggleActions, _, cx| {
-                if this.metadata_editor.is_some() {
-                    return;
-                }
-                this.show_actions = !this.show_actions;
-                this.action_idx = 0;
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| {
-                this.show_inspector = !this.show_inspector;
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &TogglePin, window, cx| {
-                this.run_action_kind(AppActionKind::TogglePin, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &EditMetadata, window, cx| {
-                this.run_action_kind(AppActionKind::EditMetadata, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &OpenFolderAction, window, cx| {
-                this.run_action_kind(AppActionKind::OpenFolder, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &HideAppAction, window, cx| {
-                this.run_action_kind(AppActionKind::HideFromIndex, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &CopyPathAction, window, cx| {
-                this.run_action_kind(AppActionKind::CopyPath, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleTheme, window, cx| {
-                this.toggle_theme(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &EscapeAction, window, cx| {
-                if this.metadata_editor.is_some() {
-                    this.close_metadata_editor(window, cx);
-                    return;
-                }
-                if this.show_actions {
-                    this.show_actions = false;
-                } else if !this.query(cx).is_empty() {
-                    this.search_input
-                        .update(cx, |input, cx| input.set_value("", window, cx));
-                    this.selected_idx = 0;
-                } else if this.filter != FilterTab::All {
-                    this.filter = FilterTab::All;
-                    this.selected_idx = 0;
-                } else {
-                    this.status_toast = None;
-                    (this.on_hide)();
-                }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|_, _: &QuitApp, _, cx| {
-                cx.quit();
-            }))
-            .child(header)
-            .child(filter_bar)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_hidden()
-                    .child(list_body)
-                    .when(self.show_inspector, |this| {
-                        this.child(render_inspector(active_item.as_ref(), &p, cx))
-                    }),
-            )
-            .child(footer)
-            .when(self.show_actions && !active_actions.is_empty(), |this| {
-                let name: SharedString = active_item
-                    .as_ref()
-                    .map(|i| i.name.clone())
-                    .unwrap_or_else(|| "Sling".to_string())
-                    .into();
-                this.child(render_actions_popover(
-                    name,
-                    &active_actions,
-                    self.action_idx.min(active_actions.len() - 1),
-                    &p,
-                    cx,
-                ))
-            })
-            .when_some(self.metadata_editor.as_ref(), |this, editor| {
-                this.child(render_metadata_editor(editor, &p, cx))
-            })
+            .child(Scrollbar::vertical(&self.scroll_handle))
     }
-}
 
-impl SlingLauncher {
     fn icon_btn(
         &self,
         id: &'static str,

@@ -1,0 +1,37 @@
+# Sling Development Roadmap
+
+> 中文版：[ROADMAP.zh-CN.md](./ROADMAP.zh-CN.md)
+
+Each milestone is independently buildable, testable (`cargo test --workspace`), and shippable for AI-driven incremental development.
+
+## Milestone 0 — Workspace Refactor & Foundation (`[Next]`)
+- [ ] Convert repo to 6-crate Cargo Workspace (`apps/sling`, `crates/sling-{core,portable,search,win,engine,ui}`).
+- [ ] Migrate existing Linear × Raycast UI Demo cleanly into `sling-ui` + `apps/sling`.
+- [ ] Replace `AllAssets` with `gpui_kit::assets::icon_assets!` selective UI icons.
+- [ ] Implement `StoragePaths` (5A Self-Portable detection) & `SlingConfig` (`config.toml`) in `sling-core`.
+- [ ] Configure release profile (`lto = "thin"`, `strip = "symbols"`) and verify `cargo clippy` + `cargo test` green.
+
+## Milestone 1 — Real Discovery & Portable PE Engine (`V1 Core`)
+- [ ] Implement `sling-portable`: PE header reader (`Subsystem`, icon resource check, `VersionInfo`), heuristic `ScoreBreakdown`, blacklist filters, and offline unit test suite.
+- [ ] Implement `sling-win` discoverers: Start Menu `.lnk`, Registry `App Paths`, UWP/MSIX (`shell:AppsFolder`), Scoop (`apps`/`shims`).
+- [ ] Implement `sling-engine`: SQLite (WAL) schema, discovered vs. user-override merge, `Arc<IndexSnapshot>` publisher, `notify` debounced watcher.
+- [ ] Connect `sling-ui` to live `IndexSnapshot` (replacing mock sample data).
+
+## Milestone 2 — Search Brain, Async Native Icons & Real Launch (`V1 Usable`)
+- [ ] Implement `sling-search`: `nucleo-matcher` fuzzy matching + highlight spans, Chinese Pinyin (full + initials), Frecency decay + `(query -> app_id)` memory.
+- [ ] Implement `sling-win` icon extractor + `sling-engine` async LRU/disk PNG/WebP icon pipeline.
+- [ ] Implement `sling-win` executor: portable-safe `CWD`, custom args, `runas` admin elevation, open containing folder.
+- [ ] Wire persistent `Ctrl+K` actions: Pin, Hide (blacklist), Edit Alias/Category, Copy Path.
+
+## Milestone 3 — Windows Native Ergonomics (`V1.0 Ship`)
+- [ ] Pre-warmed hidden window + global hotkey (`Alt+Space` & customizable, optional double-`Ctrl`).
+- [ ] Active cursor-monitor upper-third positioning + blur-to-hide + crisp multi-DPI support.
+- [ ] System tray icon/menu, single-instance named Mutex (re-launch wakes existing window), optional launch-at-startup.
+- [ ] Performance audit against budgets (`< 30ms` show, `< 2ms` search, `< 35MB` idle RAM, `< 15MB` release binary).
+
+## Milestone 4 — Dual-Mode Category Grid & Power Features (`V1.5 / V2`)
+- [ ] Implement **Portable Category Grid Drawer (`Ctrl+G`)** with auto folder/tag grouping & drag-and-drop `.exe`/folder onboarding.
+- [ ] Built-in Settings view (`Ctrl+,`): manage portable roots, blacklists, hotkey, theme, auto-start.
+- [ ] Portable metadata specs (`appinfo.ini`, `manifest.json`, `.sling.toml`) + USB volume serial relative-path rebinding.
+- [ ] Built-in `ResultProvider` micro-tools: Instant Calculator, System Commands (Lock/Sleep/Restart Explorer/Empty Recycle Bin), Rescan.
+- [ ] `gpui-kit` headless UI integration test suite covering search, `Ctrl+K`, and `Ctrl+G` flows.

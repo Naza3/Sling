@@ -1,0 +1,140 @@
+# Sling Global Architecture Design
+
+> 中文版：[ARCHITECTURE.zh-CN.md](./ARCHITECTURE.zh-CN.md)
+
+## 1. Cargo Workspace Topology (Strict Unidirectional DAG)
+
+```text
+                    +-------------------------------+
+                    |       apps/sling (bin)        |  Composition root, single-instance,
+                    |                               |  hotkey/tray bridge, window lifecycle
+                    +-------+---------------+-------+
+                            |               |
+            +---------------v---+       +---v-------------------+
+            |  crates/sling-ui  |       |   crates/sling-win    |  Win32/COM/WinRT: .lnk, UWP,
+            |   (gpui-kit UI)   |       |  (Windows Platform)   |  icons, hotkeys, tray, runas/CWD
+            +--------+----------+       +-----------+-----------+
+                     |                              |
+            +--------v------------------------------v-----------+
+            |               crates/sling-engine                 |  Orchestrator: concurrent scan,
+            |   SQLite(WAL), Arc<IndexSnapshot>, IconPipeline,  |  notify watcher, Frecency writes,
+            |   ResultProvider registry, background worker pool |  delta push to GPUI UI
+            +--------+------------------------------+-----------+
+                     |                              |
+      +--------------v----------+       +-----------v-----------+
+      |  crates/sling-search    |       | crates/sling-portable |  Pure Rust: PE header parser,
+      |  nucleo + Pinyin +      |       | heuristic scorer,     |  appinfo.ini / .sling.toml,
+      |  Frecency + Calc        |       | root-relative paths   |  blacklist & volume mapping
+      +--------------+----------+       +-----------+-----------+
+                     |                              |
+                     +--------------+---------------+
+                                    v
+                    +-------------------------------+
+                    |       crates/sling-core       |  Domain types, AppId, traits, config,
+                    |   (Zero heavy dependencies)   |  StoragePaths (Standard / Self-Portable)
+                    +-------------------------------+
+```
+
+### Crate Responsibilities
+- **`sling-core`**: Canonical data models (`AppId`, `AppEntry`, `UserOverride`, `SourceKind`, `Category`, `LaunchSpec`, `IconKey`, `SlingConfig`), platform traits (`AppDiscoverer`, `IconExtractor`, `AppExecutor`), `ResultProvider` trait, and `StoragePaths::detect()` (5A portable mode).
+- **`sling-portable`**: Pure Rust portable-app classifier. Zero-copy PE header inspection (`pelite` / minimal reader), directory walker with blacklist pruning, explainable `ScoreBreakdown`, PortableApps `appinfo.ini` / Scoop `manifest.json` / `.sling.toml` parsers, and root-relative path / volume serial resolution.
+- **`sling-search`**: Pure Rust in-memory search & ranking engine. Precomputed Pinyin + initials per entry, `nucleo-matcher` fuzzy matching with match highlight spans, Frecency decay + `(query -> app_id)` exact memory boost, scope/prefix filtering, and inline calculator evaluator.
+- **`sling-win`**: Isolated Windows 10/11 integration (`windows-rs`). Start Menu `.lnk` (`IShellLinkW`), Registry `App Paths`, UWP/MSIX (`shell:AppsFolder` via `IShellItem`), icon extraction (`.lnk` -> PE largest icon -> `IShellItemImageFactory`), `ShellExecuteExW` / `CreateProcessW` with mandatory `CWD` & `runas`, global hotkey (`RegisterHotKey` + optional double-Ctrl hook), cursor-monitor window placement, blur-to-hide, system tray, and named Mutex single-instance guard.
+- **`sling-engine`**: Single source of truth and async coordinator.
+  - **Read Path (Lock-Free UI)**: Publishes immutable `Arc<IndexSnapshot>` (merged discovered entries + user overrides + prebuilt search structures). UI never touches SQLite or filesystem.
+  - **Write Path (Background)**: SQLite WAL persistence, debounced `notify` (`ReadDirectoryChangesW`, 300ms coalesce) incremental rescans, and bounded worker pool for async icon decoding/caching.
+- **`sling-ui`**: `gpui-kit` presentation layer. Dual-mode state machine (`SearchList` ⇄ `CategoryGrid`), Linear × Raycast Obsidian/Light themes, `v_virtual_list`, collapsible Inspector drawer, `Ctrl+K` Actions popover, Settings modal, and drag-and-drop onboarding. Uses `gpui_kit::assets::icon_assets!` (~35 UI icons) + disk-cached PNG/WebP app icons.
+- **`apps/sling`**: Thin entry point (~150 LOC) wiring `StoragePaths`, single-instance activation, `sling-engine`, `sling-win` tray/hotkey loop, and pre-warmed hidden `sling-ui` window.
+
+---
+
+## 2. Core Data Flow & Concurrency Model
+
+```text
+[Startup < 40ms]
+  StoragePaths::detect() -> Load SQLite Snapshot -> Build SearchIndex -> Publish Arc<IndexSnapshot>
+  -> Pre-warm hidden GPUI window (ready for instant Alt+Space)
+  -> Spawn background reconciliation scan + start notify watcher
+
+[Keystroke < 2ms]
+  InputState::Change -> In-memory sling-search query over Arc<IndexSnapshot>
+  -> Zero disk/DB I/O -> GPUI diff & GPU redraw
+
+[Icon Load (Zero Scroll Jank)]
+  UI requests IconKey -> Memory LRU hit? render
+  -> Disk cache hit (data/cache/icons/<hash>.webp)? async decode -> notify
+  -> Cache miss? enqueue bounded IconWorker -> extract via sling-win -> write cache -> emit IconReady
+```
+
+---
+
+## 3. Portable PE Heuristic Engine (`sling-portable`)
+
+Every candidate `.exe` receives an explainable `ScoreBreakdown` (surfaced in Inspector for easy tuning):
+1. **Hard Reject**:
+   - Directory segments matching ignore list (`node_modules`, `locales`, `jre`, `resources`, `__pycache__`, `cache`, `temp`, `redist`, `drivers`).
+   - File stem matching blacklist (`unins*`, `*setup*`, `*update*`, `*updater*`, `*helper*`, `crashpad*`, `vc_redist*`, `elevate*`, `bugreport*`).
+2. **Metadata Override (`+100`)**: Explicitly referenced by `AppInfo/appinfo.ini`, Scoop `manifest.json`, or `.sling.toml`.
+3. **PE Header Signals (read first few KB only, never execute)**:
+   - `IMAGE_SUBSYSTEM_WINDOWS_GUI`: **`+40`** (`CUI`: `-30` unless marked CLI root / Scoop).
+   - Embedded high-res icon resource (`>= 32px`): **`+25`** (no icon: `-20`).
+   - Valid `VS_VERSION_INFO` (`ProductName` / `FileDescription` used as clean display name): **`+10`**.
+4. **Structural Signals**:
+   - File stem matches/contains parent folder name (e.g. `PotPlayer/PotPlayerMini64.exe`): **`+20`**.
+   - Depth penalty relative to portable app folder: depth 0/1 **`+15`**, each deeper level **`-10`**.
+5. **Selection Rule**: Candidates with `score >= 50` pass; within each app folder, keep top primary candidate plus secondary GUI tools scoring `>= 75` (supports multi-tool suites like Office/Sysinternals).
+
+---
+
+## 4. Storage Layout & SQLite Schema (5A Self-Portable)
+
+### Directory Resolution (`StoragePaths`)
+- **Portable Mode**: Activated if `<exe_dir>/portable` file OR `<exe_dir>/data/` directory exists → root = `<exe_dir>/data/`.
+- **Standard Mode**: Default → root = `%LOCALAPPDATA%\Sling\`.
+- Layout:
+  - `config.toml` — Human-readable settings (hotkeys, theme, portable roots, blacklists)
+  - `sling.db` — SQLite WAL database
+  - `cache/icons/` — Content-addressed (`hash(path + mtime)`) PNG/WebP icons
+
+### Core Tables (Separating Discovery from User Overrides)
+- `portable_roots (root_id, label, path, volume_serial, max_depth, enabled)`
+- `discovered_apps (app_id, source_kind, name, display_name, target_path, rel_path, root_id, working_dir, args, version, pe_score, icon_key, last_seen_at)`
+- `user_overrides (app_id, custom_name, aliases_json, category, tags_json, custom_args, custom_cwd, pinned, hidden, sort_order)`
+- `usage_stats (app_id, launch_count, last_launched_at, frecency_score)`
+- `query_memory (normalized_query, app_id, hit_count, last_used_at)`
+
+> **Stable `AppId` Design**:
+> - Portable items: `portable::<root_id>::<normalized_rel_path>` (survives USB drive-letter changes via `volume_serial` rebinding).
+> - Start Menu / Installed: `lnk::<canonical_path_hash>` or `apppath::<exe_name>`.
+> - UWP: `uwp::<aumid>`.
+> - Scoop: `scoop::<app_name>::<bin_name>`.
+
+---
+
+## 5. Dual-Mode UI State Machine (`2B`)
+
+```text
+                Ctrl+G / Header Toggle
+  +--------------------+  <==========>  +--------------------------+
+  |  Mode: SearchList  |                |  Mode: CategoryGrid      |
+  |  - Filter pills    |                |  - Sidebar/Top category  |
+  |  - Grouped virtual |                |    groups (Portable dirs |
+  |    list            |                |    & custom tags)        |
+  |  - Inline Calc/Cmd |                |  - Tactile icon cards    |
+  |  - Inspector pane  |                |  - Drag & drop .exe/dir  |
+  +--------------------+                +--------------------------+
+              \                                      /
+               +-------- Shared Overlays -----------+
+               |  - Actions Popover (Ctrl+K)        |
+               |  - Settings Modal (Ctrl+,)         |
+               |  - Edit Alias/Category Dialog      |
+               +------------------------------------+
+```
+
+---
+
+## 6. Key Architecture Decision Records (ADRs)
+- **ADR-01 Single-Process Native GPU (`Rust + gpui-kit`)**: Eliminates dual-process IPC lag and double memory footprint (lesson from Wox v2.5 migration off Flutter).
+- **ADR-02 Immutable `Arc<IndexSnapshot>`**: Guarantees sub-2ms keystroke latency and eliminates UI thread contention with background indexing/SQLite writes.
+- **ADR-03 Selective `icon_assets!`**: Embeds only ~35 Lucide chrome icons instead of the entire icon set to stay within the `< 15MB` binary & `< 35MB` idle RAM budget.
+- **ADR-04 Trait-Isolated `sling-win`**: Keeps all Win32/COM/WinRT unsafe code in one crate so core crates compile in < 2s and run 100% offline tests.

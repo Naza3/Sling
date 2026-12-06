@@ -1,0 +1,139 @@
+# Sling 全局架构设计方案
+
+> English version: [ARCHITECTURE.md](./ARCHITECTURE.md)
+
+## 1. Cargo Workspace 拓扑（严格单向依赖 DAG）
+
+```text
+                    +-------------------------------+
+                    |       apps/sling (bin)        |  薄入口装配：单实例锁、托盘/热键桥接、
+                    |                               |  窗口预热与生命周期管理
+                    +-------+---------------+-------+
+                            |               │
+            +---------------v---+       +---v-------------------+
+            |  crates/sling-ui  |       |   crates/sling-win    |  Win32/COM/WinRT：.lnk/UWP、
+            |   (gpui-kit UI)   |       |   (Windows 集成层)     |  原生图标、热键、托盘、CWD/runas
+            +--------+----------+       +-----------+-----------+
+                     |                              |
+            +--------v------------------------------v-----------+
+            |               crates/sling-engine                 |  单一事实来源与异步编排层：
+            |   SQLite(WAL)、Arc<IndexSnapshot>、异步图标管线、   |  多源并发扫描、notify 热监听、
+            |   ResultProvider 注册表、Frecency 持久化           |  增量快照推送至 UI
+            +--------+------------------------------+-----------+
+                     |                              |
+      +--------------v----------+       +-----------v-----------+
+      |  crates/sling-search    |       | crates/sling-portable |  纯 Rust 无 OS 依赖：PE 头解析、
+      |  nucleo + 拼音 +        |       | 便携包启发式评分引擎   |  黑名单裁剪、appinfo.ini /
+      |  Frecency + 计算器      |       | 卷标与相对路径重定位   |  .sling.toml 元数据解析
+      +--------------+----------+       +-----------+-----------+
+                     |                              |
+                     +--------------+---------------+
+                                    v
+                    +-------------------------------+
+                    |       crates/sling-core       |  纯领域模型、AppId、Trait 契约、
+                    |      (零重依赖，秒级编译)       |  配置 Schema、StoragePaths (标准/便携)
+                    +-------------------------------+
+```
+
+### 各 Crate 职责边界
+- **`sling-core`**：领域核心类型（`AppId`、`AppEntry`、`UserOverride`、`SourceKind`、`Category`、`LaunchSpec`、`IconKey`、`SlingConfig`）、平台抽象 Trait（`AppDiscoverer`、`IconExtractor`、`AppExecutor`）、`ResultProvider` 扩展 Trait，以及 `StoragePaths::detect()`（5A 自身便携模式）。
+- **`sling-portable`**：纯 Rust 便携包智能识别引擎。零拷贝解析 PE 文件头（`pelite` 或轻量解析器）、带黑名单剪枝的目录遍历器、可解释评分 `ScoreBreakdown`、PortableApps `appinfo.ini` / Scoop `manifest.json` / `.sling.toml` 解析器，以及相对路径与磁盘卷标绑定。
+- **`sling-search`**：纯 Rust 内存检索与排序引擎。预计算条目拼音/首字母、`nucleo-matcher` 模糊匹配与高亮区间、Frecency 时间衰减 + `(query -> app_id)` 记忆加权、范围/前缀过滤与即时计算器。
+- **`sling-win`**：严格隔离的 Windows 10/11 集成层（`windows-rs`）。负责开始菜单 `.lnk`（`IShellLinkW`）、注册表 `App Paths`、UWP/MSIX（`shell:AppsFolder`）、原生图标提取（`.lnk` → PE 最大图标 → `IShellItemImageFactory`）、强制绑定 `CWD` 与 `runas` 提权的进程启动、全局热键（`RegisterHotKey` + 可选双击 `Ctrl`）、鼠标所在屏窗口居中定位、失焦隐藏、系统托盘及命名 Mutex 单实例保护。
+- **`sling-engine`**：异步调度核心与单一事实来源。
+  - **无锁读路径（UI 侧）**：将“发现数据 + 用户覆盖 + 预构建搜索索引”合并为不可变 `Arc<IndexSnapshot>` 原子发布，UI 线程绝不触碰 SQLite 与文件系统。
+  - **后台写路径**：SQLite WAL 持久化、防抖 `notify`（`ReadDirectoryChangesW`，300ms 合并）增量重扫、有界工作池异步图标提取与落盘缓存。
+- **`sling-ui`**：`gpui-kit` 纯表现与交互层。实现双形态状态机（`SearchList` ⇄ `CategoryGrid`）、Obsidian 暗色 / Linear 浅色双主题、`v_virtual_list` 虚拟列表、可折叠右侧检视面板、`Ctrl+K` 悬浮操作菜单、可视化设置弹窗与拖拽收录。界面图标采用 `gpui_kit::assets::icon_assets!` 按需嵌入（约 35 个），应用图标读取本地 PNG/WebP 缓存。
+- **`apps/sling`**：薄入口二进制（~150 行），串联 `StoragePaths`、单实例唤出、`sling-engine`、`sling-win` 热键/托盘消息循环与预热隐藏的 `sling-ui` 窗口。
+
+---
+
+## 2. 核心数据流与并发模型
+
+```text
+[启动 < 40ms]
+  StoragePaths::detect() -> 秒读 SQLite 缓存 -> 构建 SearchIndex -> 发布 Arc<IndexSnapshot>
+  -> 预热隐藏 GPUI 窗口（随时响应 Alt+Space）
+  -> 后台启动静默全量校验扫描 + notify 文件监听
+
+[击键检索 < 2ms]
+  InputState::Change -> 在 Arc<IndexSnapshot> 上执行纯内存 sling-search 检索
+  -> 零磁盘 / 零 DB I/O -> GPUI GPU 重绘
+
+[图标管线（滚动零掉帧）]
+  UI 请求 IconKey -> 命中内存 LRU 直接渲染
+  -> 命中磁盘缓存 (data/cache/icons/<hash>.webp) 异步解码后刷新
+  -> 未命中 -> 投递有界 IconWorker -> sling-win 提取 -> 写缓存 -> 广播 IconReady
+```
+
+---
+
+## 3. 便携包 PE 头启发式评分引擎（`sling-portable`）
+
+每个候选 `.exe` 都会产出透明可解释的 `ScoreBreakdown`（并在右侧 Inspector 展示，便于用户和 AI 持续调优）：
+1. **硬过滤剔除**：
+   - 路径命中忽略目录：`node_modules`、`locales`、`jre`、`resources`、`__pycache__`、`cache`、`temp`、`redist`、`drivers`。
+   - 文件名命中黑名单：`unins*`、`*setup*`、`*update*`、`*updater*`、`*helper*`、`crashpad*`、`vc_redist*`、`elevate*`、`bugreport*`。
+2. **元数据直通（`+100`）**：在 `AppInfo/appinfo.ini`、Scoop `manifest.json` 或 `.sling.toml` 中显式声明的入口直接高权收录。
+3. **PE 头信号（仅读取文件头几 KB，绝不执行）**：
+   - `IMAGE_SUBSYSTEM_WINDOWS_GUI`：**`+40`**（`CUI` 控制台程序默认 `-30`，除非位于 CLI/Scoop 目录或手动声明）。
+   - 内嵌高分辨率图标资源（`>= 32px`）：**`+25`**（无图标资源 `-20`）。
+   - 具备有效 `VS_VERSION_INFO`（自动取 `ProductName` / `FileDescription` 作为优雅显示名）：**`+10`**。
+4. **目录结构信号**：
+   - 文件名与父目录名高度相似（如 `PotPlayer/PotPlayerMini64.exe`）：**`+20`**。
+   - 目录深度奖励/衰减：第 0/1 层 **`+15`**，每深一层 **`-10`**。
+5. **入选策略**：总分 `>= 50` 候选入选；同一应用目录下保留最高分主程序，同时保留得分 `>= 75` 的同级 GUI 工具（兼容 Sysinternals 等多工具套装）。
+
+---
+
+## 4. 存储布局与 SQLite 表结构（5A 自身便携）
+
+### 路径决策（`StoragePaths`）
+- **自身便携模式**：当 `<exe_dir>/portable` 标记文件或 `<exe_dir>/data/` 目录存在时自动启用 → 数据根目录为 `<exe_dir>/data/`。
+- **标准模式**：默认使用 `%LOCALAPPDATA%\Sling\`。
+- 目录内容：
+  - `config.toml` — 人类可读配置（热键、主题、便携根目录、黑名单规则）
+  - `sling.db` — SQLite WAL 数据库
+  - `cache/icons/` — 内容寻址（`hash(path + mtime)`）PNG/WebP 图标缓存
+
+### 核心表设计（发现数据与用户覆盖彻底解耦）
+- `portable_roots (root_id, label, path, volume_serial, max_depth, enabled)`
+- `discovered_apps (app_id, source_kind, name, display_name, target_path, rel_path, root_id, working_dir, args, version, pe_score, icon_key, last_seen_at)`
+- `user_overrides (app_id, custom_name, aliases_json, category, tags_json, custom_args, custom_cwd, pinned, hidden, sort_order)`
+- `usage_stats (app_id, launch_count, last_launched_at, frecency_score)`
+- `query_memory (normalized_query, app_id, hit_count, last_used_at)`
+
+> **稳定 `AppId` 规则**：
+> - 便携软件：`portable::<root_id>::<normalized_rel_path>`（配合 `volume_serial` 卷标号，U 盘换盘符后置顶/别名/热度零丢失）。
+> - 开始菜单/已安装：`lnk::<canonical_path_hash>` 或 `apppath::<exe_name>`。
+> - UWP：`uwp::<aumid>`。
+> - Scoop：`scoop::<app_name>::<bin_name>`。
+
+---
+
+## 5. 双形态 UI 状态机（`2B`）
+
+```text
+                 Ctrl+G / 顶栏切换
+  +--------------------+  <==========>  +--------------------------+
+  |  模式：SearchList   |                |  模式：CategoryGrid       |
+  |  - 范围筛选胶囊      |                |  - 按便携目录 / 自定义分类  |
+  |  - 分组虚拟滚动列表  |                |    分组的现代图标网格      |
+  |  - 即时计算与微命令  |                |  - 快速过滤与点击启动      |
+  |  - 右侧详情检视面板  |                |  - 支持拖入 .exe / 目录    |
+  +--------------------+                +--------------------------+
+              \                                      /
+               +--------- 共享浮层与状态 -------------+
+               |  - 悬浮操作菜单 (Ctrl+K)             |
+               |  - 可视化设置弹窗 (Ctrl+,)           |
+               |  - 编辑别名 / 分类对话框             |
+               +------------------------------------+
+```
+
+---
+
+## 6. 关键架构决策记录（ADR）
+- **ADR-01 单进程原生 GPU（`Rust + gpui-kit`）**：彻底消除双进程 IPC 延迟与双倍内存开销（吸取 Wox v2.5 放弃 Flutter 迁回内嵌原生 UI 的教训）。
+- **ADR-02 不可变快照 `Arc<IndexSnapshot>`**：保证击键筛选 `< 2ms`，彻底隔离 UI 渲染线程与后台 SQLite/磁盘 I/O。
+- **ADR-03 按需图标宏 `icon_assets!`**：只嵌入约 35 个界面图标而非全量图标库，守住 `< 15MB` 包体与 `< 35MB` 闲置内存红线。
+- **ADR-04 Trait 隔离 `sling-win`**：所有 Win32/COM/WinRT `unsafe` 代码收口至单一 crate，确保纯核心 crate 保持 2 秒级编译与 100% 离线单测。

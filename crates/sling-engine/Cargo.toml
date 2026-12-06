@@ -8,3 +8,6 @@ license.workspace = true
 sling-core.workspace = true
 sling-portable.workspace = true
 sling-search.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

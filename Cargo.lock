@@ -6298,6 +6298,7 @@ dependencies = [
  "sling-core",
  "sling-portable",
  "sling-search",
+ "tempfile",
 ]
 
 [[package]]

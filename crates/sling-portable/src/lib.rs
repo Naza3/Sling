@@ -1,17 +1,22 @@
 //! Pure Rust portable-package discovery and PE header heuristic scoring engine.
 
+pub mod metadata;
 pub mod pe;
 pub mod scanner;
 pub mod scorer;
+pub mod volume;
 
 use sling_core::{AppDiscoverer, AppEntry, PortableRoot, SlingResult};
+pub use volume::VolumeMount;
 
-/// Portable-root scanner combining directory blacklist pruning with PE header heuristic scoring.
+/// Portable-root scanner combining directory blacklist pruning, metadata specs
+/// (`.sling.toml`, `appinfo.ini`, `manifest.json`), USB volume rebinding, and PE header scoring.
 #[derive(Clone, Debug, Default)]
 pub struct PortableDiscoverer {
     roots: Vec<PortableRoot>,
     ignored_dirs: Vec<String>,
     ignored_patterns: Vec<String>,
+    mounts: Vec<VolumeMount>,
 }
 
 impl PortableDiscoverer {
@@ -24,7 +29,13 @@ impl PortableDiscoverer {
             roots,
             ignored_dirs,
             ignored_patterns,
+            mounts: Vec::new(),
         }
+    }
+
+    pub fn with_volume_mounts(mut self, mounts: Vec<VolumeMount>) -> Self {
+        self.mounts = mounts;
+        self
     }
 
     pub fn is_ignored_dir(&self, dir_name: &str) -> bool {
@@ -56,6 +67,7 @@ impl AppDiscoverer for PortableDiscoverer {
         for root in self.enabled_roots() {
             results.extend(scanner::scan_portable_root(
                 root,
+                &self.mounts,
                 &|dir| self.is_ignored_dir(dir),
                 &|stem| self.is_blacklisted_file(stem),
             ));

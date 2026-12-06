@@ -9,6 +9,7 @@ pub mod shell_host;
 pub mod single_instance;
 mod start_menu;
 mod uwp;
+pub mod volume;
 pub mod window_ctrl;
 
 use std::collections::HashSet;
@@ -23,6 +24,7 @@ pub use scoop::scoop_roots;
 pub use shell_host::{ParsedHotkey, ShellCommand, WinShellHost, parse_hotkey};
 pub use single_instance::SingleInstanceGuard;
 pub use start_menu::start_menu_dirs;
+pub use volume::{enumerate_drive_volumes, volume_serial_for_path};
 pub use window_ctrl::NativeWindowHandle;
 
 /// Isolated Windows platform backend implementing `sling-core` traits.

@@ -1,11 +1,14 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use sling_core::{AppEntry, AppId, PortableRoot, ScoreBreakdown, SourceKind};
 use walkdir::WalkDir;
 
+use crate::metadata::read_declared_apps;
 use crate::pe::{PeMetadata, PeSubsystem, inspect_pe_file};
 use crate::scorer::{PASS_THRESHOLD, SECONDARY_SUITE_THRESHOLD, ScoringInput, score_candidate};
+use crate::volume::{VolumeMount, resolve_root_path};
 
 struct Candidate {
     entry: AppEntry,
@@ -15,18 +18,82 @@ struct Candidate {
 
 pub fn scan_portable_root(
     root: &PortableRoot,
+    mounts: &[VolumeMount],
     is_ignored_dir: &dyn Fn(&str) -> bool,
     is_blacklisted_file: &dyn Fn(&str) -> bool,
 ) -> Vec<AppEntry> {
-    if !root.enabled || !root.path.is_dir() {
+    if !root.enabled {
+        return Vec::new();
+    }
+    let live_root = resolve_root_path(root, mounts);
+    if !live_root.is_dir() {
         return Vec::new();
     }
 
     // Group candidates by top-level app folder inside the portable root so each
     // portable package cleanly elects its primary executable (+ high-scoring suite tools).
     let mut by_app_group: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
+    let mut declared_targets: HashSet<String> = HashSet::new();
 
-    let walker = WalkDir::new(&root.path)
+    // 1) Check direct child app folders + root itself for explicit portable metadata
+    //    (`.sling.toml`, PortableApps `appinfo.ini`, Scoop `manifest.json`).
+    let mut spec_dirs = vec![live_root.clone()];
+    if let Ok(read_dir) = fs::read_dir(&live_root) {
+        for dir in read_dir.flatten() {
+            let p = dir.path();
+            if p.is_dir() {
+                let name = dir.file_name().to_string_lossy().into_owned();
+                if !name.starts_with('.') && !is_ignored_dir(&name) {
+                    spec_dirs.push(p);
+                }
+            }
+        }
+    }
+
+    for app_dir in spec_dirs {
+        for decl in read_declared_apps(&app_dir) {
+            let Ok(rel_path) = decl.exe_path.strip_prefix(&live_root) else {
+                continue;
+            };
+            let rel_str = rel_path.to_string_lossy().replace('\\', "/");
+            declared_targets.insert(decl.exe_path.to_string_lossy().to_ascii_lowercase());
+
+            let score = ScoreBreakdown {
+                metadata_override_points: 100,
+                ..Default::default()
+            };
+            let group_key =
+                first_component(rel_path).unwrap_or_else(|| decl.name.to_ascii_lowercase());
+            let entry = AppEntry {
+                id: AppId::portable(&root.root_id, &rel_str),
+                source: SourceKind::Portable,
+                name: decl.name,
+                subtitle: decl.exe_path.display().to_string(),
+                description: decl.description.unwrap_or_else(|| {
+                    format!(
+                        "Portable app declared via {} in {}",
+                        decl.spec_source, root.label
+                    )
+                }),
+                target_path: decl.exe_path,
+                working_dir: decl.working_dir,
+                version: decl.version,
+                aliases: decl.aliases,
+                category: decl.category.or_else(|| Some(root.label.clone())),
+                tags: vec!["portable".into(), decl.spec_source.into()],
+                icon_key: None,
+                score: Some(score.clone()),
+                usb_relative: root.volume_serial.is_some(),
+            };
+            by_app_group.entry(group_key).or_default().push(Candidate {
+                entry,
+                score,
+                is_gui: true,
+            });
+        }
+    }
+
+    let walker = WalkDir::new(&live_root)
         .max_depth(root.max_depth.saturating_add(1))
         .follow_links(false)
         .into_iter()
@@ -49,6 +116,9 @@ pub fn scan_portable_root(
         if !is_exe(path) {
             continue;
         }
+        if declared_targets.contains(&path.to_string_lossy().to_ascii_lowercase()) {
+            continue;
+        }
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
@@ -60,7 +130,7 @@ pub fn scan_portable_root(
             continue;
         };
 
-        let rel_path = match path.strip_prefix(&root.path) {
+        let rel_path = match path.strip_prefix(&live_root) {
             Ok(rel) => rel,
             Err(_) => continue,
         };

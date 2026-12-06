@@ -5,7 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
 sling-core.workspace = true
+toml.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]

@@ -6384,8 +6384,11 @@ dependencies = [
 name = "sling-portable"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "sling-core",
  "tempfile",
+ "toml 0.8.23",
  "walkdir",
 ]
 

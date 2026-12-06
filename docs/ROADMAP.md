@@ -11,13 +11,13 @@ Each milestone is independently buildable, testable (`cargo test --workspace`), 
 - [x] Implement `StoragePaths` (5A Self-Portable detection) & `SlingConfig` (`config.toml`) in `sling-core`.
 - [x] Configure release profile (`lto = "thin"`, `strip = "symbols"`) and verify `cargo clippy` + `cargo test` green.
 
-## Milestone 1 — Real Discovery & Portable PE Engine (`[Next]` · `V1 Core`)
-- [ ] Implement `sling-portable`: PE header reader (`Subsystem`, icon resource check, `VersionInfo`), heuristic `ScoreBreakdown`, blacklist filters, and offline unit test suite.
-- [ ] Implement `sling-win` discoverers: Start Menu `.lnk`, Registry `App Paths`, UWP/MSIX (`shell:AppsFolder`), Scoop (`apps`/`shims`).
-- [ ] Implement `sling-engine`: SQLite (WAL) schema, discovered vs. user-override merge, `Arc<IndexSnapshot>` publisher, `notify` debounced watcher.
-- [ ] Connect `sling-ui` to live `IndexSnapshot` (replacing mock sample data).
+## Milestone 1 — Real Discovery & Portable PE Engine (`[Completed]` · `V1 Core`)
+- [x] Implement `sling-portable`: PE header reader (`Subsystem`, icon resource check, `VersionInfo`), heuristic `ScoreBreakdown`, blacklist filters, and offline unit test suite.
+- [x] Implement `sling-win` discoverers: Start Menu `.lnk`, Registry `App Paths`, UWP/MSIX (`shell:AppsFolder`), Scoop (`apps`/`shims`).
+- [x] Implement `sling-engine`: SQLite (WAL) schema, discovered vs. user-override merge, `Arc<IndexSnapshot>` publisher, `notify` debounced watcher.
+- [x] Connect `sling-ui` to live `IndexSnapshot` (replacing mock sample data).
 
-## Milestone 2 — Search Brain, Async Native Icons & Real Launch (`V1 Usable`)
+## Milestone 2 — Search Brain, Async Native Icons & Real Launch (`[Next]` · `V1 Usable`)
 - [ ] Implement `sling-search`: `nucleo-matcher` fuzzy matching + highlight spans, Chinese Pinyin (full + initials), Frecency decay + `(query -> app_id)` memory.
 - [ ] Implement `sling-win` icon extractor + `sling-engine` async LRU/disk PNG/WebP icon pipeline.
 - [ ] Implement `sling-win` executor: portable-safe `CWD`, custom args, `runas` admin elevation, open containing folder.

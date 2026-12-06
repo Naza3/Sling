@@ -11,13 +11,13 @@
 - [x] 在 `sling-core` 中落地 `StoragePaths`（5A 自身便携模式自动探测）与 `SlingConfig`（`config.toml`）。
 - [x] 配置 Release 编译优化（`lto = "thin"`、`strip = "symbols"`），建立 `cargo fmt` / `clippy` / `test` 绿灯基线。
 
-## Milestone 1 — 真实多源发现与便携 PE 引擎（`[下一步]` · `V1 核心`）
-- [ ] 实现 `sling-portable`：PE 头解析（`Subsystem`、图标资源、`VersionInfo`）、可解释评分 `ScoreBreakdown`、黑名单过滤与完整离线单元测试。
-- [ ] 实现 `sling-win` 多源发现：开始菜单 `.lnk`、注册表 `App Paths`、UWP/MSIX（`shell:AppsFolder`）、Scoop（`apps`/`shims`）。
-- [ ] 实现 `sling-engine`：SQLite (WAL) 双表存储（发现层与用户覆盖层分离）、`Arc<IndexSnapshot>` 快照发布、`notify` 防抖增量监听。
-- [ ] 将 `sling-ui` 接入真实 `IndexSnapshot`，替换演示用静态数据。
+## Milestone 1 — 真实多源发现与便携 PE 引擎（`[已完成]` · `V1 核心`）
+- [x] 实现 `sling-portable`：PE 头解析（`Subsystem`、图标资源、`VersionInfo`）、可解释评分 `ScoreBreakdown`、黑名单过滤与完整离线单元测试。
+- [x] 实现 `sling-win` 多源发现：开始菜单 `.lnk`、注册表 `App Paths`、UWP/MSIX（`shell:AppsFolder`）、Scoop（`apps`/`shims`）。
+- [x] 实现 `sling-engine`：SQLite (WAL) 双表存储（发现层与用户覆盖层分离）、`Arc<IndexSnapshot>` 快照发布、`notify` 防抖增量监听。
+- [x] 将 `sling-ui` 接入真实 `IndexSnapshot`，替换演示用静态数据。
 
-## Milestone 2 — 搜索大脑、异步原生图标与真实启动（`V1 可用`）
+## Milestone 2 — 搜索大脑、异步原生图标与真实启动（`[下一步]` · `V1 可用`）
 - [ ] 实现 `sling-search`：`nucleo-matcher` 模糊匹配与高亮区间、中文全拼/首字母检索、Frecency 衰减与 `(query -> app_id)` 记忆置顶。
 - [ ] 实现 `sling-win` 原生图标提取 + `sling-engine` 异步内存 LRU / 磁盘 PNG/WebP 图标缓存管线。
 - [ ] 实现 `sling-win` 启动执行层：便携安全 `CWD` 自动绑定、自定义参数、`runas` 管理员提权、打开所在目录。

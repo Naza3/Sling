@@ -11,13 +11,13 @@ use sling_core::SourceKind;
 
 use crate::{
     launcher::SlingLauncher,
-    model::{ActionEntry, AppActionKind, DemoAppItem},
+    model::{ActionEntry, AppActionKind, UiItem},
     theme::Palette,
     widgets::{app_squircle, flag_chip, kbd_cap, meta_row, source_badge},
 };
 
 pub fn render_inspector(
-    item: Option<&DemoAppItem>,
+    item: Option<&UiItem>,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
 ) -> impl IntoElement {
@@ -46,8 +46,18 @@ pub fn render_inspector(
             );
     };
 
-    let usage_ratio = ((item.launches as f32) / 260.0).clamp(0.12, 1.0);
+    let usage_ratio = ((item.launches as f32) / 50.0).clamp(0.08, 1.0);
     let pinned = item.pinned;
+    let pe_summary = item.score.as_ref().map(|s| {
+        format!(
+            "PE 启发式得分 {} (GUI {:+} · 图标 {:+} · 命名 {:+} · 层级 {:+})",
+            s.total(),
+            s.pe_gui_points,
+            s.icon_points,
+            s.name_affinity_points,
+            s.depth_points
+        )
+    });
 
     v_flex()
         .w(px(252.0))
@@ -85,19 +95,21 @@ pub fn render_inspector(
                                         .text_size(px(13.5))
                                         .font_semibold()
                                         .text_color(p.text_primary)
-                                        .child(item.name),
+                                        .child(item.name.clone()),
                                 )
                                 .child(
                                     h_flex()
                                         .items_center()
                                         .gap(px(6.0))
                                         .child(source_badge(item.source, p))
-                                        .child(
-                                            div()
-                                                .text_size(px(10.5))
-                                                .text_color(p.text_muted)
-                                                .child(format!("v{}", item.version)),
-                                        ),
+                                        .when(item.version != "—", |this| {
+                                            this.child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .text_color(p.text_muted)
+                                                    .child(format!("v{}", item.version)),
+                                            )
+                                        }),
                                 ),
                         ),
                 )
@@ -106,17 +118,36 @@ pub fn render_inspector(
                         .text_size(px(11.5))
                         .line_height(px(17.0))
                         .text_color(p.text_secondary)
-                        .child(item.description),
+                        .child(item.description.clone()),
                 )
                 .child(div().h(px(1.0)).w_full().bg(p.divider))
                 .child(
                     v_flex()
                         .gap(px(9.0))
                         .child(meta_row("来源类型", item.source.label_zh(), false, p))
-                        .child(meta_row("主程序", item.executable, true, p))
-                        .child(meta_row("工作目录 (CWD)", item.working_dir, true, p))
-                        .child(meta_row("拼音 / 别名", item.pinyin, false, p)),
+                        .child(meta_row("主程序", item.executable.clone(), true, p))
+                        .child(meta_row(
+                            "工作目录 (CWD)",
+                            item.working_dir.clone(),
+                            true,
+                            p,
+                        ))
+                        .child(meta_row("别名", item.aliases_display.clone(), false, p)),
                 )
+                .when_some(pe_summary, |this, summary| {
+                    this.child(
+                        div()
+                            .p(px(8.0))
+                            .rounded(px(7.0))
+                            .bg(p.card_bg)
+                            .border_1()
+                            .border_color(p.card_border)
+                            .text_size(px(10.5))
+                            .line_height(px(15.0))
+                            .text_color(p.text_secondary)
+                            .child(summary),
+                    )
+                })
                 .child(
                     v_flex()
                         .gap(px(5.0))
@@ -165,7 +196,7 @@ pub fn render_inspector(
                     h_flex()
                         .flex_wrap()
                         .gap(px(5.0))
-                        .when(item.pe_verified, |this| {
+                        .when(item.score.is_some(), |this| {
                             this.child(flag_chip("PE GUI 校验", p))
                         })
                         .when(item.usb_relative, |this| {

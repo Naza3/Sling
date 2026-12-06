@@ -17,13 +17,13 @@
 - [x] 实现 `sling-engine`：SQLite (WAL) 双表存储（发现层与用户覆盖层分离）、`Arc<IndexSnapshot>` 快照发布、`notify` 防抖增量监听。
 - [x] 将 `sling-ui` 接入真实 `IndexSnapshot`，替换演示用静态数据。
 
-## Milestone 2 — 搜索大脑、异步原生图标与真实启动（`[下一步]` · `V1 可用`）
-- [ ] 实现 `sling-search`：`nucleo-matcher` 模糊匹配与高亮区间、中文全拼/首字母检索、Frecency 衰减与 `(query -> app_id)` 记忆置顶。
-- [ ] 实现 `sling-win` 原生图标提取 + `sling-engine` 异步内存 LRU / 磁盘 PNG/WebP 图标缓存管线。
-- [ ] 实现 `sling-win` 启动执行层：便携安全 `CWD` 自动绑定、自定义参数、`runas` 管理员提权、打开所在目录。
-- [ ] 持久化 `Ctrl+K` 全部操作：置顶、隐藏（拉黑）、编辑别名/分类、复制路径。
+## Milestone 2 — 搜索大脑、异步原生图标与真实启动（`[已完成]` · `V1 可用`）
+- [x] 实现 `sling-search`：`nucleo-matcher` 模糊匹配与高亮区间、中文全拼/首字母/多音字检索、Frecency 衰减与 `(query -> app_id)` 记忆置顶。
+- [x] 实现 `sling-win` 原生图标提取 + `sling-engine` 异步内存 / 磁盘 PNG 图标缓存管线。
+- [x] 实现 `sling-win` 启动执行层：便携安全 `CWD` 自动绑定、自定义参数、`runas` 管理员提权、打开所在目录。
+- [x] 持久化 `Ctrl+K` 全部操作：置顶、隐藏（拉黑）、编辑别名/分类（`Ctrl+E`）、复制路径。
 
-## Milestone 3 — Windows 原生手感极致打磨（`V1.0 正式可用`）
+## Milestone 3 — Windows 原生手感极致打磨（`[下一步]` · `V1.0 正式可用`）
 - [ ] 启动预渲染隐藏窗口 + 全局热键（`Alt+Space`、自定义热键，可选双击 `Ctrl`）。
 - [ ] 鼠标所在显示器中上黄金位置弹出 + 失焦自动隐藏 + 多屏高 DPI 清晰适配。
 - [ ] 系统托盘菜单、命名 Mutex 单实例保护（重复启动直接唤出已有窗口）、可选开机自启。

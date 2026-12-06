@@ -17,13 +17,13 @@ Each milestone is independently buildable, testable (`cargo test --workspace`), 
 - [x] Implement `sling-engine`: SQLite (WAL) schema, discovered vs. user-override merge, `Arc<IndexSnapshot>` publisher, `notify` debounced watcher.
 - [x] Connect `sling-ui` to live `IndexSnapshot` (replacing mock sample data).
 
-## Milestone 2 — Search Brain, Async Native Icons & Real Launch (`[Next]` · `V1 Usable`)
-- [ ] Implement `sling-search`: `nucleo-matcher` fuzzy matching + highlight spans, Chinese Pinyin (full + initials), Frecency decay + `(query -> app_id)` memory.
-- [ ] Implement `sling-win` icon extractor + `sling-engine` async LRU/disk PNG/WebP icon pipeline.
-- [ ] Implement `sling-win` executor: portable-safe `CWD`, custom args, `runas` admin elevation, open containing folder.
-- [ ] Wire persistent `Ctrl+K` actions: Pin, Hide (blacklist), Edit Alias/Category, Copy Path.
+## Milestone 2 — Search Brain, Async Native Icons & Real Launch (`[Completed]` · `V1 Usable`)
+- [x] Implement `sling-search`: `nucleo-matcher` fuzzy matching + highlight spans, Chinese Pinyin (full + initials + polyphones), Frecency decay + `(query -> app_id)` memory.
+- [x] Implement `sling-win` icon extractor + `sling-engine` async memory/disk PNG icon pipeline.
+- [x] Implement `sling-win` executor: portable-safe `CWD`, custom args, `runas` admin elevation, open containing folder.
+- [x] Wire persistent `Ctrl+K` actions: Pin, Hide (blacklist), Edit Alias/Category (`Ctrl+E`), Copy Path.
 
-## Milestone 3 — Windows Native Ergonomics (`V1.0 Ship`)
+## Milestone 3 — Windows Native Ergonomics (`[Next]` · `V1.0 Ship`)
 - [ ] Pre-warmed hidden window + global hotkey (`Alt+Space` & customizable, optional double-`Ctrl`).
 - [ ] Active cursor-monitor upper-third positioning + blur-to-hide + crisp multi-DPI support.
 - [ ] System tray icon/menu, single-instance named Mutex (re-launch wakes existing window), optional launch-at-startup.

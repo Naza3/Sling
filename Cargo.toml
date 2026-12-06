@@ -29,6 +29,7 @@ toml = "0.8"
 thiserror = "2"
 dirs = "6"
 tempfile = "3"
+walkdir = "2.5"
 
 [profile.release]
 lto = "thin"

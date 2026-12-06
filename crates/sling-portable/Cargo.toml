@@ -6,3 +6,7 @@ license.workspace = true
 
 [dependencies]
 sling-core.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

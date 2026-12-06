@@ -6306,6 +6306,8 @@ name = "sling-portable"
 version = "0.1.0"
 dependencies = [
  "sling-core",
+ "tempfile",
+ "walkdir",
 ]
 
 [[package]]

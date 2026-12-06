@@ -1,8 +1,12 @@
 //! Pure Rust portable-package discovery and PE header heuristic scoring engine.
 
+pub mod pe;
+pub mod scanner;
+pub mod scorer;
+
 use sling_core::{AppDiscoverer, AppEntry, PortableRoot, SlingResult};
 
-/// Portable-root scanner. PE header scoring & metadata parsing expand here in M1/M4.
+/// Portable-root scanner combining directory blacklist pruning with PE header heuristic scoring.
 #[derive(Clone, Debug, Default)]
 pub struct PortableDiscoverer {
     roots: Vec<PortableRoot>,
@@ -48,9 +52,15 @@ impl AppDiscoverer for PortableDiscoverer {
     }
 
     fn discover(&self) -> SlingResult<Vec<AppEntry>> {
-        // Real PE-heuristic traversal lands in Milestone 1.
-        let _ = self.enabled_roots().count();
-        Ok(Vec::new())
+        let mut results = Vec::new();
+        for root in self.enabled_roots() {
+            results.extend(scanner::scan_portable_root(
+                root,
+                &|dir| self.is_ignored_dir(dir),
+                &|stem| self.is_blacklisted_file(stem),
+            ));
+        }
+        Ok(results)
     }
 }
 
@@ -68,7 +78,10 @@ fn wildcard_matches(pattern: &str, text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
+    use crate::pe::test_util::build_synthetic_pe;
     use sling_core::SlingConfig;
 
     #[test]
@@ -84,5 +97,81 @@ mod tests {
         assert!(d.is_blacklisted_file("ChromeUpdater"));
         assert!(d.is_blacklisted_file("crashpad_handler"));
         assert!(!d.is_blacklisted_file("PotPlayerMini64"));
+    }
+
+    #[test]
+    fn discovers_gui_main_exes_and_filters_noise_in_portable_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root_path = tmp.path().join("Portable");
+
+        // PotPlayer folder: valid GUI main exe + blacklisted uninstaller + ignored locales helper
+        let pot_dir = root_path.join("PotPlayer");
+        fs::create_dir_all(pot_dir.join("locales")).unwrap();
+        fs::write(
+            pot_dir.join("PotPlayerMini64.exe"),
+            build_synthetic_pe(2, true, Some("PotPlayer Portable")),
+        )
+        .unwrap();
+        fs::write(
+            pot_dir.join("unins000.exe"),
+            build_synthetic_pe(2, true, Some("Uninstaller")),
+        )
+        .unwrap();
+        fs::write(
+            pot_dir.join("locales").join("lang.exe"),
+            build_synthetic_pe(2, true, Some("Locale Helper")),
+        )
+        .unwrap();
+        // Iconless CUI auxiliary tool in same folder should not be kept
+        fs::write(
+            pot_dir.join("aux_cli.exe"),
+            build_synthetic_pe(3, false, None),
+        )
+        .unwrap();
+
+        // Multi-tool suite folder: two high-scoring GUI apps should both survive (>= 75)
+        let suite_dir = root_path.join("SysTools");
+        fs::create_dir_all(&suite_dir).unwrap();
+        fs::write(
+            suite_dir.join("ProcExp.exe"),
+            build_synthetic_pe(2, true, Some("Process Explorer")),
+        )
+        .unwrap();
+        fs::write(
+            suite_dir.join("ProcMon.exe"),
+            build_synthetic_pe(2, true, Some("Process Monitor")),
+        )
+        .unwrap();
+
+        let cfg = SlingConfig::default();
+        let root = PortableRoot {
+            root_id: "d-port".into(),
+            label: "D Portable".into(),
+            path: root_path,
+            volume_serial: Some("VOL-1".into()),
+            max_depth: 3,
+            enabled: true,
+        };
+        let discoverer =
+            PortableDiscoverer::new(vec![root], cfg.ignored_dirs, cfg.ignored_file_patterns);
+        let found = discoverer.discover().unwrap();
+
+        let names: Vec<&str> = found.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names.len(), 3, "unexpected entries: {names:?}");
+        assert!(names.contains(&"PotPlayer Portable"));
+        assert!(names.contains(&"Process Explorer"));
+        assert!(names.contains(&"Process Monitor"));
+
+        let pot = found
+            .iter()
+            .find(|e| e.name == "PotPlayer Portable")
+            .unwrap();
+        assert_eq!(
+            pot.id.as_str(),
+            "portable::d-port::potplayer/potplayermini64.exe"
+        );
+        assert_eq!(pot.working_dir, pot_dir);
+        assert!(pot.usb_relative);
+        assert!(pot.score.as_ref().unwrap().total() >= 100);
     }
 }

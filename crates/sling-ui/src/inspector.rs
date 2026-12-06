@@ -1,0 +1,355 @@
+use gpui_kit::{
+    BoxShadow, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window,
+    assets::IconName,
+    component::{Icon, StyledExt as _, h_flex, v_flex},
+    div, point,
+    prelude::FluentBuilder as _,
+    px, rgba,
+};
+use sling_core::SourceKind;
+
+use crate::{
+    launcher::SlingLauncher,
+    model::{ActionEntry, AppActionKind, DemoAppItem},
+    theme::Palette,
+    widgets::{app_squircle, flag_chip, kbd_cap, meta_row, source_badge},
+};
+
+pub fn render_inspector(
+    item: Option<&DemoAppItem>,
+    p: &Palette,
+    cx: &mut Context<SlingLauncher>,
+) -> impl IntoElement {
+    let Some(item) = item else {
+        return v_flex()
+            .w(px(252.0))
+            .h_full()
+            .flex_none()
+            .bg(p.inspector_bg)
+            .border_l_1()
+            .border_color(p.divider)
+            .items_center()
+            .justify_center()
+            .p(px(20.0))
+            .gap(px(8.0))
+            .child(
+                Icon::new(IconName::Sparkles)
+                    .size(px(22.0))
+                    .text_color(p.text_faint),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(p.text_muted)
+                    .child("选择条目查看详情"),
+            );
+    };
+
+    let usage_ratio = ((item.launches as f32) / 260.0).clamp(0.12, 1.0);
+    let pinned = item.pinned;
+
+    v_flex()
+        .w(px(252.0))
+        .h_full()
+        .flex_none()
+        .bg(p.inspector_bg)
+        .border_l_1()
+        .border_color(p.divider)
+        .p(px(14.0))
+        .gap(px(12.0))
+        .justify_between()
+        .child(
+            v_flex()
+                .gap(px(12.0))
+                .child(
+                    h_flex()
+                        .gap(px(11.0))
+                        .items_center()
+                        .child(app_squircle(
+                            item.icon,
+                            item.gradient,
+                            px(42.0),
+                            px(20.0),
+                            px(11.0),
+                        ))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .truncate()
+                                        .text_size(px(13.5))
+                                        .font_semibold()
+                                        .text_color(p.text_primary)
+                                        .child(item.name),
+                                )
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(source_badge(item.source, p))
+                                        .child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(p.text_muted)
+                                                .child(format!("v{}", item.version)),
+                                        ),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .line_height(px(17.0))
+                        .text_color(p.text_secondary)
+                        .child(item.description),
+                )
+                .child(div().h(px(1.0)).w_full().bg(p.divider))
+                .child(
+                    v_flex()
+                        .gap(px(9.0))
+                        .child(meta_row("来源类型", item.source.label_zh(), false, p))
+                        .child(meta_row("主程序", item.executable, true, p))
+                        .child(meta_row("工作目录 (CWD)", item.working_dir, true, p))
+                        .child(meta_row("拼音 / 别名", item.pinyin, false, p)),
+                )
+                .child(
+                    v_flex()
+                        .gap(px(5.0))
+                        .p(px(9.0))
+                        .rounded(px(8.0))
+                        .bg(p.card_bg)
+                        .border_1()
+                        .border_color(p.card_border)
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(p.text_muted)
+                                        .child("Frecency 热度"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(p.text_secondary)
+                                        .child(format!(
+                                            "{} 次 · {}",
+                                            item.launches, item.last_used
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .h(px(4.0))
+                                .w_full()
+                                .rounded_full()
+                                .bg(p.divider)
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui_kit::relative(usage_ratio))
+                                        .rounded_full()
+                                        .bg(p.accent),
+                                ),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap(px(5.0))
+                        .when(item.pe_verified, |this| {
+                            this.child(flag_chip("PE GUI 校验", p))
+                        })
+                        .when(item.usb_relative, |this| {
+                            this.child(flag_chip("相对路径", p))
+                        })
+                        .when(item.source == SourceKind::Portable, |this| {
+                            this.child(flag_chip("自动 CWD", p))
+                        }),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap(px(6.0))
+                .child(inspector_btn(
+                    "insp-launch",
+                    IconName::Play,
+                    "启动",
+                    true,
+                    p,
+                    cx.listener(|this, _, window, cx| {
+                        this.run_action_kind(AppActionKind::Open, window, cx);
+                    }),
+                ))
+                .child(inspector_btn(
+                    "insp-pin",
+                    IconName::Pin,
+                    if pinned { "已置顶" } else { "置顶" },
+                    false,
+                    p,
+                    cx.listener(|this, _, window, cx| {
+                        this.run_action_kind(AppActionKind::TogglePin, window, cx);
+                    }),
+                ))
+                .child(inspector_btn(
+                    "insp-folder",
+                    IconName::FolderOpen,
+                    "目录",
+                    false,
+                    p,
+                    cx.listener(|this, _, window, cx| {
+                        this.run_action_kind(AppActionKind::OpenFolder, window, cx);
+                    }),
+                )),
+        )
+}
+
+fn inspector_btn(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    primary: bool,
+    p: &Palette,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> impl IntoElement {
+    let bg = if primary { p.accent_soft } else { p.card_bg };
+    let border = if primary {
+        p.accent_border
+    } else {
+        p.card_border
+    };
+    let text = if primary {
+        p.accent_text
+    } else {
+        p.text_secondary
+    };
+    let hover = if primary {
+        p.accent_border
+    } else {
+        p.pill_hover_bg
+    };
+
+    h_flex()
+        .id(id)
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap(px(5.0))
+        .h(px(28.0))
+        .rounded(px(7.0))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .on_click(on_click)
+        .child(Icon::new(icon).size(px(12.0)).text_color(text))
+        .child(div().text_size(px(11.0)).text_color(text).child(label))
+}
+
+pub fn render_actions_popover(
+    item_name: SharedString,
+    actions: &[ActionEntry],
+    selected_idx: usize,
+    p: &Palette,
+    cx: &mut Context<SlingLauncher>,
+) -> impl IntoElement {
+    let shadow = BoxShadow {
+        color: rgba(0x00000078).into(),
+        offset: point(px(0.0), px(12.0)),
+        blur_radius: px(28.0),
+        spread_radius: px(0.0),
+        inset: false,
+    };
+
+    v_flex()
+        .id("actions-popover")
+        .absolute()
+        .right(px(12.0))
+        .bottom(px(46.0))
+        .w(px(262.0))
+        .rounded(px(11.0))
+        .bg(p.popover_bg)
+        .border_1()
+        .border_color(p.popover_border)
+        .shadow(vec![shadow])
+        .p(px(6.0))
+        .gap(px(2.0))
+        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(
+            h_flex()
+                .px(px(8.0))
+                .py(px(5.0))
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_semibold()
+                        .text_color(p.text_muted)
+                        .truncate()
+                        .child(format!("操作 · {item_name}")),
+                )
+                .child(kbd_cap("Esc", p)),
+        )
+        .child(div().h(px(1.0)).w_full().bg(p.divider).my(px(2.0)))
+        .children(actions.iter().enumerate().map(|(ix, act)| {
+            let active = ix == selected_idx;
+            let kind = act.kind;
+            let fg = if act.destructive {
+                p.danger
+            } else if active {
+                p.text_primary
+            } else {
+                p.text_secondary
+            };
+            let hover_bg = p.row_hover_bg;
+
+            h_flex()
+                .id(("act-row", ix))
+                .w_full()
+                .h(px(32.0))
+                .px(px(8.0))
+                .rounded(px(7.0))
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .when(active, |this| {
+                    this.bg(p.row_selected_bg)
+                        .border_1()
+                        .border_color(p.row_selected_border)
+                })
+                .when(!active, |this| this.hover(move |s| s.bg(hover_bg)))
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.set_action_index(ix, cx);
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_action_kind(kind, window, cx);
+                }))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(Icon::new(act.icon).size(px(13.5)).text_color(fg))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(fg)
+                                .child(act.label.clone()),
+                        ),
+                )
+                .child(kbd_cap(act.shortcut, p))
+        }))
+}

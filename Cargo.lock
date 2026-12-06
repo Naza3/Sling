@@ -6376,6 +6376,7 @@ dependencies = [
  "sling-portable",
  "sling-search",
  "tempfile",
+ "xxhash-rust",
 ]
 
 [[package]]

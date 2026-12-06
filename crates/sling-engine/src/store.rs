@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use sling_core::{AppEntry, AppId, IconKey, ScoreBreakdown, SlingError, SlingResult, SourceKind};
+use sling_search::QueryMemoryMap;
 
 /// Merged view of an indexed application combining discovered metadata,
 /// persistent user overrides, and Frecency usage statistics.
@@ -282,6 +284,50 @@ impl Store {
             )
             .map_err(db_err)?;
         Ok(())
+    }
+
+    pub fn update_alias_and_category(
+        &self,
+        app_id: &AppId,
+        aliases: &[String],
+        category: Option<&str>,
+    ) -> SlingResult<()> {
+        let aliases_json = serde_json::to_string(aliases).unwrap_or_else(|_| "[]".into());
+        let cat = category.map(str::trim).filter(|c| !c.is_empty());
+        self.conn
+            .execute(
+                "INSERT INTO user_overrides (app_id, aliases_json, category)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(app_id) DO UPDATE SET
+                    aliases_json = excluded.aliases_json,
+                    category = excluded.category",
+                params![app_id.as_str(), aliases_json, cat],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn load_query_memory(&self) -> SlingResult<QueryMemoryMap> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT normalized_query, app_id, hit_count FROM query_memory")
+            .map_err(db_err)?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                let query: String = row.get(0)?;
+                let app_id: String = row.get(1)?;
+                let hit_count: i64 = row.get(2)?;
+                Ok((query, AppId::new(app_id), hit_count.max(0) as u32))
+            })
+            .map_err(db_err)?;
+
+        let mut map: QueryMemoryMap = HashMap::new();
+        for item in rows {
+            let (query, app_id, count) = item.map_err(db_err)?;
+            map.entry(query).or_default().insert(app_id, count);
+        }
+        Ok(map)
     }
 
     pub fn record_launch(&self, app_id: &AppId, query: Option<&str>) -> SlingResult<()> {

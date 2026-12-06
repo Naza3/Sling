@@ -1,0 +1,169 @@
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::path::Path;
+
+use sling_core::{SlingError, SlingResult};
+use windows::Win32::Foundation::SIZE;
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ,
+};
+use windows::Win32::UI::Shell::{
+    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+};
+use windows::core::HSTRING;
+
+use crate::start_menu::ComApartmentGuard;
+
+const DEFAULT_ICON_SIZE: i32 = 64;
+
+struct HBitmapGuard(HBITMAP);
+impl Drop for HBitmapGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: Owns the HBITMAP returned by IShellItemImageFactory::GetImage.
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(self.0.0));
+            }
+        }
+    }
+}
+
+struct HdcGuard(HDC);
+impl Drop for HdcGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: Owns the memory DC created by CreateCompatibleDC.
+            unsafe {
+                let _ = DeleteDC(self.0);
+            }
+        }
+    }
+}
+
+/// Extracts a 64x64 RGBA PNG icon for any Windows file (`.exe`, `.lnk`) or UWP
+/// (`shell:AppsFolder\<AUMID>`) via `IShellItemImageFactory`.
+pub fn extract_icon_png(target: &Path) -> SlingResult<Option<Vec<u8>>> {
+    let raw = target.to_string_lossy();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+
+    let _com = ComApartmentGuard::enter();
+    let wide = HSTRING::from(target.as_os_str());
+
+    // SAFETY: Valid COM apartment and HSTRING; GDI resources are released via RAII guards.
+    unsafe {
+        let Ok(factory): windows::core::Result<IShellItemImageFactory> =
+            SHCreateItemFromParsingName(&wide, None)
+        else {
+            return Ok(None);
+        };
+
+        let req_size = SIZE {
+            cx: DEFAULT_ICON_SIZE,
+            cy: DEFAULT_ICON_SIZE,
+        };
+        let hbm = match factory.GetImage(req_size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK) {
+            Ok(bm) => bm,
+            Err(_) => match factory.GetImage(req_size, SIIGBF_BIGGERSIZEOK) {
+                Ok(bm) => bm,
+                Err(_) => return Ok(None),
+            },
+        };
+        let hbm_guard = HBitmapGuard(hbm);
+
+        let mut bmp = BITMAP::default();
+        let got = GetObjectW(
+            HGDIOBJ(hbm_guard.0.0),
+            size_of::<BITMAP>() as i32,
+            Some((&mut bmp as *mut BITMAP).cast::<c_void>()),
+        );
+        if got == 0 || bmp.bmWidth <= 0 || bmp.bmHeight <= 0 {
+            return Ok(None);
+        }
+
+        let width = bmp.bmWidth as u32;
+        let height = bmp.bmHeight as u32;
+        let dc = HdcGuard(CreateCompatibleDC(None));
+        if dc.0.is_invalid() {
+            return Ok(None);
+        }
+
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                biHeight: -(height as i32), // Top-down DIB
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        let lines = GetDIBits(
+            dc.0,
+            hbm_guard.0,
+            0,
+            height,
+            Some(pixels.as_mut_ptr().cast::<c_void>()),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+        if lines == 0 {
+            return Ok(None);
+        }
+
+        // Convert BGRA -> RGBA and handle legacy icons that leave alpha = 0 across all pixels.
+        let any_alpha = pixels.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
+        for px in pixels.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+            if !any_alpha {
+                px[3] = 255;
+            }
+        }
+
+        let png_bytes = encode_rgba_png(width, height, &pixels)?;
+        Ok(Some(png_bytes))
+    }
+}
+
+fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> SlingResult<Vec<u8>> {
+    let mut out = Vec::with_capacity(4096);
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| SlingError::Platform(format!("png header failed: {e}")))?;
+        writer
+            .write_image_data(rgba)
+            .map_err(|e| SlingError::Platform(format!("png encode failed: {e}")))?;
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    #[test]
+    fn extracts_valid_png_icon_from_windows_notepad() {
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let notepad = PathBuf::from(sys_root).join("System32").join("notepad.exe");
+        if !notepad.is_file() {
+            return;
+        }
+        let png_bytes = extract_icon_png(&notepad)
+            .expect("extract call succeeds")
+            .expect("notepad has a shell icon");
+        assert!(png_bytes.len() > 64);
+        assert_eq!(&png_bytes[..8], b"\x89PNG\r\n\x1a\n");
+    }
+}

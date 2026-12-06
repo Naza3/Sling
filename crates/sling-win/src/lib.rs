@@ -1,5 +1,7 @@
-//! Windows 10/11 native platform integrations (Start Menu, UWP, Registry AppPaths, Scoop).
+//! Windows 10/11 native platform integrations (Start Menu, UWP, Registry, Scoop, icons, launch).
 
+mod executor;
+mod icon;
 mod registry;
 mod scoop;
 mod start_menu;
@@ -68,20 +70,18 @@ impl AppDiscoverer for WindowsPlatform {
 }
 
 impl IconExtractor for WindowsPlatform {
-    fn extract_png(&self, _target: &Path, _key: &IconKey) -> SlingResult<Option<Vec<u8>>> {
-        // Native PE / LNK / IShellItemImageFactory extraction lands in Milestone 2.
-        Ok(None)
+    fn extract_png(&self, target: &Path, _key: &IconKey) -> SlingResult<Option<Vec<u8>>> {
+        icon::extract_icon_png(target)
     }
 }
 
 impl AppExecutor for WindowsPlatform {
-    fn launch(&self, _spec: &LaunchSpec) -> SlingResult<()> {
-        // ShellExecuteExW / CreateProcessW with portable CWD & runas lands in Milestone 2.
-        Ok(())
+    fn launch(&self, spec: &LaunchSpec) -> SlingResult<()> {
+        executor::launch_app(spec)
     }
 
-    fn open_containing_folder(&self, _target: &Path) -> SlingResult<()> {
-        Ok(())
+    fn open_containing_folder(&self, target: &Path) -> SlingResult<()> {
+        executor::open_containing_folder(target)
     }
 }
 

@@ -1,9 +1,80 @@
-//! Pure Rust in-memory fuzzy, Pinyin, and Frecency search engine for Sling.
+//! Pure Rust in-memory fuzzy (`nucleo-matcher`), Chinese Pinyin, Frecency, and query-memory search engine.
 
-use sling_core::{AppEntry, SearchHit};
+pub mod frecency;
+pub mod pinyin;
 
-/// In-memory search engine over immutable `AppEntry` slices.
-/// Upgraded with `nucleo-matcher`, Pinyin tables, and Frecency in Milestone 2.
+use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::{Config, Matcher, Utf32Str};
+use sling_core::{AppEntry, AppId, SearchHit};
+
+use crate::frecency::{frecency_boost, query_memory_boost};
+use crate::pinyin::{PinyinForms, compute_pinyin};
+
+/// Pre-indexed searchable document built once per `IndexSnapshot` refresh so every
+/// keystroke runs purely in memory with zero Pinyin recomputation or allocations.
+#[derive(Clone, Debug)]
+pub struct SearchDocument {
+    pub app_id: AppId,
+    pub display_name: String,
+    pub executable: String,
+    pub subtitle: String,
+    pub aliases: Vec<String>,
+    pub tags: Vec<String>,
+    pub pinyin: PinyinForms,
+    pub pinned: bool,
+    pub launch_count: u32,
+    pub last_launched_at: Option<i64>,
+    pub pe_score: i32,
+}
+
+impl SearchDocument {
+    pub fn from_entry(
+        entry: &AppEntry,
+        display_name: String,
+        extra_aliases: &[String],
+        pinned: bool,
+        launch_count: u32,
+        last_launched_at: Option<i64>,
+    ) -> Self {
+        let executable = entry
+            .target_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+
+        let mut aliases = entry.aliases.clone();
+        for a in extra_aliases {
+            if !aliases.iter().any(|x| x.eq_ignore_ascii_case(a)) {
+                aliases.push(a.clone());
+            }
+        }
+
+        let pinyin = compute_pinyin(&display_name);
+        Self {
+            app_id: entry.id.clone(),
+            display_name,
+            executable,
+            subtitle: entry.subtitle.clone(),
+            aliases,
+            tags: entry.tags.clone(),
+            pinyin,
+            pinned,
+            launch_count,
+            last_launched_at,
+            pe_score: entry.score.as_ref().map_or(0, |s| s.total()),
+        }
+    }
+}
+
+/// Map of `normalized_query -> (app_id -> selection_count)`.
+pub type QueryMemoryMap = HashMap<String, HashMap<AppId, u32>>;
+
+/// Thread-safe (`Send + Sync`) search engine combining `nucleo-matcher`, Pinyin,
+/// Frecency decay, and `(query -> app_id)` exact memory.
 #[derive(Clone, Debug, Default)]
 pub struct SearchEngine;
 
@@ -12,66 +83,170 @@ impl SearchEngine {
         Self
     }
 
+    /// Convenience search directly over `AppEntry` slices (for simple callers & tests).
     pub fn search(&self, entries: &[AppEntry], query: &str) -> Vec<SearchHit> {
-        let q = query.trim().to_ascii_lowercase();
-        let mut hits: Vec<SearchHit> = entries
+        let docs: Vec<SearchDocument> = entries
             .iter()
-            .filter_map(|entry| {
-                let score = score_entry(entry, &q)?;
-                Some(SearchHit {
-                    app_id: entry.id.clone(),
-                    score,
-                    matched_indices: Vec::new(),
-                })
-            })
+            .map(|e| SearchDocument::from_entry(e, e.name.clone(), &[], false, 0, None))
             .collect();
+        self.search_docs(&docs, query, None)
+    }
+
+    /// High-performance search over pre-indexed `SearchDocument`s with Frecency & query memory.
+    pub fn search_docs(
+        &self,
+        docs: &[SearchDocument],
+        query: &str,
+        query_memory: Option<&QueryMemoryMap>,
+    ) -> Vec<SearchHit> {
+        let now = unix_now();
+        self.search_docs_at(docs, query, query_memory, now)
+    }
+
+    pub fn search_docs_at(
+        &self,
+        docs: &[SearchDocument],
+        query: &str,
+        query_memory: Option<&QueryMemoryMap>,
+        now_unix: i64,
+    ) -> Vec<SearchHit> {
+        let trimmed = query.trim();
+        let q_lower = trimmed.to_lowercase();
+
+        if trimmed.is_empty() {
+            let mut hits: Vec<SearchHit> = docs
+                .iter()
+                .map(|doc| {
+                    let pin_bonus = if doc.pinned { 10_000 } else { 0 };
+                    let freq = frecency_boost(doc.launch_count, doc.last_launched_at, now_unix);
+                    SearchHit {
+                        app_id: doc.app_id.clone(),
+                        score: pin_bonus + freq + doc.pe_score.min(120),
+                        matched_indices: Vec::new(),
+                    }
+                })
+                .collect();
+            hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.app_id.cmp(&b.app_id)));
+            return hits;
+        }
+
+        let pattern = Pattern::parse(trimmed, CaseMatching::Ignore, Normalization::Smart);
+        let mut matcher = Matcher::new(Config::DEFAULT);
+        let mut utf32_buf = Vec::with_capacity(128);
+        let mut idx_buf: Vec<u32> = Vec::with_capacity(32);
+
+        let remembered = query_memory.and_then(|m| m.get(&q_lower));
+        let mut hits = Vec::new();
+
+        for doc in docs {
+            let mut best_match_score: Option<i32> = None;
+            let mut name_indices: Vec<usize> = Vec::new();
+
+            // 1. Primary display name (collects exact character indices for UI highlighting)
+            idx_buf.clear();
+            let name_haystack = Utf32Str::new(&doc.display_name, &mut utf32_buf);
+            if let Some(raw) = pattern.indices(name_haystack, &mut matcher, &mut idx_buf) {
+                idx_buf.sort_unstable();
+                idx_buf.dedup();
+                name_indices = idx_buf.iter().map(|&i| i as usize).collect();
+
+                let mut score = (raw as i32) + 320;
+                let lower_name = doc.display_name.to_lowercase();
+                if lower_name == q_lower {
+                    score += 500;
+                } else if lower_name.starts_with(&q_lower) {
+                    score += 220;
+                }
+                best_match_score = Some(score);
+            }
+
+            // 2. Chinese Pinyin initials & full pinyin with polyphones (e.g. `wyy` / `wyyyy` -> 网易云音乐)
+            if doc.pinyin.has_hanzi {
+                for initials in &doc.pinyin.initial_variants {
+                    let init_hay = Utf32Str::new(initials, &mut utf32_buf);
+                    if let Some(raw) = pattern.score(init_hay, &mut matcher) {
+                        let mut s = (raw as i32) + 280;
+                        if initials.starts_with(&q_lower) {
+                            s += 240;
+                        }
+                        best_match_score = Some(best_match_score.map_or(s, |cur| cur.max(s)));
+                    }
+                }
+
+                for full in &doc.pinyin.full_variants {
+                    let full_hay = Utf32Str::new(full, &mut utf32_buf);
+                    if let Some(raw) = pattern.score(full_hay, &mut matcher) {
+                        let mut s = (raw as i32) + 250;
+                        if full.starts_with(&q_lower) {
+                            s += 200;
+                        }
+                        best_match_score = Some(best_match_score.map_or(s, |cur| cur.max(s)));
+                    }
+                }
+            }
+
+            // 3. Aliases (user-defined or discovered)
+            for alias in &doc.aliases {
+                let hay = Utf32Str::new(alias, &mut utf32_buf);
+                if let Some(raw) = pattern.score(hay, &mut matcher) {
+                    let mut s = (raw as i32) + 270;
+                    if alias.to_lowercase().starts_with(&q_lower) {
+                        s += 210;
+                    }
+                    best_match_score = Some(best_match_score.map_or(s, |cur| cur.max(s)));
+                }
+            }
+
+            // 4. Executable filename
+            if !doc.executable.is_empty() {
+                let hay = Utf32Str::new(&doc.executable, &mut utf32_buf);
+                if let Some(raw) = pattern.score(hay, &mut matcher) {
+                    let s = (raw as i32) + 180;
+                    best_match_score = Some(best_match_score.map_or(s, |cur| cur.max(s)));
+                }
+            }
+
+            // 5. Tags & Subtitle (lower weight fallback)
+            for tag in &doc.tags {
+                let hay = Utf32Str::new(tag, &mut utf32_buf);
+                if let Some(raw) = pattern.score(hay, &mut matcher) {
+                    let s = (raw as i32) + 120;
+                    best_match_score = Some(best_match_score.map_or(s, |cur| cur.max(s)));
+                }
+            }
+            if best_match_score.is_none() && !doc.subtitle.is_empty() {
+                let hay = Utf32Str::new(&doc.subtitle, &mut utf32_buf);
+                if let Some(raw) = pattern.score(hay, &mut matcher) {
+                    best_match_score = Some((raw as i32) + 40);
+                }
+            }
+
+            if let Some(base) = best_match_score {
+                let pin_bonus = if doc.pinned { 80 } else { 0 };
+                let freq = frecency_boost(doc.launch_count, doc.last_launched_at, now_unix);
+                let mem = remembered
+                    .and_then(|map| map.get(&doc.app_id))
+                    .copied()
+                    .map_or(0, query_memory_boost);
+
+                hits.push(SearchHit {
+                    app_id: doc.app_id.clone(),
+                    score: base + pin_bonus + freq + mem,
+                    matched_indices: name_indices,
+                });
+            }
+        }
+
         hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.app_id.cmp(&b.app_id)));
         hits
     }
 }
 
-fn score_entry(entry: &AppEntry, query_lower: &str) -> Option<i32> {
-    if query_lower.is_empty() {
-        return Some(entry.score.as_ref().map_or(0, |s| s.total()));
-    }
-    let name_l = entry.name.to_ascii_lowercase();
-    if name_l == query_lower {
-        return Some(1000);
-    }
-    if name_l.starts_with(query_lower) {
-        return Some(850);
-    }
-    if entry
-        .aliases
-        .iter()
-        .any(|a| a.to_ascii_lowercase().starts_with(query_lower))
-    {
-        return Some(800);
-    }
-    if name_l.contains(query_lower) {
-        return Some(700);
-    }
-    if entry
-        .tags
-        .iter()
-        .any(|t| t.to_ascii_lowercase().contains(query_lower))
-    {
-        return Some(600);
-    }
-    if is_subsequence(query_lower, &name_l) {
-        return Some(450);
-    }
-    None
-}
-
-pub fn is_subsequence(needle: &str, haystack: &str) -> bool {
-    let mut chars = haystack.chars();
-    for nc in needle.chars() {
-        if !chars.any(|hc| hc == nc) {
-            return false;
-        }
-    }
-    true
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// Evaluates simple arithmetic expressions (`128 * 4`, `1920 / 16`) for instant inline answers.
@@ -129,16 +304,22 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use sling_core::{AppId, SourceKind};
+    use sling_core::SourceKind;
 
-    fn dummy_entry(id: &str, name: &str, aliases: &[&str]) -> AppEntry {
-        AppEntry {
+    fn doc(
+        id: &str,
+        name: &str,
+        aliases: &[&str],
+        launches: u32,
+        last: Option<i64>,
+    ) -> SearchDocument {
+        let entry = AppEntry {
             id: AppId::new(id),
             source: SourceKind::Portable,
             name: name.into(),
             subtitle: String::new(),
             description: String::new(),
-            target_path: PathBuf::from("app.exe"),
+            target_path: PathBuf::from(format!("{id}.exe")),
             working_dir: PathBuf::from("."),
             version: None,
             aliases: aliases.iter().map(|s| (*s).into()).collect(),
@@ -147,20 +328,53 @@ mod tests {
             icon_key: None,
             score: None,
             usb_relative: true,
-        }
+        };
+        SearchDocument::from_entry(&entry, name.into(), &[], false, launches, last)
     }
 
     #[test]
-    fn search_ranks_prefix_and_alias_hits() {
+    fn matches_chinese_pinyin_initials_and_full_pinyin() {
         let engine = SearchEngine::new();
-        let entries = vec![
-            dummy_entry("1", "PotPlayer Portable", &["bfq", "pot"]),
-            dummy_entry("2", "Visual Studio Code", &["vsc"]),
+        let docs = vec![
+            doc("wyy", "网易云音乐", &[], 0, None),
+            doc("vsc", "Visual Studio Code", &[], 0, None),
         ];
 
-        let hits = engine.search(&entries, "bfq");
+        let hits = engine.search_docs(&docs, "wyy", None);
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].app_id.as_str(), "1");
+        assert_eq!(hits[0].app_id.as_str(), "wyy");
+
+        let hits_full = engine.search_docs(&docs, "wangyiyun", None);
+        assert_eq!(hits_full.len(), 1);
+        assert_eq!(hits_full[0].app_id.as_str(), "wyy");
+    }
+
+    #[test]
+    fn fuzzy_match_returns_highlight_indices() {
+        let engine = SearchEngine::new();
+        let docs = vec![doc("vsc", "Visual Studio Code", &[], 0, None)];
+
+        let hits = engine.search_docs(&docs, "vsc", None);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].matched_indices, vec![0, 7, 14]);
+    }
+
+    #[test]
+    fn query_memory_pins_preferred_item_to_top() {
+        let engine = SearchEngine::new();
+        let now = 1_700_000_000;
+        let docs = vec![
+            doc("ps", "PowerShell", &[], 5, Some(now - 60)),
+            doc("pot", "PotPlayer Portable", &[], 1, Some(now - 60)),
+        ];
+        let mut memory: QueryMemoryMap = HashMap::new();
+        memory
+            .entry("p".into())
+            .or_default()
+            .insert(AppId::new("pot"), 4);
+
+        let hits = engine.search_docs_at(&docs, "p", Some(&memory), now);
+        assert_eq!(hits[0].app_id.as_str(), "pot");
     }
 
     #[test]

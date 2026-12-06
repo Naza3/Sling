@@ -137,3 +137,5 @@
 - **ADR-02 不可变快照 `Arc<IndexSnapshot>`**：保证击键筛选 `< 2ms`，彻底隔离 UI 渲染线程与后台 SQLite/磁盘 I/O。
 - **ADR-03 按需图标宏 `icon_assets!`**：只嵌入约 35 个界面图标而非全量图标库，守住 `< 15MB` 包体与 `< 35MB` 闲置内存红线。
 - **ADR-04 Trait 隔离 `sling-win`**：所有 Win32/COM/WinRT `unsafe` 代码收口至单一 crate，确保纯核心 crate 保持 2 秒级编译与 100% 离线单测。
+- **ADR-05 独立隐藏顶层 Win32 壳宿主（`WinShellHost`）**：在独立 Win32 消息线程上创建隐藏顶层 `WS_OVERLAPPED` 窗口（而非 `HWND_MESSAGE`，确保能接收 `HWND_BROADCAST` 单实例唤醒消息），统一承载全局热键（支持热更新）、系统托盘菜单与单实例唤醒，并通过 `LauncherCallbacks` 注入 `sling-ui`，维持单向依赖 DAG。
+- **ADR-06 可插拔 `ResultProvider` 与 U 盘卷标重定位**：内置即时计算器（`CalculatorProvider`）与系统命令（`SystemCommandProvider`，`sling://cmd/*` 路由至 `sling-win::sys_commands`）；便携根目录路径重定位纯算法实现于 `sling-portable::resolve_root_path`，结合 `sling-win` 的 `GetVolumeInformationW` 卷序列号快照在 U 盘换盘符时自动绑定。

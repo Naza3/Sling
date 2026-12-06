@@ -29,9 +29,19 @@ Each milestone is independently buildable, testable (`cargo test --workspace`), 
 - [x] Native system tray icon/menu, single-instance named Mutex (re-launch wakes existing window), optional launch-at-startup (`HKCU\...\Run`).
 - [x] 2,000-item search latency guardrail test & Release profile audit.
 
-## Milestone 4 — Dual-Mode Category Grid & Power Features (`[Next]` · `V1.5 / V2`)
-- [ ] Implement **Portable Category Grid Drawer (`Ctrl+G`)** with auto folder/tag grouping & drag-and-drop `.exe`/folder onboarding.
-- [ ] Built-in Settings view (`Ctrl+,`): manage portable roots, blacklists, hotkey, theme, auto-start.
-- [ ] Portable metadata specs (`appinfo.ini`, `manifest.json`, `.sling.toml`) + USB volume serial relative-path rebinding.
-- [ ] Built-in `ResultProvider` micro-tools: Instant Calculator, System Commands (Lock/Sleep/Restart Explorer/Empty Recycle Bin), Rescan.
-- [ ] `gpui-kit` headless UI integration test suite covering search, `Ctrl+K`, and `Ctrl+G` flows.
+## Milestone 4 — Dual-Mode Category Grid & Power Features (`[Completed]` · `V1.5 / V2`)
+- [x] Implement **Portable Category Grid Drawer (`Ctrl+G`)** with auto folder/tag grouping & drag-and-drop `.exe`/folder onboarding.
+- [x] Built-in Settings view (`Ctrl+,`): manage portable roots, blacklists, hotkey, theme, auto-start.
+- [x] Portable metadata specs (`appinfo.ini`, `manifest.json`, `.sling.toml`) + USB volume serial relative-path rebinding.
+- [x] Built-in `ResultProvider` micro-tools: Instant Calculator, System Commands (Lock/Sleep/Restart Explorer/Empty Recycle Bin), Rescan.
+- [x] `gpui-kit` headless UI integration test suite covering search, `Ctrl+K`, and `Ctrl+G` flows.
+
+## Verified Release Audit (M0–M4 Complete)
+| Check | Result |
+| --- | --- |
+| Formatting & Lints | `cargo fmt --all -- --check` & `cargo clippy --workspace --all-targets -- -D warnings` clean |
+| Automated Test Suite | **48 passed / 0 failed** (`core` 8, `portable` 10, `search` 10, `win` 10, `engine` 6, `ui` 1 unit + 3 headless UI integration tests) |
+| 2,000-Item Search Latency (`--release`) | **< 1 ms** (`searches_two_thousand_documents_quickly` finished in `0.00s`) |
+| Single-Instance & `--background` Smoke | Passed (`P1_ALIVE=True`, second instance wakes existing window and exits `0`) |
+| Release Binary (`sling.exe`) | **26.63 MB** (`lto = "thin"`, `strip = "symbols"`, `codegen-units = 1`, single static exe with GPUI/DirectX/SQLite/selective `icon_assets!`) |
+| Background Idle Footprint (`--background`) | **37.41 MB** private bytes (`71 MB` working set incl. shared Win32/D3D11 DLLs after full discovery) |

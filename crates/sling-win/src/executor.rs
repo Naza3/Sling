@@ -8,6 +8,7 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR};
 
 use crate::start_menu::ComApartmentGuard;
+use crate::sys_commands;
 
 /// Launches an application via `ShellExecuteExW`, guaranteeing portable-safe working
 /// directory (`CWD = target parent`) unless explicitly overridden, and supporting UWP
@@ -16,6 +17,9 @@ pub fn launch_app(spec: &LaunchSpec) -> SlingResult<()> {
     let target_str = spec.target_path.to_string_lossy();
     if target_str.is_empty() {
         return Err(SlingError::Platform("empty launch target".into()));
+    }
+    if target_str.starts_with("sling://cmd/") {
+        return sys_commands::execute_system_command(&target_str);
     }
 
     let is_shell_uri = target_str.to_ascii_lowercase().starts_with("shell:");

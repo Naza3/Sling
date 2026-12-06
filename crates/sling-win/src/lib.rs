@@ -8,6 +8,7 @@ mod scoop;
 pub mod shell_host;
 pub mod single_instance;
 mod start_menu;
+pub mod sys_commands;
 mod uwp;
 pub mod volume;
 pub mod window_ctrl;

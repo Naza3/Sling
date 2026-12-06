@@ -1,6 +1,7 @@
 //! Async indexing, SQLite WAL persistence, icon cache pipeline, debounced watcher, and immutable snapshot orchestration.
 
 mod icons;
+pub mod providers;
 mod store;
 mod watcher;
 
@@ -10,13 +11,18 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Mutex, RwLock};
 use sling_core::{
-    AppDiscoverer, AppEntry, AppId, IconExtractor, SearchHit, SlingConfig, SlingResult,
-    StoragePaths,
+    AppDiscoverer, AppEntry, AppId, IconExtractor, PortableRoot, ProviderResult, ResultProvider,
+    SearchHit, SlingConfig, SlingResult, StoragePaths,
 };
-use sling_portable::PortableDiscoverer;
+use sling_portable::{PortableDiscoverer, VolumeMount};
 use sling_search::{QueryMemoryMap, SearchDocument, SearchEngine};
 
 pub use icons::{IconCache, compute_icon_key};
+pub use providers::{
+    CMD_EMPTY_RECYCLE_ID, CMD_GRID_ID, CMD_LOCK_ID, CMD_RESCAN_ID, CMD_RESTART_EXPLORER_ID,
+    CMD_SETTINGS_ID, CMD_SLEEP_ID, CalculatorProvider, SystemCommandProvider,
+};
+pub use sling_portable::VolumeMount as EngineVolumeMount;
 pub use sling_search::eval_quick_calc;
 pub use store::IndexedApp;
 pub use watcher::DirectoryWatcher;
@@ -117,6 +123,83 @@ impl SlingEngine {
         self.config.read().clone()
     }
 
+    pub fn save_config(&self, config: SlingConfig) -> SlingResult<()> {
+        config.save(&self.paths.config_file)?;
+        *self.config.write() = config;
+        Ok(())
+    }
+
+    /// Registers a portable root directory (from Settings modal or Drag & Drop) and saves `config.toml`.
+    pub fn add_portable_root(
+        &self,
+        label: String,
+        path: PathBuf,
+        volume_serial: Option<String>,
+    ) -> SlingResult<SlingConfig> {
+        let mut cfg = self.config.read().clone();
+        let norm_new = path.to_string_lossy().to_ascii_lowercase();
+        if let Some(existing) = cfg
+            .portable_roots
+            .iter_mut()
+            .find(|r| r.path.to_string_lossy().to_ascii_lowercase() == norm_new)
+        {
+            existing.enabled = true;
+            if !label.trim().is_empty() {
+                existing.label = label;
+            }
+            if volume_serial.is_some() {
+                existing.volume_serial = volume_serial;
+            }
+        } else {
+            let root_id = format!(
+                "root-{:08x}",
+                xxhash_rust::xxh3::xxh3_64(norm_new.as_bytes()) as u32
+            );
+            let final_label = if label.trim().is_empty() {
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Portable")
+                    .to_string()
+            } else {
+                label
+            };
+            let max_depth = cfg.max_scan_depth;
+            cfg.portable_roots.push(PortableRoot {
+                root_id,
+                label: final_label,
+                path,
+                volume_serial,
+                max_depth,
+                enabled: true,
+            });
+        }
+        self.save_config(cfg.clone())?;
+        Ok(cfg)
+    }
+
+    pub fn remove_portable_root(&self, root_id: &str) -> SlingResult<SlingConfig> {
+        let mut cfg = self.config.read().clone();
+        cfg.portable_roots.retain(|r| r.root_id != root_id);
+        self.save_config(cfg.clone())?;
+        Ok(cfg)
+    }
+
+    pub fn toggle_portable_root(&self, root_id: &str) -> SlingResult<SlingConfig> {
+        let mut cfg = self.config.read().clone();
+        if let Some(root) = cfg.portable_roots.iter_mut().find(|r| r.root_id == root_id) {
+            root.enabled = !root.enabled;
+        }
+        self.save_config(cfg.clone())?;
+        Ok(cfg)
+    }
+
+    /// Queries built-in `ResultProvider` extensions (Calculator, System Commands).
+    pub fn query_providers(&self, query: &str) -> Vec<ProviderResult> {
+        let mut out = CalculatorProvider.query(query);
+        out.extend(SystemCommandProvider.query(query));
+        out
+    }
+
     pub fn icons(&self) -> &IconCache {
         &self.icons
     }
@@ -175,20 +258,34 @@ impl SlingEngine {
         &self,
         extra_discoverers: &[&dyn AppDiscoverer],
     ) -> SlingResult<Arc<IndexSnapshot>> {
+        self.refresh_with_volumes(extra_discoverers, Vec::new())
+    }
+
+    /// Runs portable + platform discoverers with live USB volume serial mappings, attaches
+    /// built-in system commands and `IconKey`s, persists without touching user overrides,
+    /// and publishes a new immutable `Arc<IndexSnapshot>`.
+    pub fn refresh_with_volumes(
+        &self,
+        extra_discoverers: &[&dyn AppDiscoverer],
+        volume_mounts: Vec<VolumeMount>,
+    ) -> SlingResult<Arc<IndexSnapshot>> {
         let started = Instant::now();
         let cfg = self.config.read().clone();
         let portable = PortableDiscoverer::new(
             cfg.portable_roots,
             cfg.ignored_dirs,
             cfg.ignored_file_patterns,
-        );
+        )
+        .with_volume_mounts(volume_mounts);
 
         let mut discovered = portable.discover()?;
         for discoverer in extra_discoverers {
             discovered.extend(discoverer.discover()?);
         }
+        discovered.extend(SystemCommandProvider::catalog_entries());
+
         for entry in &mut discovered {
-            if entry.icon_key.is_none() {
+            if entry.icon_key.is_none() && entry.source != sling_core::SourceKind::Command {
                 entry.icon_key = Some(compute_icon_key(&entry.target_path));
             }
         }
@@ -338,7 +435,24 @@ mod tests {
 
         let engine = SlingEngine::bootstrap(paths.clone()).unwrap();
         let snap = engine.refresh_from(&[&MockDiscoverer]).unwrap();
-        assert_eq!(snap.entries.len(), 2);
+        assert_eq!(
+            snap.entries.len(),
+            2 + SystemCommandProvider::catalog_entries().len()
+        );
+        assert!(!engine.query_providers("128 * 4").is_empty());
+
+        // Portable root add / remove persists into config.toml
+        let cfg = engine
+            .add_portable_root(
+                "USB".into(),
+                PathBuf::from(r"E:\Portable"),
+                Some("1111-2222".into()),
+            )
+            .unwrap();
+        assert_eq!(cfg.portable_roots.len(), 1);
+        let root_id = cfg.portable_roots[0].root_id.clone();
+        let cfg_after = engine.remove_portable_root(&root_id).unwrap();
+        assert!(cfg_after.portable_roots.is_empty());
 
         // Pinyin search hits Chinese app with zero manual aliases!
         let py_hits = engine.search("wyyyy");

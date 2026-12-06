@@ -1,11 +1,15 @@
-//! Windows 10/11 native platform integrations (Start Menu, UWP, Registry, Scoop, icons, launch).
+//! Windows 10/11 native platform integrations (Start Menu, UWP, Registry, Scoop, icons, launch, hotkeys, tray).
 
+pub mod autostart;
 mod executor;
 mod icon;
 mod registry;
 mod scoop;
+pub mod shell_host;
+pub mod single_instance;
 mod start_menu;
 mod uwp;
+pub mod window_ctrl;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -14,8 +18,12 @@ use sling_core::{
     AppDiscoverer, AppEntry, AppExecutor, IconExtractor, IconKey, LaunchSpec, SlingResult,
 };
 
+pub use autostart::{is_autostart_enabled, set_autostart_enabled};
 pub use scoop::scoop_roots;
+pub use shell_host::{ParsedHotkey, ShellCommand, WinShellHost, parse_hotkey};
+pub use single_instance::SingleInstanceGuard;
 pub use start_menu::start_menu_dirs;
+pub use window_ctrl::NativeWindowHandle;
 
 /// Isolated Windows platform backend implementing `sling-core` traits.
 #[derive(Clone, Debug, Default)]

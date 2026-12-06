@@ -5,7 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+parking_lot.workspace = true
 png.workspace = true
+raw-window-handle.workspace = true
 serde_json.workspace = true
 sling-core.workspace = true
 walkdir.workspace = true

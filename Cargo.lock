@@ -6410,7 +6410,9 @@ dependencies = [
 name = "sling-win"
 version = "0.1.0"
 dependencies = [
+ "parking_lot",
  "png",
+ "raw-window-handle",
  "serde_json",
  "sling-core",
  "tempfile",

@@ -4,14 +4,14 @@
 
 每个里程碑均保持**可独立编译、可自动化测试（`cargo test --workspace`）、可运行验收**，适合 AI 长期增量迭代。
 
-## Milestone 0 — Workspace 工程重构与底座搭建（`[下一步]`）
-- [ ] 将当前单 crate 工程重构为 6-Crate Cargo Workspace（`apps/sling`、`crates/sling-{core,portable,search,win,engine,ui}`）。
-- [ ] 将现有 Linear × Raycast UI Demo 完整迁移至 `sling-ui` + `apps/sling`。
-- [ ] 使用 `gpui_kit::assets::icon_assets!` 按需嵌入约 35 个界面图标，替换全量 `AllAssets`。
-- [ ] 在 `sling-core` 中落地 `StoragePaths`（5A 自身便携模式自动探测）与 `SlingConfig`（`config.toml`）。
-- [ ] 配置 Release 编译优化（`lto = "thin"`、`strip = "symbols"`），建立 `cargo fmt` / `clippy` / `test` 绿灯基线。
+## Milestone 0 — Workspace 工程重构与底座搭建（`[已完成]`）
+- [x] 将当前单 crate 工程重构为 6-Crate Cargo Workspace（`apps/sling`、`crates/sling-{core,portable,search,win,engine,ui}`）。
+- [x] 将现有 Linear × Raycast UI Demo 完整迁移至 `sling-ui` + `apps/sling`。
+- [x] 使用 `gpui_kit::assets::icon_assets!` 按需嵌入约 35 个界面图标，替换全量 `AllAssets`。
+- [x] 在 `sling-core` 中落地 `StoragePaths`（5A 自身便携模式自动探测）与 `SlingConfig`（`config.toml`）。
+- [x] 配置 Release 编译优化（`lto = "thin"`、`strip = "symbols"`），建立 `cargo fmt` / `clippy` / `test` 绿灯基线。
 
-## Milestone 1 — 真实多源发现与便携 PE 引擎（`V1 核心`）
+## Milestone 1 — 真实多源发现与便携 PE 引擎（`[下一步]` · `V1 核心`）
 - [ ] 实现 `sling-portable`：PE 头解析（`Subsystem`、图标资源、`VersionInfo`）、可解释评分 `ScoreBreakdown`、黑名单过滤与完整离线单元测试。
 - [ ] 实现 `sling-win` 多源发现：开始菜单 `.lnk`、注册表 `App Paths`、UWP/MSIX（`shell:AppsFolder`）、Scoop（`apps`/`shims`）。
 - [ ] 实现 `sling-engine`：SQLite (WAL) 双表存储（发现层与用户覆盖层分离）、`Arc<IndexSnapshot>` 快照发布、`notify` 防抖增量监听。

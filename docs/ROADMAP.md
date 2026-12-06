@@ -4,14 +4,14 @@
 
 Each milestone is independently buildable, testable (`cargo test --workspace`), and shippable for AI-driven incremental development.
 
-## Milestone 0 — Workspace Refactor & Foundation (`[Next]`)
-- [ ] Convert repo to 6-crate Cargo Workspace (`apps/sling`, `crates/sling-{core,portable,search,win,engine,ui}`).
-- [ ] Migrate existing Linear × Raycast UI Demo cleanly into `sling-ui` + `apps/sling`.
-- [ ] Replace `AllAssets` with `gpui_kit::assets::icon_assets!` selective UI icons.
-- [ ] Implement `StoragePaths` (5A Self-Portable detection) & `SlingConfig` (`config.toml`) in `sling-core`.
-- [ ] Configure release profile (`lto = "thin"`, `strip = "symbols"`) and verify `cargo clippy` + `cargo test` green.
+## Milestone 0 — Workspace Refactor & Foundation (`[Completed]`)
+- [x] Convert repo to 6-crate Cargo Workspace (`apps/sling`, `crates/sling-{core,portable,search,win,engine,ui}`).
+- [x] Migrate existing Linear × Raycast UI Demo cleanly into `sling-ui` + `apps/sling`.
+- [x] Replace `AllAssets` with `gpui_kit::assets::icon_assets!` selective UI icons.
+- [x] Implement `StoragePaths` (5A Self-Portable detection) & `SlingConfig` (`config.toml`) in `sling-core`.
+- [x] Configure release profile (`lto = "thin"`, `strip = "symbols"`) and verify `cargo clippy` + `cargo test` green.
 
-## Milestone 1 — Real Discovery & Portable PE Engine (`V1 Core`)
+## Milestone 1 — Real Discovery & Portable PE Engine (`[Next]` · `V1 Core`)
 - [ ] Implement `sling-portable`: PE header reader (`Subsystem`, icon resource check, `VersionInfo`), heuristic `ScoreBreakdown`, blacklist filters, and offline unit test suite.
 - [ ] Implement `sling-win` discoverers: Start Menu `.lnk`, Registry `App Paths`, UWP/MSIX (`shell:AppsFolder`), Scoop (`apps`/`shims`).
 - [ ] Implement `sling-engine`: SQLite (WAL) schema, discovered vs. user-override merge, `Arc<IndexSnapshot>` publisher, `notify` debounced watcher.

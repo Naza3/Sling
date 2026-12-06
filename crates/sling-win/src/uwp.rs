@@ -1,0 +1,110 @@
+use std::path::PathBuf;
+
+use sling_core::{AppEntry, AppId, SourceKind};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Shell::{
+    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
+    SHGetKnownFolderItem, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+};
+use windows::core::PWSTR;
+
+use crate::start_menu::ComApartmentGuard;
+
+/// Enumerates UWP / MSIX apps from `shell:AppsFolder`.
+///
+/// Only entries whose `SIGDN_PARENTRELATIVEPARSING` contains `!` (the standard
+/// `PackageFamilyName!AppId` AUMID format) are emitted as `SourceKind::Uwp` to
+/// avoid duplicating Win32 Start Menu shortcuts.
+pub fn discover_uwp_apps() -> Vec<AppEntry> {
+    let _com = ComApartmentGuard::enter();
+    let mut entries = Vec::new();
+
+    // SAFETY: Standard Shell COM enumeration over FOLDERID_AppsFolder with proper CoTaskMemFree.
+    unsafe {
+        let Ok(folder): windows::core::Result<IShellItem> =
+            SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)
+        else {
+            return entries;
+        };
+
+        let Ok(enumerator): windows::core::Result<IEnumShellItems> =
+            folder.BindToHandler(None, &BHID_EnumItems)
+        else {
+            return entries;
+        };
+
+        let mut batch: [Option<IShellItem>; 1] = [None];
+        let mut fetched: u32 = 0;
+
+        while enumerator.Next(&mut batch, Some(&mut fetched)).is_ok() && fetched > 0 {
+            if let Some(item) = batch[0].take() {
+                let name = read_display_name(&item, SIGDN_NORMALDISPLAY);
+                let parsing = read_display_name(&item, SIGDN_PARENTRELATIVEPARSING);
+
+                if let (Some(name), Some(aumid)) = (name, parsing)
+                    && is_uwp_aumid(&aumid)
+                    && !name.is_empty()
+                {
+                    let shell_target = format!("shell:AppsFolder\\{aumid}");
+                    let short_pkg = aumid.split('_').next().unwrap_or(&aumid).to_string();
+
+                    entries.push(AppEntry {
+                        id: AppId::new(format!("uwp::{}", aumid.to_ascii_lowercase())),
+                        source: SourceKind::Uwp,
+                        name,
+                        subtitle: format!("shell:AppsFolder · {short_pkg}"),
+                        description: format!("Windows Store / MSIX packaged app ({aumid})"),
+                        target_path: PathBuf::from(shell_target),
+                        working_dir: PathBuf::new(),
+                        version: None,
+                        aliases: vec![short_pkg.to_ascii_lowercase()],
+                        category: Some("Installed".into()),
+                        tags: vec!["uwp".into(), "msix".into(), "store".into()],
+                        icon_key: None,
+                        score: None,
+                        usb_relative: false,
+                    });
+                }
+            }
+            fetched = 0;
+        }
+    }
+
+    entries
+}
+
+pub(crate) fn is_uwp_aumid(parsing_name: &str) -> bool {
+    parsing_name.contains('!') && !parsing_name.contains('\\') && !parsing_name.contains(':')
+}
+
+unsafe fn read_display_name(
+    item: &IShellItem,
+    sigdn: windows::Win32::UI::Shell::SIGDN,
+) -> Option<String> {
+    // SAFETY: Caller guarantees valid IShellItem; PWSTR returned by Shell is freed via CoTaskMemFree.
+    let pwstr: PWSTR = unsafe { item.GetDisplayName(sigdn).ok()? };
+    if pwstr.is_null() {
+        return None;
+    }
+    let result = unsafe { pwstr.to_string().ok() };
+    unsafe {
+        CoTaskMemFree(Some(pwstr.0 as *const _));
+    }
+    result
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_msix_aumid_format() {
+        assert!(is_uwp_aumid("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"));
+        assert!(!is_uwp_aumid(r"C:\Program Files\App\app.exe"));
+        assert!(!is_uwp_aumid(
+            "{6D809377-6AF0-444B-8957-A3773F02200E}\\foo.exe"
+        ));
+    }
+}

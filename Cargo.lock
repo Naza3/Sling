@@ -6330,7 +6330,13 @@ dependencies = [
 name = "sling-win"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "sling-core",
+ "tempfile",
+ "walkdir",
+ "windows 0.62.2",
+ "winreg",
+ "xxhash-rust",
 ]
 
 [[package]]

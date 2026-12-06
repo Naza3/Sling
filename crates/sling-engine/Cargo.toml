@@ -1,0 +1,10 @@
+[package]
+name = "sling-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sling-core.workspace = true
+sling-portable.workspace = true
+sling-search.workspace = true

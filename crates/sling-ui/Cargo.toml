@@ -1,0 +1,10 @@
+[package]
+name = "sling-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+sling-core.workspace = true
+sling-engine.workspace = true

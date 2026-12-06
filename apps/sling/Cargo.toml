@@ -1,0 +1,13 @@
+[package]
+name = "sling"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lightweight, high-performance Windows app & portable-package launcher built with Rust + gpui-kit"
+
+[dependencies]
+gpui-kit.workspace = true
+sling-core.workspace = true
+sling-engine.workspace = true
+sling-ui.workspace = true
+sling-win.workspace = true

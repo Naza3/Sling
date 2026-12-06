@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/sling-core",
+    "crates/sling-portable",
+    "crates/sling-search",
+    "crates/sling-win",
+    "crates/sling-engine",
+    "crates/sling-ui",
+    "apps/sling",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+sling-core = { path = "crates/sling-core" }
+sling-portable = { path = "crates/sling-portable" }
+sling-search = { path = "crates/sling-search" }
+sling-win = { path = "crates/sling-win" }
+sling-engine = { path = "crates/sling-engine" }
+sling-ui = { path = "crates/sling-ui" }
+
+gpui-kit = "0.12"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+thiserror = "2"
+dirs = "6"
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3

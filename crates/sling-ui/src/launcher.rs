@@ -87,6 +87,7 @@ pub struct SlingLauncher {
     executor: Arc<dyn AppExecutor>,
     snapshot: Arc<IndexSnapshot>,
     on_rescan: Arc<dyn Fn() + Send + Sync>,
+    on_hide: Arc<dyn Fn() + Send + Sync>,
     is_scanning: bool,
     portable_root_label: SharedString,
     items: Vec<UiItem>,
@@ -107,6 +108,7 @@ impl SlingLauncher {
         engine: Arc<SlingEngine>,
         executor: Arc<dyn AppExecutor>,
         on_rescan: Arc<dyn Fn() + Send + Sync>,
+        on_hide: Arc<dyn Fn() + Send + Sync>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -133,6 +135,13 @@ impl SlingLauncher {
             },
         );
 
+        let blur_sub = cx.observe_window_activation(window, |this, window, _cx| {
+            if !window.is_window_active() && this.metadata_editor.is_none() {
+                this.show_actions = false;
+                (this.on_hide)();
+            }
+        });
+
         let snapshot = engine.snapshot();
         let cfg = engine.config();
         let root_count = cfg.portable_roots.iter().filter(|r| r.enabled).count();
@@ -151,6 +160,7 @@ impl SlingLauncher {
             executor,
             snapshot,
             on_rescan,
+            on_hide,
             is_scanning: true,
             portable_root_label,
             items,
@@ -163,8 +173,21 @@ impl SlingLauncher {
             metadata_editor: None,
             dark_mode: true,
             status_toast: None,
-            _subscriptions: vec![sub],
+            _subscriptions: vec![sub, blur_sub],
         }
+    }
+
+    /// Prepares the launcher immediately before showing via global hotkey or tray click.
+    pub fn prepare_for_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_actions = false;
+        self.status_toast = None;
+        self.selected_idx = 0;
+        self.scroll_handle.scroll_to_item(0);
+        self.search_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
     }
 
     pub fn apply_snapshot(&mut self, snapshot: Arc<IndexSnapshot>, cx: &mut Context<Self>) {
@@ -415,6 +438,7 @@ impl SlingLauncher {
                 let q = self.query(cx);
                 let name = item.name.clone();
                 let wd = item.working_dir.clone();
+                let on_hide = Arc::clone(&self.on_hide);
 
                 cx.spawn(async move |this, cx| {
                     let outcome = cx
@@ -435,6 +459,7 @@ impl SlingLauncher {
                             };
                             view.status_toast = Some((msg.into(), true));
                             view.apply_snapshot(snap, cx);
+                            (on_hide)();
                         }
                         Err(err) => {
                             view.status_toast = Some((format!("启动失败: {err}").into(), false));
@@ -757,8 +782,8 @@ impl Render for SlingLauncher {
                         IconName::X,
                         false,
                         &p,
-                        cx.listener(|_, _, _, cx| {
-                            cx.quit();
+                        cx.listener(|this, _, _, _| {
+                            (this.on_hide)();
                         }),
                     )),
             );
@@ -1196,6 +1221,7 @@ impl Render for SlingLauncher {
                     this.selected_idx = 0;
                 } else {
                     this.status_toast = None;
+                    (this.on_hide)();
                 }
                 cx.notify();
             }))

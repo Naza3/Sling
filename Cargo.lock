@@ -6347,6 +6347,7 @@ name = "sling"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "raw-window-handle",
  "sling-core",
  "sling-engine",
  "sling-ui",

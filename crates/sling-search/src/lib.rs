@@ -385,4 +385,33 @@ mod tests {
         assert_eq!(eval_quick_calc("10 / 0"), None);
         assert_eq!(eval_quick_calc("potplayer"), None);
     }
+
+    #[test]
+    fn searches_two_thousand_documents_quickly() {
+        let engine = SearchEngine::new();
+        let mut docs = Vec::with_capacity(2000);
+        for i in 0..1999 {
+            docs.push(doc(
+                &format!("app-{i}"),
+                &format!("Utility Tool Number {i}"),
+                &["util"],
+                (i % 10) as u32,
+                None,
+            ));
+        }
+        docs.push(doc(
+            "target",
+            "PotPlayer Portable",
+            &["bfq"],
+            40,
+            Some(1_700_000_000),
+        ));
+
+        let started = std::time::Instant::now();
+        let hits = engine.search_docs(&docs, "pot", None);
+        let elapsed_ms = started.elapsed().as_millis();
+        assert_eq!(hits[0].app_id.as_str(), "target");
+        // Guardrail: well under budget even in unoptimized debug builds (< 50ms debug, < 2ms release).
+        assert!(elapsed_ms < 50, "2000-item search took {elapsed_ms}ms");
+    }
 }

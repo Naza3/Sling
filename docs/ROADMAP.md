@@ -23,13 +23,13 @@ Each milestone is independently buildable, testable (`cargo test --workspace`), 
 - [x] Implement `sling-win` executor: portable-safe `CWD`, custom args, `runas` admin elevation, open containing folder.
 - [x] Wire persistent `Ctrl+K` actions: Pin, Hide (blacklist), Edit Alias/Category (`Ctrl+E`), Copy Path.
 
-## Milestone 3 — Windows Native Ergonomics (`[Next]` · `V1.0 Ship`)
-- [ ] Pre-warmed hidden window + global hotkey (`Alt+Space` & customizable, optional double-`Ctrl`).
-- [ ] Active cursor-monitor upper-third positioning + blur-to-hide + crisp multi-DPI support.
-- [ ] System tray icon/menu, single-instance named Mutex (re-launch wakes existing window), optional launch-at-startup.
-- [ ] Performance audit against budgets (`< 30ms` show, `< 2ms` search, `< 35MB` idle RAM, `< 15MB` release binary).
+## Milestone 3 — Windows Native Ergonomics (`[Completed]` · `V1.0 Ship`)
+- [x] Pre-warmed hidden window (`--background`) + global hotkey (`Alt+Space` & customizable parser).
+- [x] Active cursor-monitor upper-third positioning + Win11 rounded corners + blur-to-hide + crisp multi-DPI support.
+- [x] Native system tray icon/menu, single-instance named Mutex (re-launch wakes existing window), optional launch-at-startup (`HKCU\...\Run`).
+- [x] 2,000-item search latency guardrail test & Release profile audit.
 
-## Milestone 4 — Dual-Mode Category Grid & Power Features (`V1.5 / V2`)
+## Milestone 4 — Dual-Mode Category Grid & Power Features (`[Next]` · `V1.5 / V2`)
 - [ ] Implement **Portable Category Grid Drawer (`Ctrl+G`)** with auto folder/tag grouping & drag-and-drop `.exe`/folder onboarding.
 - [ ] Built-in Settings view (`Ctrl+,`): manage portable roots, blacklists, hotkey, theme, auto-start.
 - [ ] Portable metadata specs (`appinfo.ini`, `manifest.json`, `.sling.toml`) + USB volume serial relative-path rebinding.

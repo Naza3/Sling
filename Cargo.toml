@@ -28,6 +28,9 @@ serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 thiserror = "2"
 dirs = "6"
+notify = "9"
+parking_lot = "0.12"
+rusqlite = { version = "0.40", features = ["bundled"] }
 serde_json = "1"
 tempfile = "3"
 walkdir = "2.5"

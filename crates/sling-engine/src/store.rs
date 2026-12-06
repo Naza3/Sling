@@ -1,0 +1,407 @@
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use sling_core::{AppEntry, AppId, IconKey, ScoreBreakdown, SlingError, SlingResult, SourceKind};
+
+/// Merged view of an indexed application combining discovered metadata,
+/// persistent user overrides, and Frecency usage statistics.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IndexedApp {
+    pub entry: AppEntry,
+    pub custom_name: Option<String>,
+    pub custom_aliases: Vec<String>,
+    pub custom_category: Option<String>,
+    pub custom_cwd: Option<PathBuf>,
+    pub pinned: bool,
+    pub hidden: bool,
+    pub launch_count: u32,
+    pub last_launched_at: Option<i64>,
+    pub frecency_score: f64,
+}
+
+impl IndexedApp {
+    pub fn display_name(&self) -> &str {
+        self.custom_name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.entry.name)
+    }
+
+    pub fn effective_working_dir(&self) -> &Path {
+        self.custom_cwd
+            .as_deref()
+            .unwrap_or(&self.entry.working_dir)
+    }
+
+    pub fn effective_category(&self) -> Option<&str> {
+        self.custom_category
+            .as_deref()
+            .or(self.entry.category.as_deref())
+    }
+}
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    pub fn open(db_path: &Path) -> SlingResult<Self> {
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| SlingError::IoPath {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        let conn = Connection::open(db_path).map_err(db_err)?;
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA foreign_keys = ON;
+
+            CREATE TABLE IF NOT EXISTS portable_roots (
+                root_id TEXT PRIMARY KEY,
+                label TEXT NOT NULL,
+                path TEXT NOT NULL,
+                volume_serial TEXT,
+                max_depth INTEGER NOT NULL DEFAULT 3,
+                enabled INTEGER NOT NULL DEFAULT 1
+            );
+
+            CREATE TABLE IF NOT EXISTS discovered_apps (
+                app_id TEXT PRIMARY KEY,
+                source_kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                subtitle TEXT NOT NULL,
+                description TEXT NOT NULL,
+                target_path TEXT NOT NULL,
+                working_dir TEXT NOT NULL,
+                version TEXT,
+                aliases_json TEXT NOT NULL,
+                category TEXT,
+                tags_json TEXT NOT NULL,
+                icon_key TEXT,
+                pe_score_json TEXT,
+                usb_relative INTEGER NOT NULL DEFAULT 0,
+                last_seen_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS user_overrides (
+                app_id TEXT PRIMARY KEY,
+                custom_name TEXT,
+                aliases_json TEXT NOT NULL DEFAULT '[]',
+                category TEXT,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                custom_args_json TEXT,
+                custom_cwd TEXT,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                hidden INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS usage_stats (
+                app_id TEXT PRIMARY KEY,
+                launch_count INTEGER NOT NULL DEFAULT 0,
+                last_launched_at INTEGER,
+                frecency_score REAL NOT NULL DEFAULT 0.0
+            );
+
+            CREATE TABLE IF NOT EXISTS query_memory (
+                normalized_query TEXT NOT NULL,
+                app_id TEXT NOT NULL,
+                hit_count INTEGER NOT NULL DEFAULT 1,
+                last_used_at INTEGER NOT NULL,
+                PRIMARY KEY (normalized_query, app_id)
+            );
+            ",
+        )
+        .map_err(db_err)?;
+
+        Ok(Self { conn })
+    }
+
+    /// Atomically replaces discovered app metadata while leaving `user_overrides`,
+    /// `usage_stats`, and `query_memory` completely untouched.
+    pub fn replace_discovered(&mut self, entries: &[AppEntry]) -> SlingResult<()> {
+        let now = unix_now();
+        let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute("DELETE FROM discovered_apps", [])
+            .map_err(db_err)?;
+
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO discovered_apps (
+                        app_id, source_kind, name, subtitle, description,
+                        target_path, working_dir, version, aliases_json,
+                        category, tags_json, icon_key, pe_score_json,
+                        usb_relative, last_seen_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                )
+                .map_err(db_err)?;
+
+            for e in entries {
+                let aliases_json =
+                    serde_json::to_string(&e.aliases).unwrap_or_else(|_| "[]".into());
+                let tags_json = serde_json::to_string(&e.tags).unwrap_or_else(|_| "[]".into());
+                let pe_score_json = e.score.as_ref().and_then(|s| serde_json::to_string(s).ok());
+                stmt.execute(params![
+                    e.id.as_str(),
+                    source_to_str(e.source),
+                    &e.name,
+                    &e.subtitle,
+                    &e.description,
+                    e.target_path.to_string_lossy().as_ref(),
+                    e.working_dir.to_string_lossy().as_ref(),
+                    e.version.as_deref(),
+                    aliases_json,
+                    e.category.as_deref(),
+                    tags_json,
+                    e.icon_key.as_ref().map(|k| k.0.as_str()),
+                    pe_score_json.as_deref(),
+                    i64::from(e.usb_relative),
+                    now,
+                ])
+                .map_err(db_err)?;
+            }
+        }
+
+        tx.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Loads merged discovered apps + persistent user overrides + usage stats.
+    pub fn load_indexed_apps(&self) -> SlingResult<Vec<IndexedApp>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT
+                    d.app_id, d.source_kind, d.name, d.subtitle, d.description,
+                    d.target_path, d.working_dir, d.version, d.aliases_json,
+                    d.category, d.tags_json, d.icon_key, d.pe_score_json, d.usb_relative,
+                    o.custom_name, o.aliases_json, o.category, o.custom_cwd,
+                    COALESCE(o.pinned, 0), COALESCE(o.hidden, 0),
+                    COALESCE(u.launch_count, 0), u.last_launched_at, COALESCE(u.frecency_score, 0.0)
+                FROM discovered_apps d
+                LEFT JOIN user_overrides o ON d.app_id = o.app_id
+                LEFT JOIN usage_stats u ON d.app_id = u.app_id
+                ORDER BY COALESCE(o.pinned, 0) DESC, COALESCE(u.launch_count, 0) DESC, d.name ASC",
+            )
+            .map_err(db_err)?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let source_str: String = row.get(1)?;
+                let aliases_raw: String = row.get(8)?;
+                let tags_raw: String = row.get(10)?;
+                let icon_key_raw: Option<String> = row.get(11)?;
+                let score_raw: Option<String> = row.get(12)?;
+                let usb_rel: i64 = row.get(13)?;
+
+                let custom_aliases_raw: Option<String> = row.get(15)?;
+                let custom_cwd_raw: Option<String> = row.get(17)?;
+                let pinned: i64 = row.get(18)?;
+                let hidden: i64 = row.get(19)?;
+                let launch_count: i64 = row.get(20)?;
+                let last_launched_at: Option<i64> = row.get(21)?;
+                let frecency_score: f64 = row.get(22)?;
+
+                let entry = AppEntry {
+                    id: AppId::new(id),
+                    source: str_to_source(&source_str),
+                    name: row.get(2)?,
+                    subtitle: row.get(3)?,
+                    description: row.get(4)?,
+                    target_path: PathBuf::from(row.get::<_, String>(5)?),
+                    working_dir: PathBuf::from(row.get::<_, String>(6)?),
+                    version: row.get(7)?,
+                    aliases: serde_json::from_str(&aliases_raw).unwrap_or_default(),
+                    category: row.get(9)?,
+                    tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
+                    icon_key: icon_key_raw.map(IconKey),
+                    score: score_raw
+                        .as_deref()
+                        .and_then(|raw| serde_json::from_str::<ScoreBreakdown>(raw).ok()),
+                    usb_relative: usb_rel != 0,
+                };
+
+                Ok(IndexedApp {
+                    entry,
+                    custom_name: row.get(14)?,
+                    custom_aliases: custom_aliases_raw
+                        .as_deref()
+                        .and_then(|raw| serde_json::from_str(raw).ok())
+                        .unwrap_or_default(),
+                    custom_category: row.get(16)?,
+                    custom_cwd: custom_cwd_raw.filter(|s| !s.is_empty()).map(PathBuf::from),
+                    pinned: pinned != 0,
+                    hidden: hidden != 0,
+                    launch_count: launch_count.max(0) as u32,
+                    last_launched_at,
+                    frecency_score,
+                })
+            })
+            .map_err(db_err)?;
+
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(db_err)?);
+        }
+        Ok(out)
+    }
+
+    pub fn toggle_pin(&self, app_id: &AppId) -> SlingResult<bool> {
+        let current: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT pinned FROM user_overrides WHERE app_id = ?1",
+                params![app_id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let next = current.unwrap_or(0) == 0;
+        self.conn
+            .execute(
+                "INSERT INTO user_overrides (app_id, pinned) VALUES (?1, ?2)
+                 ON CONFLICT(app_id) DO UPDATE SET pinned = excluded.pinned",
+                params![app_id.as_str(), i64::from(next)],
+            )
+            .map_err(db_err)?;
+        Ok(next)
+    }
+
+    pub fn set_hidden(&self, app_id: &AppId, hidden: bool) -> SlingResult<()> {
+        self.conn
+            .execute(
+                "INSERT INTO user_overrides (app_id, hidden) VALUES (?1, ?2)
+                 ON CONFLICT(app_id) DO UPDATE SET hidden = excluded.hidden",
+                params![app_id.as_str(), i64::from(hidden)],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn record_launch(&self, app_id: &AppId, query: Option<&str>) -> SlingResult<()> {
+        let now = unix_now();
+        self.conn
+            .execute(
+                "INSERT INTO usage_stats (app_id, launch_count, last_launched_at, frecency_score)
+                 VALUES (?1, 1, ?2, 10.0)
+                 ON CONFLICT(app_id) DO UPDATE SET
+                    launch_count = usage_stats.launch_count + 1,
+                    last_launched_at = excluded.last_launched_at,
+                    frecency_score = usage_stats.frecency_score + 10.0",
+                params![app_id.as_str(), now],
+            )
+            .map_err(db_err)?;
+
+        if let Some(q) = query.map(str::trim).filter(|q| !q.is_empty()) {
+            let norm = q.to_ascii_lowercase();
+            self.conn
+                .execute(
+                    "INSERT INTO query_memory (normalized_query, app_id, hit_count, last_used_at)
+                     VALUES (?1, ?2, 1, ?3)
+                     ON CONFLICT(normalized_query, app_id) DO UPDATE SET
+                        hit_count = query_memory.hit_count + 1,
+                        last_used_at = excluded.last_used_at",
+                    params![norm, app_id.as_str(), now],
+                )
+                .map_err(db_err)?;
+        }
+        Ok(())
+    }
+}
+
+fn db_err(e: rusqlite::Error) -> SlingError {
+    SlingError::Storage(e.to_string())
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn source_to_str(s: SourceKind) -> &'static str {
+    match s {
+        SourceKind::Portable => "portable",
+        SourceKind::Installed => "installed",
+        SourceKind::Scoop => "scoop",
+        SourceKind::Uwp => "uwp",
+        SourceKind::Command => "command",
+    }
+}
+
+fn str_to_source(s: &str) -> SourceKind {
+    match s {
+        "portable" => SourceKind::Portable,
+        "installed" => SourceKind::Installed,
+        "scoop" => SourceKind::Scoop,
+        "uwp" => SourceKind::Uwp,
+        "command" => SourceKind::Command,
+        _ => SourceKind::Installed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_entry(id: &str, name: &str) -> AppEntry {
+        AppEntry {
+            id: AppId::new(id),
+            source: SourceKind::Portable,
+            name: name.into(),
+            subtitle: r"D:\Portable\App\app.exe".into(),
+            description: "Sample".into(),
+            target_path: PathBuf::from(r"D:\Portable\App\app.exe"),
+            working_dir: PathBuf::from(r"D:\Portable\App"),
+            version: Some("1.0".into()),
+            aliases: vec!["app".into()],
+            category: Some("Portable".into()),
+            tags: vec!["portable".into()],
+            icon_key: None,
+            score: Some(ScoreBreakdown {
+                pe_gui_points: 40,
+                icon_points: 25,
+                ..Default::default()
+            }),
+            usb_relative: true,
+        }
+    }
+
+    #[test]
+    fn rescan_preserves_user_pins_hides_and_usage_stats() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("sling.db");
+        let mut store = Store::open(&db).unwrap();
+
+        let e1 = sample_entry("portable::r1::pot/pot.exe", "PotPlayer");
+        let e2 = sample_entry("portable::r1::aux/aux.exe", "AuxHelper");
+        store.replace_discovered(&[e1.clone(), e2.clone()]).unwrap();
+
+        assert!(store.toggle_pin(&e1.id).unwrap());
+        store.set_hidden(&e2.id, true).unwrap();
+        store.record_launch(&e1.id, Some("pot")).unwrap();
+
+        // Simulate a full rescan overwriting discovered_apps with updated name
+        let mut e1_updated = e1.clone();
+        e1_updated.name = "PotPlayer 64-bit".into();
+        store.replace_discovered(&[e1_updated, e2.clone()]).unwrap();
+
+        let merged = store.load_indexed_apps().unwrap();
+        assert_eq!(merged.len(), 2);
+
+        let pot = merged.iter().find(|a| a.entry.id == e1.id).unwrap();
+        assert_eq!(pot.display_name(), "PotPlayer 64-bit");
+        assert!(pot.pinned, "pin must survive discovery rescan");
+        assert_eq!(pot.launch_count, 1, "launch count must survive rescan");
+
+        let aux = merged.iter().find(|a| a.entry.id == e2.id).unwrap();
+        assert!(aux.hidden, "blacklist hide must survive discovery rescan");
+    }
+}

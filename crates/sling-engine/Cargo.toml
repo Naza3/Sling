@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+notify.workspace = true
+parking_lot.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
 sling-core.workspace = true
 sling-portable.workspace = true
 sling-search.workspace = true

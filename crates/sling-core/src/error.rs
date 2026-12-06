@@ -24,6 +24,9 @@ pub enum SlingError {
     #[error("unable to resolve platform storage directory")]
     StorageUnavailable,
 
+    #[error("storage error: {0}")]
+    Storage(String),
+
     #[error("platform operation failed: {0}")]
     Platform(String),
 }

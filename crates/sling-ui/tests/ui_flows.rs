@@ -1,0 +1,273 @@
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+
+use gpui_kit::{
+    AppContext as _, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size,
+    test::TestWindowExt as _,
+};
+use sling_core::{
+    AppDiscoverer, AppEntry, AppExecutor, AppId, LaunchSpec, SlingResult, SourceKind, StorageMode,
+    StoragePaths, ViewMode,
+};
+use sling_engine::SlingEngine;
+use sling_ui::{LauncherCallbacks, SlingLauncher, bind_keys};
+
+struct FixtureDiscoverer;
+
+impl AppDiscoverer for FixtureDiscoverer {
+    fn source_name(&self) -> &'static str {
+        "fixture"
+    }
+
+    fn discover(&self) -> SlingResult<Vec<AppEntry>> {
+        Ok(vec![
+            AppEntry {
+                id: AppId::new("portable::usb::potplayer/potplayermini64.exe"),
+                name: "PotPlayer".into(),
+                subtitle: "影音工具 · PotPlayerMini64.exe".into(),
+                description: "Portable media player".into(),
+                source: SourceKind::Portable,
+                target_path: PathBuf::from(r"D:\Portable\PotPlayer\PotPlayerMini64.exe"),
+                working_dir: PathBuf::from(r"D:\Portable\PotPlayer"),
+                version: Some("1.7.22".into()),
+                category: Some("影音工具".into()),
+                aliases: vec!["player".into()],
+                tags: Vec::new(),
+                icon_key: None,
+                usb_relative: true,
+                score: None,
+            },
+            AppEntry {
+                id: AppId::new("lnk::cloudmusic"),
+                name: "网易云音乐".into(),
+                subtitle: "已安装 · cloudmusic.exe".into(),
+                description: "Cloud Music".into(),
+                source: SourceKind::Installed,
+                target_path: PathBuf::from(r"C:\Apps\CloudMusic\cloudmusic.exe"),
+                working_dir: PathBuf::from(r"C:\Apps\CloudMusic"),
+                version: None,
+                category: Some("音乐娱乐".into()),
+                aliases: Vec::new(),
+                tags: Vec::new(),
+                icon_key: None,
+                usb_relative: false,
+                score: None,
+            },
+            AppEntry {
+                id: AppId::new("portable::usb::7-zip/7zfm.exe"),
+                name: "7-Zip".into(),
+                subtitle: "文件归档 · 7zFM.exe".into(),
+                description: "File archiver".into(),
+                source: SourceKind::Portable,
+                target_path: PathBuf::from(r"D:\Portable\7-Zip\7zFM.exe"),
+                working_dir: PathBuf::from(r"D:\Portable\7-Zip"),
+                version: Some("24.08".into()),
+                category: Some("文件归档".into()),
+                aliases: vec!["zip".into()],
+                tags: Vec::new(),
+                icon_key: None,
+                usb_relative: true,
+                score: None,
+            },
+        ])
+    }
+}
+
+#[derive(Default)]
+struct RecordingExecutor {
+    launched: Mutex<Vec<LaunchSpec>>,
+}
+
+impl AppExecutor for RecordingExecutor {
+    fn launch(&self, spec: &LaunchSpec) -> SlingResult<()> {
+        self.launched.lock().unwrap().push(spec.clone());
+        Ok(())
+    }
+
+    fn open_containing_folder(&self, _target: &Path) -> SlingResult<()> {
+        Ok(())
+    }
+}
+
+fn setup_engine() -> (tempfile::TempDir, Arc<SlingEngine>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = StoragePaths::from_root(StorageMode::Portable, dir.path().to_path_buf());
+    let engine = Arc::new(SlingEngine::bootstrap(paths).expect("bootstrap engine"));
+    let fixture = FixtureDiscoverer;
+    engine
+        .refresh_from(&[&fixture])
+        .expect("refresh fixture entries");
+    (dir, engine)
+}
+
+fn open_launcher(
+    cx: &mut TestAppContext,
+    engine: Arc<SlingEngine>,
+    executor: Arc<dyn AppExecutor>,
+    callbacks: LauncherCallbacks,
+) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<SlingLauncher>) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+        let bounds = Bounds {
+            origin: Point::default(),
+            size: size(px(860.0), px(560.0)),
+        };
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| {
+                let view = cx.new(|cx| SlingLauncher::new(engine, executor, callbacks, window, cx));
+                view.update(cx, |launcher, cx| launcher.set_scanning(false, cx));
+                view
+            },
+        )
+        .expect("open headless sling window")
+    })
+}
+
+#[gpui_kit::test]
+fn search_pinyin_and_inline_calculator_flow(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let (handle, _launcher) = open_launcher(cx, engine, executor, LauncherCallbacks::default());
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("results-scroll").is_some());
+        assert!(
+            window
+                .try_find("portable::usb::potplayer/potplayermini64.exe")
+                .is_some()
+        );
+        assert!(window.try_find("lnk::cloudmusic").is_some());
+
+        // Type Chinese Pinyin initials "wyy" -> matches 网易云音乐, filters out PotPlayer.
+        window.input("wyy", cx);
+        assert!(window.try_find("lnk::cloudmusic").is_some());
+        assert!(
+            window
+                .try_find("portable::usb::potplayer/potplayermini64.exe")
+                .is_none()
+        );
+
+        // Escape clears search query and restores list.
+        window.press("escape", cx);
+        assert!(
+            window
+                .try_find("portable::usb::potplayer/potplayermini64.exe")
+                .is_some()
+        );
+
+        // Instant calculator expression renders inline calc-card.
+        window.input("128 * 4", cx);
+        assert!(window.try_find("calc-card").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn ctrl_k_actions_ctrl_g_grid_and_ctrl_comma_settings_flows(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let autostart = Arc::new(AtomicBool::new(false));
+    let autostart_read = Arc::clone(&autostart);
+    let autostart_write = Arc::clone(&autostart);
+
+    let callbacks = LauncherCallbacks {
+        is_autostart_enabled: Arc::new(move || autostart_read.load(Ordering::Relaxed)),
+        set_autostart_enabled: Arc::new(move |enabled| {
+            autostart_write.store(enabled, Ordering::Relaxed);
+            Ok(())
+        }),
+        ..LauncherCallbacks::default()
+    };
+
+    let (handle, launcher) = open_launcher(cx, engine, executor, callbacks);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(launcher.read(cx).view_mode(), ViewMode::SearchList);
+
+        // Ctrl+K opens Actions popover; Escape dismisses it.
+        window.press("ctrl-k", cx);
+        assert!(window.try_find("actions-popover").is_some());
+        window.press("escape", cx);
+        assert!(window.try_find("actions-popover").is_none());
+
+        // Ctrl+G toggles into Portable Category Grid Drawer.
+        window.press("ctrl-g", cx);
+        assert_eq!(launcher.read(cx).view_mode(), ViewMode::CategoryGrid);
+        assert!(window.try_find("grid-scroll").is_some());
+        assert!(window.try_find("results-scroll").is_none());
+        assert!(
+            window
+                .try_find("grid-portable::usb::potplayer/potplayermini64.exe")
+                .is_some()
+        );
+
+        // Ctrl+G toggles cleanly back to SearchList.
+        window.press("ctrl-g", cx);
+        assert_eq!(launcher.read(cx).view_mode(), ViewMode::SearchList);
+        assert!(window.try_find("results-scroll").is_some());
+
+        // Ctrl+, opens built-in Settings modal; clicking autostart invokes callback; close button dismisses.
+        window.press("ctrl-,", cx);
+        assert!(window.try_find("settings-modal-card").is_some());
+        window.click("settings-toggle-autostart", cx);
+        assert!(autostart.load(Ordering::Relaxed));
+        window.click("settings-close-btn", cx);
+        assert!(window.try_find("settings-modal-card").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn launch_portable_app_sets_working_directory_and_hides_window(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let hidden = Arc::new(AtomicBool::new(false));
+    let hidden_write = Arc::clone(&hidden);
+
+    let callbacks = LauncherCallbacks {
+        on_hide: Arc::new(move || hidden_write.store(true, Ordering::Relaxed)),
+        ..LauncherCallbacks::default()
+    };
+
+    let (handle, _launcher) = open_launcher(
+        cx,
+        engine,
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        callbacks,
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("pot", cx);
+        window.click("portable::usb::potplayer/potplayermini64.exe", cx);
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+
+    let launched = executor.launched.lock().unwrap();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(
+        launched[0].target_path,
+        PathBuf::from(r"D:\Portable\PotPlayer\PotPlayerMini64.exe")
+    );
+    assert_eq!(
+        launched[0].working_dir.as_deref(),
+        Some(Path::new(r"D:\Portable\PotPlayer"))
+    );
+    assert!(
+        hidden.load(Ordering::Relaxed),
+        "launcher should auto-hide after successful app launch"
+    );
+}

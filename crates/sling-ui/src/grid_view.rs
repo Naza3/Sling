@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use gpui_kit::{
     Context, InteractiveElement, IntoElement, ParentElement, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled,
+    StatefulInteractiveElement, Styled, TestSupportExt as _,
     assets::IconName,
     component::{Icon, StyledExt as _, h_flex, scroll::Scrollbar, v_flex},
     div,
@@ -52,6 +52,7 @@ pub fn render_category_grid(
         .child(
             v_flex()
                 .id("grid-scroll")
+                .test_support()
                 .size_full()
                 .overflow_y_scroll()
                 .track_scroll(scroll_handle)
@@ -124,6 +125,7 @@ pub fn render_category_grid(
 
                                 v_flex()
                                     .id(SharedString::from(format!("grid-{}", item.id.as_str())))
+                                    .test_support()
                                     .w(px(118.0))
                                     .h(px(84.0))
                                     .p(px(9.0))

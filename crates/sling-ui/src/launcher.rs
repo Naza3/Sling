@@ -5,7 +5,8 @@ use std::sync::Arc;
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, actions,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _, Window,
+    actions,
     assets::IconName,
     component::{
         Icon, Sizable as _, StyledExt as _, Theme, ThemeMode, h_flex,
@@ -1012,6 +1013,7 @@ impl Render for SlingLauncher {
                     })
                     .child(
                         Input::new(&self.search_input)
+                            .id("search-input")
                             .appearance(false)
                             .bordered(false)
                             .focus_bordered(false)
@@ -1482,6 +1484,7 @@ impl SlingLauncher {
             .child(
                 v_flex()
                     .id("results-scroll")
+                    .test_support()
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
@@ -1548,6 +1551,7 @@ impl SlingLauncher {
 
                                 h_flex()
                                     .id(SharedString::from(item.id.as_str().to_string()))
+                                    .test_support()
                                     .relative()
                                     .w_full()
                                     .h(px(46.0))
@@ -1648,6 +1652,7 @@ impl SlingLauncher {
         let hover_bg = p.pill_hover_bg;
         div()
             .id(id)
+            .test_support()
             .flex()
             .items_center()
             .justify_center()
@@ -1678,6 +1683,7 @@ impl SlingLauncher {
         let ans_owned = ans.to_string();
         h_flex()
             .id("calc-card")
+            .test_support()
             .w_full()
             .mb(px(6.0))
             .px(px(12.0))

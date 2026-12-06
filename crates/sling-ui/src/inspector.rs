@@ -1,6 +1,6 @@
 use gpui_kit::{
     BoxShadow, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    StatefulInteractiveElement, Styled, TestSupportExt as _, Window,
     assets::IconName,
     component::{Icon, StyledExt as _, h_flex, v_flex},
     div, point,
@@ -309,6 +309,7 @@ pub fn render_actions_popover(
 
     v_flex()
         .id("actions-popover")
+        .test_support()
         .absolute()
         .right(px(12.0))
         .bottom(px(46.0))

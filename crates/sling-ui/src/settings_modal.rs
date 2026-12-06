@@ -1,6 +1,6 @@
 use gpui_kit::{
     BoxShadow, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled,
+    SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _,
     assets::IconName,
     component::{
         Icon, Sizable as _, StyledExt as _, h_flex,
@@ -71,6 +71,7 @@ pub fn render_settings_modal(
         .child(
             v_flex()
                 .id("settings-modal-card")
+                .test_support()
                 .w(px(500.0))
                 .max_h(px(510.0))
                 .rounded(px(12.0))
@@ -432,6 +433,7 @@ pub fn render_settings_modal(
                                 .child(
                                     div()
                                         .id("settings-toggle-autostart")
+                                        .test_support()
                                         .px(px(9.0))
                                         .py(px(4.5))
                                         .rounded(px(6.0))
@@ -496,6 +498,7 @@ pub fn render_settings_modal(
                         .child(
                             div()
                                 .id("settings-close-btn")
+                                .test_support()
                                 .px(px(11.0))
                                 .py(px(4.5))
                                 .rounded(px(6.0))

@@ -58,4 +58,4 @@ Each milestone is independently buildable, testable (`cargo test --workspace`), 
 
 ### Milestone 5 Automated Verification Summary
 - `pwsh -File scripts/check-guardrails.ps1`: **ALL SLING GUARDRAILS PASSED** (Workspace DAG, `unsafe` isolated to `sling-win` with `undocumented_unsafe_blocks = "deny"`, `cargo fmt`, `clippy -D warnings`).
-- `cargo test --workspace`: **86 passed / 0 failed** (`core` 9, `portable` 16, `search` 13, `win` 25, `engine` 14, `ui` 2 unit + 7 headless GPUI integration tests).
+- `cargo test --workspace`: **94 passed / 0 failed** (`core` 9, `portable` 16, `search` 13, `win` 30, `engine` 15, `ui` 3 unit + 8 headless GPUI integration tests).

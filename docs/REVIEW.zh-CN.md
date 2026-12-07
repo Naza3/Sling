@@ -56,3 +56,13 @@ Sling 定位为 AI 长期持续开发的 Windows 原生启动器。为在高频�
 - **ARM64 多架构收敛（`dfc1838`、`409d947`）**：补齐 Sysinternals `*64a.exe` 后缀识别，确保 ARM64 Windows 下 `procexp64a` / `procexp64` / `procexp` 正确收敛为单条目。
 - **隐私 AI、离线词典与功能搜索精度（`5b7c659`）**：封堵 `is_loopback_url` 的 IPv6/端口绕过边界、为 `excluded_roots` 补齐目录分隔符边界校验、实现多批次 AI 富化按批增量持久化（中途超时/限流不丢已成功结果）、修复离线词典后缀裁剪顺序并限制 `code`/`files`/`fork`/`arc`/`zen` 等歧义词仅匹配可执行文件名、移除模板描述对功能搜索的污染，并将功能拼音预计算限定在精炼关键词以消除长句 2 字母误命中。
 - **UI 竞态、密钥掩码与 Win11 材质热切换（`b890211`）**：消除点击「一键 AI 补全」时保存与读取 DPAPI 密钥的并发竞态（同一后台任务内严格先写后用）、为 API Key 输入框启用密码掩码与显隐切换（`Eye`/`EyeOff`）、并在从 Acrylic/Blur 切往 Mica/MicaAlt 时先重置旧合成策略消除叠加伪影。
+
+---
+
+## 6. Milestone 5.4（`V2.1`）深度硬化审计成果
+
+针对 M5.4 批次提交（`0aee06f..8cf0f6a`）执行五层分域审查，共检出并闭环修复 **3 项 P0 破坏性安全阻断、11 项 P1 高危缺陷、8 项 P2 体验与模块化项、4 项 P3 细节打磨**（3 个原子提交），自动化测试套件由 **86 项扩充至 94 项全绿**（`core` 9、`portable` 16、`search` 13、`win` 30、`engine` 15、`ui` 3 单元 + 8 无头 GPUI 集成测试）：
+
+- **核心与引擎持久化 / 词典拆分（`cbe7e9f`）**：升级 `SlingConfig::save` 为同目录临时文件原子替换；解除 `SlingEngine::update_config` 持写锁做磁盘 I/O 阻塞 UI 渲染的问题（Guardrail #3）；以事务级 `sync_offline_catalog_enrichments` 替代 `INSERT OR IGNORE`，确保旧 SQLite 数据库也能刷新离线词库纠偏（如 FastStone 拆分）同时完好保留 LLM 结果与用户覆盖；补齐版本号后缀/分隔符/`.lnk` 别名匹配，并将 597 行 `catalog.rs` 拆分为 `catalog/{mod,entries_desktop,entries_dev}.rs`。
+- **Win32 卸载安全与窗口生命周期（`37e4d61`）**：拆分 `uninstall/`（`mod.rs` + `portable.rs`）与 `window_ctrl/`（`mod.rs` + `backdrop.rs`）；封堵便携回收站的系统子目录绕过、相对/UNC 路径跳过回收站永久删除、深层 `..`、禁用根目录、嵌套根目录误删与重解析点/联接点逃逸（启用 `FOF_ALLOWUNDO | FOF_WANTNUKEWARNING`、规范路径校验、USB 卷序列号实时重绑定、`0x75`/`1223` 取消码与 STA COM）；加固注册表卸载匹配（过滤 `SystemComponent`/`NoRemove` 与公共父目录、最长路径优先、`%ENV%` 展开、词边界命令拆分、`MsiExec /I -> /X`、`System32` 二进制绝对解析）与 Scoop 卸载（支持自定义 `$SCOOP` / `-g` 全局包、阻断 `-` 参数注入并增加确认提示）；修正 Win11 `DWMWA_SYSTEMBACKDROP_TYPE` 调用顺序、`--background` 冷启动 `CW_USEDEFAULT` 尺寸、基于实时边框偏移的 `resize_client_logical`、`GetWindowLongW` 报错校验与单次 `AdjustWindowRectExForDpi` 无闪烁框架还原。
+- **UI 遮罩防劫持、快捷键隔离、弹窗竞态与布局对比度（`84f779b`）**：将操作菜单抽离为 `actions_popover.rs` 并增加全屏 `.inset_0().occlude()` 遮罩与悬停锁（杜绝移向菜单时误切目标软件或点外部误启动）；将卸载快捷键统一为实际绑定的 `Ctrl+Shift+Del`；为全部 6 项应用快捷键补齐弹窗守卫并为模态框下的 `Tab`/方向键补齐 `cx.propagate()`；解决默认置顶遮挡回收站确认框、重入并发与 `suppress_blur_until` 失焦误退竞态（配合结构化 `UninstallOutcome`）；为设置页补齐 `Scrollbar::vertical`、修复 22px 大字号与长程序名截断、提升浅色弹窗与低透明度对比度、切条目重置详情栏滚动、隐藏系统命令的置顶/目录按钮、退出/关设置时落盘滑块脏状态、同步不透明度滑块，并补齐 `75%` 缩放预设。

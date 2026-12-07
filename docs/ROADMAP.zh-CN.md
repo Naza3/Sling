@@ -58,4 +58,4 @@
 
 ### Milestone 5 自动化验收汇总
 - `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、`cargo fmt`、`clippy -D warnings` 全绿）。
-- `cargo test --workspace`：**86 项全通过 / 0 失败**（`core` 9、`portable` 16、`search` 13、`win` 25、`engine` 14、`ui` 2 单元 + 7 无头 GPUI 集成测试）。
+- `cargo test --workspace`：**94 项全通过 / 0 失败**（`core` 9、`portable` 16、`search` 13、`win` 30、`engine` 15、`ui` 3 单元 + 8 无头 GPUI 集成测试）。

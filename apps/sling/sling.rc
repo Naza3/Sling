@@ -1,7 +1,13 @@
 #include <winver.h>
 
-// Resource ID 1 is the canonical Windows Explorer / Taskbar / Tray main icon.
+#define RT_MANIFEST 24
+
+// Resource ID 1 is the canonical Windows Explorer / Taskbar / Task Manager / Tray main icon.
 1 ICON "..\\..\\assets\\icons\\sling.ico"
+
+// Embed PerMonitorV2 DPI + SegmentHeap + Common-Controls v6 manifest directly because
+// gpui-kit passes `windows-manifest-provided-by-host` to gpui-fast.
+1 RT_MANIFEST "sling.manifest.xml"
 
 1 VERSIONINFO
 FILEVERSION 0,1,0,0

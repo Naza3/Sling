@@ -23,7 +23,7 @@ sling-win = { path = "crates/sling-win" }
 sling-engine = { path = "crates/sling-engine" }
 sling-ui = { path = "crates/sling-ui" }
 
-gpui-kit = "0.12"
+gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 thiserror = "2"

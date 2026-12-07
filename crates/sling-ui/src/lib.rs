@@ -16,3 +16,16 @@ pub use assets::SlingAssets;
 pub use launcher::{LauncherCallbacks, SlingLauncher, bind_keys};
 pub use model::AppActionKind;
 pub use theme::{BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH, compact_bar_logical_height, gpui_backdrop};
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn gpui_kit_fast_backend_is_enabled() {
+        const {
+            assert!(
+                gpui_kit::GPUI_FAST,
+                "Sling must build with gpui-kit's gpui-fast backend enabled"
+            );
+        }
+    }
+}

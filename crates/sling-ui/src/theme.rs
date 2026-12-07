@@ -38,7 +38,7 @@ pub fn s(design_px: f32) -> Rems {
 ///
 /// All translucent styles map to `MicaBackdrop` so GPUI's DirectX renderer clears the
 /// DirectComposition swapchain to transparent premultiplied alpha (`[0.0; 4]`) without
-/// invoking `gpui-pre-windows`'s `accent_flags = 0` Win10 `SetWindowCompositionAttribute`
+/// invoking `gpui-fast-windows`'s `accent_flags = 0` Win10 `SetWindowCompositionAttribute`
 /// path. `NativeWindowHandle::apply_backdrop` then acts as the single authoritative Win10/Win11
 /// backdrop controller (`DWMWA_SYSTEMBACKDROP_TYPE` + extended margins on Win11, or zero-margin
 /// `SetWindowCompositionAttribute` with `accent_flags = 2` on Win10).

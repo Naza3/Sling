@@ -5,6 +5,7 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=sling.rc");
+    println!("cargo:rerun-if-changed=sling.manifest.xml");
     println!("cargo:rerun-if-changed=../../assets/icons/sling.ico");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {

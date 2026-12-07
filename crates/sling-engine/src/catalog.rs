@@ -490,26 +490,59 @@ const CATALOG: &[CatalogEntry] = &[
     },
 ];
 
+/// High-ambiguity common English words that must match ONLY the executable stem or an exact
+/// display name (never as substrings inside unrelated titles like "QR Code Generator" or "My Files").
+fn is_stem_only_pattern(pat: &str) -> bool {
+    matches!(
+        pat,
+        "code" | "files" | "fork" | "arc" | "zen" | "idea" | "geek" | "git"
+    )
+}
+
+fn strip_catalog_arch_suffix(stem: &str) -> &str {
+    const SUFFIXES: &[&str] = &[
+        "_aarch64", "-aarch64", "aarch64", "_arm64", "-arm64", "arm64", "_amd64", "-amd64",
+        "amd64", "_x86_64", "-x86_64", "x86_64", "_win64", "-win64", "win64", "_win32", "-win32",
+        "win32", "_x64", "-x64", "x64", "_x86", "-x86", "x86", "portable", "_64a", "-64a", "64a",
+        "_64", "-64", "64", "_32", "-32", "32",
+    ];
+    let mut cur = stem;
+    for _ in 0..2 {
+        let mut changed = false;
+        for &suf in SUFFIXES {
+            if let Some(stripped) = cur.strip_suffix(suf) {
+                let trimmed = stripped.trim_end_matches(['_', '-', ' ', '.']);
+                if trimmed.len() >= 2 {
+                    cur = trimmed;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    cur
+}
+
 /// Matches an app name and executable stem against the zero-network offline catalog.
 /// Uses exact or token-boundary matching so unrelated utilities never get misclassified.
 pub fn lookup_offline_catalog(app_name: &str, exe_stem: &str) -> Option<&'static CatalogEntry> {
     let name_norm = app_name.trim().to_lowercase();
     let stem_norm = exe_stem.trim().to_lowercase();
-    let stem_stripped = stem_norm
-        .trim_end_matches("64")
-        .trim_end_matches("32")
-        .trim_end_matches("_x64")
-        .trim_end_matches("_x86")
-        .trim_end_matches("-x64")
-        .trim_end_matches("-x86")
-        .trim_end_matches("portable");
+    let stem_stripped = strip_catalog_arch_suffix(&stem_norm);
 
     for entry in CATALOG {
         for &pat in entry.patterns {
-            if matches_pattern(&stem_norm, pat)
-                || matches_pattern(stem_stripped, pat)
-                || matches_pattern(&name_norm, pat)
-            {
+            if matches_pattern(&stem_norm, pat) || matches_pattern(stem_stripped, pat) {
+                return Some(entry);
+            }
+            if is_stem_only_pattern(pat) {
+                if name_norm == pat {
+                    return Some(entry);
+                }
+            } else if matches_pattern(&name_norm, pat) {
                 return Some(entry);
             }
         }
@@ -531,7 +564,7 @@ fn matches_pattern(candidate: &str, pat: &str) -> bool {
             .split(|c: char| !c.is_alphanumeric())
             .any(|tok| tok == pat);
     }
-    if let Some(pos) = candidate.find(pat) {
+    for (pos, _) in candidate.match_indices(pat) {
         let before_ok = pos == 0
             || !candidate[..pos]
                 .chars()
@@ -547,10 +580,11 @@ fn matches_pattern(candidate: &str, pat: &str) -> bool {
             || candidate[end..].starts_with("32")
             || candidate[end..].starts_with("mini")
             || candidate[end..].starts_with("portable");
-        before_ok && after_ok
-    } else {
-        false
+        if before_ok && after_ok {
+            return true;
+        }
     }
+    false
 }
 
 #[cfg(test)]
@@ -559,7 +593,7 @@ mod tests {
 
     #[test]
     fn matches_popular_portable_and_installed_apps() {
-        let wiz = lookup_offline_catalog("WizTree", "WizTree64").unwrap();
+        let wiz = lookup_offline_catalog("WizTree", "WizTree_x64").unwrap();
         assert_eq!(wiz.category, "磁盘清理");
         assert!(wiz.keywords.contains(&"查大文件"));
 
@@ -571,12 +605,17 @@ mod tests {
 
         let rufus = lookup_offline_catalog("Rufus 4.5", "rufus-4.5p").unwrap();
         assert_eq!(rufus.category, "系统工具");
+
+        let vsc = lookup_offline_catalog("Visual Studio Code", "Code").unwrap();
+        assert_eq!(vsc.category, "开发编程");
     }
 
     #[test]
-    fn short_patterns_do_not_false_positive_inside_unrelated_words() {
+    fn ambiguous_and_short_patterns_do_not_false_positive() {
         assert!(lookup_offline_catalog("DigitalClock", "digitalclock").is_none());
         assert!(lookup_offline_catalog("NewTask", "newtask").is_none());
+        assert!(lookup_offline_catalog("QR Code Generator", "qrcodegen").is_none());
+        assert!(lookup_offline_catalog("My Files Backup", "myfilesbackup").is_none());
         assert!(lookup_offline_catalog("Windows Terminal", "wt").is_some());
     }
 }

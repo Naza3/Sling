@@ -22,6 +22,7 @@ pub struct AiEnrichReport {
     pub enriched_count: usize,
     pub skipped_count: usize,
     pub model_used: String,
+    pub partial_error: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,26 +57,66 @@ pub struct AiItemPayload {
 }
 
 /// Strictly validates that `url` points exclusively to a local loopback host
-/// (`localhost`, `127.0.0.1`, `::1`, `[::1]`) when `local_only` privacy lock is active.
+/// (`localhost`, `127.0.0.1`, `[::1]`) with a valid optional port and zero userinfo/control chars.
 pub fn is_loopback_url(url: &str) -> bool {
     let trimmed = url.trim();
-    let rest = trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"));
-    let Some(rest) = rest else {
+    if trimmed
+        .bytes()
+        .any(|b| b < 0x20 || b == 0x7F || b.is_ascii_whitespace())
+    {
+        return false;
+    }
+    let rest = if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+        &trimmed[8..]
+    } else if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        &trimmed[7..]
+    } else {
         return false;
     };
-    let authority = rest.split('/').next().unwrap_or_default();
+
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.is_empty() || authority.contains('@') {
         return false;
     }
-    let host = if let Some(bracketed) = authority.strip_prefix('[') {
-        bracketed.split(']').next().unwrap_or_default()
-    } else {
-        authority.split(':').next().unwrap_or_default()
+
+    if let Some(bracket_rest) = authority.strip_prefix('[') {
+        let Some((host, tail)) = bracket_rest.split_once(']') else {
+            return false;
+        };
+        if !host.eq_ignore_ascii_case("::1") {
+            return false;
+        }
+        return valid_optional_port(tail);
+    }
+
+    let (host, tail) = match authority.split_once(':') {
+        Some((h, port_rest)) => (h, Some(port_rest)),
+        None => (authority, None),
     };
     let lower = host.to_ascii_lowercase();
-    matches!(lower.as_str(), "localhost" | "127.0.0.1" | "::1")
+    if !matches!(lower.as_str(), "localhost" | "127.0.0.1") {
+        return false;
+    }
+    match tail {
+        None => true,
+        Some(port_str) => port_str.parse::<u16>().is_ok_and(|p| p > 0),
+    }
+}
+
+fn valid_optional_port(tail: &str) -> bool {
+    if tail.is_empty() {
+        return true;
+    }
+    tail.strip_prefix(':')
+        .and_then(|p| p.parse::<u16>().ok())
+        .is_some_and(|p| p > 0)
+}
+
+fn is_path_under_root(target_norm: &str, root_norm: &str) -> bool {
+    target_norm == root_norm
+        || target_norm
+            .strip_prefix(root_norm)
+            .is_some_and(|rest| rest.starts_with('\\'))
 }
 
 /// Builds a strictly redacted list of `(AppId, SanitizedCandidate)` pairs ready for AI
@@ -110,7 +151,7 @@ pub fn build_sanitized_candidates(
         let target_norm = normalize_path_prefix(&app.entry.target_path.to_string_lossy());
         if excluded_roots
             .iter()
-            .any(|root| target_norm.starts_with(root))
+            .any(|root| is_path_under_root(&target_norm, root))
         {
             continue;
         }
@@ -140,13 +181,16 @@ pub fn build_sanitized_candidates(
     out
 }
 
-/// Calls an OpenAI-compatible `/chat/completions` endpoint in privacy-sanitized batches.
-pub fn enrich_apps_via_http(
+/// Calls an OpenAI-compatible `/chat/completions` endpoint in privacy-sanitized batches,
+/// invoking `on_batch` after each successful batch so partial progress is durably persisted
+/// even if a later batch hits a network timeout or rate limit.
+pub fn enrich_apps_via_http_batched(
     apps: &[IndexedApp],
     cfg: &AiConfig,
     http: &dyn JsonHttpClient,
     api_key: Option<&str>,
-) -> SlingResult<(Vec<AiEnrichmentRecord>, AiEnrichReport)> {
+    on_batch: &mut dyn FnMut(&[AiEnrichmentRecord]) -> SlingResult<()>,
+) -> SlingResult<AiEnrichReport> {
     if !cfg.enabled {
         return Err(SlingError::Platform(
             "AI 智能分类尚未开启，请先在设置中启用 AI 补全".into(),
@@ -170,14 +214,12 @@ pub fn enrich_apps_via_http(
 
     let candidates = build_sanitized_candidates(apps, cfg);
     if candidates.is_empty() {
-        return Ok((
-            Vec::new(),
-            AiEnrichReport {
-                enriched_count: 0,
-                skipped_count: apps.len(),
-                model_used: model.to_string(),
-            },
-        ));
+        return Ok(AiEnrichReport {
+            enriched_count: 0,
+            skipped_count: apps.len(),
+            model_used: model.to_string(),
+            partial_error: None,
+        });
     }
 
     let endpoint = if base.ends_with("/chat/completions") {
@@ -186,7 +228,9 @@ pub fn enrich_apps_via_http(
         format!("{base}/chat/completions")
     };
 
-    let mut records = Vec::new();
+    let mut total_enriched = 0usize;
+    let mut partial_error = None;
+
     for chunk in candidates.chunks(AI_BATCH_SIZE) {
         let local_items: Vec<SanitizedCandidate> = chunk
             .iter()
@@ -200,9 +244,21 @@ pub fn enrich_apps_via_http(
             .collect();
 
         let body = build_chat_request_json(model, &local_items)?;
-        let raw_resp = http.post_json(&endpoint, api_key, &body, AI_TIMEOUT_MS)?;
-        let parsed_items = parse_ai_response_json(&raw_resp)?;
+        let parsed_items = match http
+            .post_json(&endpoint, api_key, &body, AI_TIMEOUT_MS)
+            .and_then(|raw_resp| parse_ai_response_json(&raw_resp))
+        {
+            Ok(items) => items,
+            Err(err) => {
+                if total_enriched > 0 {
+                    partial_error = Some(err.to_string());
+                    break;
+                }
+                return Err(err);
+            }
+        };
 
+        let mut batch_records = Vec::new();
         for item in parsed_items {
             let Some((app_id, _)) = chunk.get(item.idx) else {
                 continue;
@@ -223,7 +279,7 @@ pub fn enrich_apps_via_http(
                 .take(8)
                 .collect();
 
-            records.push(AiEnrichmentRecord {
+            batch_records.push(AiEnrichmentRecord {
                 app_id: app_id.clone(),
                 category,
                 summary,
@@ -231,13 +287,34 @@ pub fn enrich_apps_via_http(
                 source_model: model.to_string(),
             });
         }
+
+        if !batch_records.is_empty() {
+            on_batch(&batch_records)?;
+            total_enriched += batch_records.len();
+        }
     }
 
-    let report = AiEnrichReport {
-        enriched_count: records.len(),
-        skipped_count: apps.len().saturating_sub(records.len()),
+    Ok(AiEnrichReport {
+        enriched_count: total_enriched,
+        skipped_count: apps.len().saturating_sub(total_enriched),
         model_used: model.to_string(),
-    };
+        partial_error,
+    })
+}
+
+/// Convenience batch helper collecting all enriched records in memory (for callers & tests).
+#[cfg(test)]
+pub fn enrich_apps_via_http(
+    apps: &[IndexedApp],
+    cfg: &AiConfig,
+    http: &dyn JsonHttpClient,
+    api_key: Option<&str>,
+) -> SlingResult<(Vec<AiEnrichmentRecord>, AiEnrichReport)> {
+    let mut records = Vec::new();
+    let report = enrich_apps_via_http_batched(apps, cfg, http, api_key, &mut |batch| {
+        records.extend_from_slice(batch);
+        Ok(())
+    })?;
     Ok((records, report))
 }
 
@@ -382,14 +459,21 @@ mod tests {
     #[test]
     fn loopback_guard_allows_only_local_hosts() {
         assert!(is_loopback_url("http://127.0.0.1:11434/v1"));
+        assert!(is_loopback_url("HTTP://127.0.0.1:11434/v1"));
         assert!(is_loopback_url("http://localhost:1234/v1"));
         assert!(is_loopback_url("http://[::1]:11434/v1"));
         assert!(is_loopback_url("https://localhost/v1"));
+        assert!(is_loopback_url("http://127.0.0.1?q=1"));
 
         assert!(!is_loopback_url("https://api.openai.com/v1"));
         assert!(!is_loopback_url("http://localhost.evil.com/v1"));
         assert!(!is_loopback_url("http://127.0.0.1.evil.com/v1"));
         assert!(!is_loopback_url("http://127.0.0.1@evil.com/v1"));
+        assert!(!is_loopback_url("http://[::1]evil.com/v1"));
+        assert!(!is_loopback_url("http://[::1"));
+        assert!(!is_loopback_url("http://[::1]:badport/v1"));
+        assert!(!is_loopback_url("http://localhost:0/v1"));
+        assert!(!is_loopback_url("http://localhost:bad/v1"));
         assert!(!is_loopback_url("ftp://127.0.0.1/v1"));
     }
 
@@ -409,6 +493,13 @@ mod tests {
             r"D:\CompanySecret\VPN\corpvpn.exe",
             "Internal VPN",
         );
+        // Sibling folder sharing prefix `D:\CompanySecret` must NOT be excluded!
+        let sibling_dir_app = sample_indexed(
+            "sib-1",
+            "PublicViewer",
+            r"D:\CompanySecretTools\Viewer\viewer64.exe",
+            "Public viewer",
+        );
         let normal_app = sample_indexed(
             "ok-1",
             "SpaceMapper",
@@ -423,10 +514,14 @@ mod tests {
             ..AiConfig::default()
         };
 
-        let batch = build_sanitized_candidates(&[hidden_app, excluded_dir_app, normal_app], &cfg);
-        assert_eq!(batch.len(), 1);
-        assert_eq!(batch[0].0.as_str(), "ok-1");
-        let serialized = serde_json::to_string(&batch[0].1).unwrap();
+        let batch = build_sanitized_candidates(
+            &[hidden_app, excluded_dir_app, sibling_dir_app, normal_app],
+            &cfg,
+        );
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0].0.as_str(), "sib-1");
+        assert_eq!(batch[1].0.as_str(), "ok-1");
+        let serialized = serde_json::to_string(&batch[1].1).unwrap();
         assert!(!serialized.contains("Alice"), "must redact username/path");
         assert!(
             !serialized.contains("private-personal-alias"),

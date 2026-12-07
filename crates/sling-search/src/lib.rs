@@ -79,15 +79,12 @@ impl SearchDocument {
     }
 
     /// Attaches AI / built-in catalog functional summary & keywords and precomputes
-    /// their Chinese Pinyin forms once per snapshot so functional queries stay < 2ms.
+    /// Chinese Pinyin forms for concise keywords only (avoiding noisy subsequence matches
+    /// across long prose summaries while keeping keystroke search < 2ms).
     pub fn with_functional_meta(mut self, summary: Option<&str>, keywords: &[String]) -> Self {
         let mut py = Vec::new();
         if let Some(s) = summary.map(str::trim).filter(|s| !s.is_empty()) {
             self.functional_summary = s.to_string();
-            let form = compute_pinyin(s);
-            if form.has_hanzi {
-                py.push(form);
-            }
         }
         for kw in keywords {
             let trimmed = kw.trim();
@@ -472,5 +469,12 @@ mod tests {
         // Screenshot query ("jt" -> 截图)
         let hits_jt = engine.search_docs(&docs, "jt", None);
         assert_eq!(hits_jt[0].app_id.as_str(), "snipaste");
+
+        // Long prose summary must NOT cause noisy 2-letter Pinyin initials false hits ("wk" -> 无关)
+        let noisy = engine.search_docs(&docs, "yk", None);
+        assert!(
+            noisy.is_empty(),
+            "long summary initials must not produce false subsequence hits: {noisy:?}"
+        );
     }
 }

@@ -56,6 +56,7 @@ impl IndexSnapshot {
             .iter()
             .filter(|item| !item.hidden)
             .map(|item| {
+                // Only index genuine offline-catalog / AI summaries (never boilerplate discovered descriptions).
                 SearchDocument::from_entry(
                     &item.entry,
                     item.display_name().to_string(),
@@ -64,7 +65,7 @@ impl IndexSnapshot {
                     item.launch_count,
                     item.last_launched_at,
                 )
-                .with_functional_meta(Some(item.effective_summary()), &item.ai_keywords)
+                .with_functional_meta(item.ai_summary.as_deref(), &item.ai_keywords)
             })
             .collect();
 
@@ -368,7 +369,7 @@ impl SlingEngine {
     }
 
     /// Runs privacy-sanitized AI auto-classification & summary enrichment via an OpenAI-compatible
-    /// endpoint (honoring `local_only` loopback lock, excluded roots/apps, and `user_overrides` priority).
+    /// endpoint, persisting each completed batch incrementally so partial progress survives errors.
     pub fn enrich_with_ai(
         &self,
         http: &dyn JsonHttpClient,
@@ -376,9 +377,17 @@ impl SlingEngine {
     ) -> SlingResult<(AiEnrichReport, Arc<IndexSnapshot>)> {
         let ai_cfg = self.config.read().ai.clone();
         let current = self.snapshot();
-        let (records, report) = ai::enrich_apps_via_http(&current.entries, &ai_cfg, http, api_key)?;
-        let mut store = self.store.lock();
-        store.upsert_ai_enrichments(&records)?;
+        let report = ai::enrich_apps_via_http_batched(
+            &current.entries,
+            &ai_cfg,
+            http,
+            api_key,
+            &mut |batch| {
+                let mut store = self.store.lock();
+                store.upsert_ai_enrichments(batch)
+            },
+        )?;
+        let store = self.store.lock();
         let snap = self.publish_locked(&store, 0)?;
         Ok((report, snap))
     }
@@ -738,5 +747,118 @@ mod tests {
                 .effective_category(),
             Some("开发编程")
         );
+    }
+
+    struct ManyAppsDiscoverer;
+    impl AppDiscoverer for ManyAppsDiscoverer {
+        fn source_name(&self) -> &'static str {
+            "many"
+        }
+
+        fn discover(&self) -> SlingResult<Vec<AppEntry>> {
+            Ok((0..18)
+                .map(|i| AppEntry {
+                    id: AppId::portable("root1", &format!("Tool{i}/customtool{i}.exe")),
+                    source: SourceKind::Portable,
+                    name: format!("CustomTool{i}"),
+                    subtitle: format!(r"D:\Portable\Tool{i}\customtool{i}.exe"),
+                    description: "Portable app discovered in MyTools".into(),
+                    target_path: PathBuf::from(format!(r"D:\Portable\Tool{i}\customtool{i}.exe")),
+                    working_dir: PathBuf::from(format!(r"D:\Portable\Tool{i}")),
+                    version: None,
+                    aliases: vec![],
+                    category: Some("Portable".into()),
+                    tags: vec!["x64".into()],
+                    icon_key: None,
+                    score: None,
+                    usb_relative: true,
+                })
+                .collect())
+        }
+    }
+
+    struct FailSecondBatchHttp {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+    impl JsonHttpClient for FailSecondBatchHttp {
+        fn post_json(
+            &self,
+            _url: &str,
+            _bearer_token: Option<&str>,
+            _body_json: &str,
+            _timeout_ms: u32,
+        ) -> SlingResult<String> {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 0 {
+                let items: Vec<_> = (0..15)
+                    .map(|idx| {
+                        serde_json::json!({
+                            "idx": idx,
+                            "category": "效率工具",
+                            "summary": format!("自定义效率工具 {idx}"),
+                            "keywords": ["效率工具"]
+                        })
+                    })
+                    .collect();
+                Ok(serde_json::json!({
+                    "choices": [{
+                        "message": {
+                            "content": serde_json::json!({ "items": items }).to_string()
+                        }
+                    }]
+                })
+                .to_string())
+            } else {
+                Err(sling_core::SlingError::Platform(
+                    "HTTP 429 rate limited".into(),
+                ))
+            }
+        }
+    }
+
+    #[test]
+    fn partial_batch_failure_persists_completed_batches_and_boilerplate_desc_is_not_indexed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StoragePaths::from_root(StorageMode::Portable, tmp.path().join("data"));
+        let engine = SlingEngine::bootstrap(paths).unwrap();
+        engine.refresh_from(&[&ManyAppsDiscoverer]).unwrap();
+
+        // Boilerplate "Portable app discovered in MyTools" must NOT pollute functional search!
+        assert!(
+            engine.search("discovered").is_empty(),
+            "generic discovered description must not match functional search"
+        );
+
+        engine
+            .update_config(|cfg| {
+                cfg.ai.enabled = true;
+                cfg.ai.local_only = true;
+            })
+            .unwrap();
+
+        let http = FailSecondBatchHttp {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let (report, snap) = engine
+            .enrich_with_ai(&http, None)
+            .expect("partial progress must be returned instead of discarding batch 1");
+        assert_eq!(report.enriched_count, 15);
+        assert!(
+            report
+                .partial_error
+                .as_deref()
+                .is_some_and(|e| e.contains("429"))
+        );
+
+        let enriched_in_snap = snap
+            .entries
+            .iter()
+            .filter(|a| {
+                a.ai_summary
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with("自定义效率工具"))
+            })
+            .count();
+        assert_eq!(enriched_in_snap, 15);
     }
 }

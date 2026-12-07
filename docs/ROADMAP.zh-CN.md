@@ -51,11 +51,11 @@
 - [x] **M5.2 — 矢量比例缩放、Win11 Acrylic 毛玻璃与三档常驻切换**：基于 GPUI `rem` 实现 `75%–150%` 无损等比缩放（`Ctrl+=`/`-`/`0`）；默认启用 Win11 Acrylic 毛玻璃（`76%` 透明度）并支持 Mica/MicaAlt/Blur/Solid 与透明度实时调节；支持 `系统托盘常驻 / 极简无托盘常驻 / 按需退出` 热切换。
 - [x] **M5.3 — 隐私优先 AI 自动分类、功能简介与按功能搜索**：内置零联网常用软件离线功能词库 + 零外部依赖 WinHTTP OpenAI 兼容富化引擎（通吃本地 `Ollama`/`LM Studio` 与云端 API），严格执行路径/PII 脱敏、本地回环锁、Windows DPAPI 加密存储密钥、`user_overrides > ai_enrichment > discovered_apps` 分层、详情栏架构/功能标签，以及 `< 2ms` 纯内存按功能+拼音搜索。*（可选无工具 CLI/ACP 适配器规划至后续 M6 迭代。）*
 - [x] **M5.4 — 实机毛玻璃渲染、无级滑块、右键卸载/回收站与布局精修（`V2.1`）**：
-  - 修复真 Win11 毛玻璃渲染（清除 `gpui-component` `Root` 实色底 + `DwmExtendFrameIntoClientArea(-1)` + 原生 `DWMSBT_TRANSIENTWINDOW` 避开旧版 `SetWindowCompositionAttribute` 拖动卡顿，Win10 自动降级 `Blurred`）。
+  - 修复真 Win10 / Win11 双系统毛玻璃渲染：清除 `gpui-component` `Root` 实色底；先探测 Win11 `DWMWA_SYSTEMBACKDROP_TYPE` 成功后再调用 `DwmExtendFrameIntoClientArea(-1)`（避免 Win10 客户端被非客户区纯白标题栏和幽灵关闭按钮 `×` 覆盖），Win10 保持零边框边距并直接通过 `user32.dll::SetWindowCompositionAttribute(WCA_ACCENT_POLICY)` 以 `accent_flags = 2` 启用原生 Acrylic / Blur 毛玻璃（且 `--background` 首次唤起时自动补刷）。
   - 设置页升级 `10%–100%` 连续不透明度滑块（`Slider`）与低透明度自适应明暗玻璃配色、新增 `12–22px` 独立字体大小滑块并同步 `Theme::global_mut(cx).font_size`（彻底消除切主题与逐帧重置），以及可实时热切换的 `窗口置顶` 开关（`HWND_TOPMOST` / `HWND_NOTOPMOST`）。
-  - 列表项与网格卡片支持鼠标右键直呼操作菜单；新增按来源安全卸载 / 移入回收站（便携软件经 `SHFileOperationW(FO_DELETE, FOF_ALLOWUNDO)` 严格限定顶层子目录并弹出原生确认框，绝不误删根目录或系统目录；已安装调用注册表 `UninstallString`，Scoop 调用 `scoop uninstall`，UWP 跳转系统应用管理）。
+  - 列表项与网格卡片支持鼠标右键**就地跟随指针位置**弹出操作菜单并自动在右/下边缘向内翻转防溢出（键盘 `Ctrl+K` 保持右下角快捷停靠）；新增按来源安全卸载 / 移入回收站（便携软件经 `SHFileOperationW(FO_DELETE, FOF_ALLOWUNDO)` 严格限定顶层子目录并弹出原生确认框，绝不误删根目录或系统目录；已安装调用注册表 `UninstallString`，Scoop 调用 `scoop uninstall`，UWP 跳转系统应用管理）。
   - 修复弹窗滚轮/悬停穿透（`.occlude()` + `.on_scroll` 拦截）、右侧详情栏改为独立滚动主体 + 底部常驻 `启动 / 置顶 / 目录` 按钮栏，并拆分离线词库 `FastStone Image Viewer`（`图像查看`）与 `FastStone Capture`（`截图设计`）。
 
 ### Milestone 5 自动化验收汇总
 - `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、`cargo fmt`、`clippy -D warnings` 全绿）。
-- `cargo test --workspace`：**83 项全通过 / 0 失败**（`core` 9、`portable` 16、`search` 13、`win` 23、`engine` 14、`ui` 1 单元 + 7 无头 GPUI 集成测试）。
+- `cargo test --workspace`：**85 项全通过 / 0 失败**（`core` 9、`portable` 16、`search` 13、`win` 24、`engine` 14、`ui` 2 单元 + 7 无头 GPUI 集成测试）。

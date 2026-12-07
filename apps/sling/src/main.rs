@@ -115,8 +115,10 @@ fn main() {
                 is_movable: true,
                 is_resizable: false,
                 is_minimizable: false,
-                focus: !start_hidden,
-                show: !start_hidden,
+                // Always open hidden first so `apply_tool_window_style()` clears `WS_EX_APPWINDOW`
+                // and sets `WS_EX_TOOLWINDOW` before first reveal (zero taskbar button flash).
+                focus: false,
+                show: false,
                 ..Default::default()
             };
 
@@ -253,13 +255,14 @@ fn main() {
                 return;
             };
 
-            // Apply initial Win32 backdrop, z-order, and upper-third positioning outside `&mut App`
-            // borrow so synchronous `WM_SIZE` -> `window.bounds_changed(cx)` succeeds cleanly.
+            // Apply tool-window ex-style, initial Win32 backdrop, z-order, and upper-third
+            // positioning outside `&mut App` borrow so synchronous `WM_SIZE` -> `bounds_changed`
+            // succeeds cleanly and the window never flashes a Taskbar button on startup.
             let hwnd_for_init = Arc::clone(&native_hwnd_slot);
             cx.spawn(async move |_| {
                 if let Some(hwnd) = hwnd_for_init.lock().ok().and_then(|g| *g) {
+                    hwnd.apply_tool_window_style();
                     let _ = hwnd.apply_backdrop(initial_backdrop, initial_dark);
-                    hwnd.apply_app_icon();
                     hwnd.set_always_on_top(initial_always_on_top);
                     if !start_hidden {
                         hwnd.position_and_size_on_cursor_monitor(
@@ -268,6 +271,8 @@ fn main() {
                             full_h,
                             initial_always_on_top,
                         );
+                        hwnd.show_and_focus(initial_always_on_top);
+                        let _ = hwnd.apply_backdrop(initial_backdrop, initial_dark);
                     }
                 }
             })

@@ -60,7 +60,8 @@
   - 将设置页旧文本热键输入升级为**鼠标按下即录制的全局热键捕获控件**（`settings-hotkey-recorder`）：鼠标左键按下即暂停当前 Win32 `RegisterHotKey`（`WM_SUSPEND_HOTKEY`），通过 GPUI `cx.intercept_keystrokes` 拦截真实修饰键 + 主键组合（支持 `A-Z`、`0-9`、`F1-F24`、导航键及 OEM 符号键）并在按下瞬间绑定落盘；按 `Esc`、点击外部、焦点切入其他输入框、窗口失焦或热键冲突失败时自动取消并恢复原全局热键。
   - 集成全新 **弹射弧 · 钛银翡翠（Ceramic Portable）** 品牌图标体系（`assets/icons/sling.{svg,png,ico}`，内含 `16–256px` 7 档多 DPI 帧）、零第三方依赖的 Windows SDK `rc.exe` 单一资源编入（`apps/sling/sling.rc` + `apps/sling/sling.manifest.xml` + `apps/sling/build.rs`，同步写入 `VS_VERSION_INFO` 与 `PerMonitorV2` 清单）、进程级 `SetCurrentProcessExplicitAppUserModelID("Sling.Launcher")`、透明标题栏 `"Sling"` 窗口标题、`SlingShellHost` `WNDCLASSEXW` + `WS_EX_TOOLWINDOW`，以及在显隐与 Win10 边框切换后自动补刷的类/实例双层（`GCLP_HICON`/`GCLP_HICONSM` + `WM_SETICON`）`LR_SHARED` 图标绑定，完整覆盖 `sling.exe`、任务管理器、任务栏/Alt+Tab 与系统托盘。
   - 将 `gpui-kit` 切换为纯净 **`gpui-fast`** 模式（`default-features = false, features = ["gpui-fast", "component", "assets"]`），生产构建与无头 UI 测试全面运行在 `gpui-fast` 后端（不再重复编译 `gpui-pre`，并由宿主 `sling.rc` 统一提供 `PerMonitorV2` / `SegmentHeap` / `Common-Controls 6.0` 清单）。
+  - 主启动器窗口切换为标准浮窗形态 **`WS_EX_TOOLWINDOW`**（首次显示前在隐藏态经 `NativeWindowHandle::apply_tool_window_style` 清除 `WS_EX_APPWINDOW` 并启用 `WS_EX_TOOLWINDOW`），呼出/启动均不再出现在任务栏且不污染 `Alt+Tab`，与 PowerToys Run / Flow Launcher / Listary / uTools 保持一致体验。
 
 ### Milestone 5 自动化验收汇总
 - `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、`cargo fmt`、`clippy -D warnings` 全绿）。
-- `cargo test --workspace`：**103 项全通过 / 0 失败**（`core` 9、`portable` 16、`search` 14、`win` 34、`engine` 15、`ui` 6 单元 + 9 无头 GPUI 集成测试）。
+- `cargo test --workspace`：**104 项全通过 / 0 失败**（`core` 9、`portable` 16、`search` 14、`win` 35、`engine` 15、`ui` 6 单元 + 9 无头 GPUI 集成测试）。

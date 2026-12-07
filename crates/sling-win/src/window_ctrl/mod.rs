@@ -5,7 +5,7 @@ use std::mem::size_of;
 use std::sync::OnceLock;
 
 use sling_core::BackdropStyle;
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Foundation::{ERROR_SUCCESS, GetLastError, HWND, POINT, RECT, SetLastError};
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmSetWindowAttribute,
@@ -16,10 +16,11 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, GetClientRect, GetCursorPos, GetForegroundWindow,
-    GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible,
-    SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
-    SetWindowPos, ShowWindow,
+    AllowSetForegroundWindow, BringWindowToTop, GWL_EXSTYLE, GetClientRect, GetCursorPos,
+    GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST,
+    HWND_TOPMOST, IsWindowVisible, SW_HIDE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow,
+    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use windows::core::{s, w};
 
@@ -82,6 +83,13 @@ fn live_frame_insets(hwnd: HWND) -> (i32, i32) {
     (0, 0)
 }
 
+/// Converts a standard window's `GWL_EXSTYLE` into a floating launcher tool window by clearing
+/// `WS_EX_APPWINDOW` and setting `WS_EX_TOOLWINDOW` (hidden from Taskbar and Alt+Tab) while
+/// preserving DirectComposition, topmost, and frame bits.
+pub(crate) fn apply_tool_window_ex_style_bits(ex_style: u32) -> u32 {
+    (ex_style & !WS_EX_APPWINDOW.0) | WS_EX_TOOLWINDOW.0
+}
+
 /// Send/Sync wrapper around a Win32 `HWND` for cursor-monitor positioning and fast show/hide.
 #[derive(Clone, Copy, Debug)]
 pub struct NativeWindowHandle(pub isize);
@@ -100,6 +108,36 @@ impl NativeWindowHandle {
 
     fn hwnd(self) -> HWND {
         HWND(self.0 as *mut c_void)
+    }
+
+    /// Marks the launcher window as a floating `WS_EX_TOOLWINDOW` (clearing `WS_EX_APPWINDOW`)
+    /// so it never appears on the Windows Taskbar or in `Alt+Tab`. Call while the window is
+    /// hidden before its first reveal to guarantee zero taskbar button flash.
+    pub fn apply_tool_window_style(self) {
+        let hwnd = self.hwnd();
+        // SAFETY: Standard Win32 `GWL_EXSTYLE` query/update + `SWP_FRAMECHANGED` on valid HWND.
+        unsafe {
+            SetLastError(ERROR_SUCCESS);
+            let raw = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            if raw == 0 && GetLastError() != ERROR_SUCCESS {
+                return;
+            }
+            let current = raw as u32;
+            let next = apply_tool_window_ex_style_bits(current);
+            if next == current {
+                return;
+            }
+            let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, next as i32);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
     }
 
     /// Requests native Windows 11 rounded corners for our frameless floating launcher.
@@ -407,7 +445,31 @@ mod tests {
         ACCENT_DISABLED, ACCENT_ENABLE_ACRYLICBLURBEHIND, ACCENT_ENABLE_BLURBEHIND,
         restore_frame_style_bits, strip_frame_style_bits, win10_accent_policy,
     };
-    use super::{compute_physical_outer_size, compute_window_position};
+    use super::{
+        apply_tool_window_ex_style_bits, compute_physical_outer_size, compute_window_position,
+    };
+
+    #[test]
+    fn tool_window_ex_style_clears_appwindow_and_sets_toolwindow_across_frame_changes() {
+        let initial_ex = 0x0024_0108; // NOREDIRECTIONBITMAP | APPWINDOW | WINDOWEDGE | TOPMOST
+        let tool_ex = apply_tool_window_ex_style_bits(initial_ex);
+        assert_eq!(tool_ex & 0x0004_0000, 0, "WS_EX_APPWINDOW must be cleared");
+        assert_ne!(tool_ex & 0x0000_0080, 0, "WS_EX_TOOLWINDOW must be set");
+        assert_eq!(
+            tool_ex & 0x0020_0108,
+            0x0020_0108,
+            "unrelated ex-style bits must be preserved"
+        );
+        assert_eq!(apply_tool_window_ex_style_bits(tool_ex), tool_ex);
+
+        // Backdrop strip/restore on Win10/Win11 must preserve WS_EX_TOOLWINDOW and keep APPWINDOW off.
+        let (_, stripped_ex) = strip_frame_style_bits(0x14C8_0000, tool_ex);
+        assert_ne!(stripped_ex & 0x0000_0080, 0);
+        assert_eq!(stripped_ex & 0x0004_0000, 0);
+        let (_, restored_ex) = restore_frame_style_bits(0x1408_0000, stripped_ex);
+        assert_ne!(restored_ex & 0x0000_0080, 0);
+        assert_eq!(restored_ex & 0x0004_0000, 0);
+    }
 
     #[test]
     fn strip_and_restore_frame_styles_preserve_core_window_flags() {

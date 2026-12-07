@@ -1,8 +1,40 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::Value;
+
+/// Safely resolves a relative path declared in a portable metadata file so it cannot
+/// escape `app_dir` via `..`, absolute paths, drive prefixes, or symlinks/junctions.
+fn resolve_safe_subpath(app_dir: &Path, raw_rel: &str) -> Option<PathBuf> {
+    let trimmed = raw_rel.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Check raw path AND backslash-normalized path to block `C:\...`, `\...`, `../...`
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return None;
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let rel = Path::new(&normalized);
+    if rel.is_absolute() {
+        return None;
+    }
+    for comp in Path::new(trimmed).components().chain(rel.components()) {
+        match comp {
+            Component::Normal(_) | Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+
+    let candidate = app_dir.join(rel);
+    let canon_root = fs::canonicalize(app_dir).ok()?;
+    let canon_target = fs::canonicalize(&candidate).ok()?;
+    if !canon_target.starts_with(&canon_root) {
+        return None;
+    }
+    Some(candidate)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeclaredApp {
@@ -78,15 +110,23 @@ fn parse_sling_toml(app_dir: &Path, path: &Path) -> Vec<DeclaredApp> {
     doc.app
         .into_iter()
         .filter_map(|item| {
-            let exe_path = app_dir.join(&item.exe);
+            let exe_path = resolve_safe_subpath(app_dir, &item.exe)?;
             if !exe_path.is_file() {
                 return None;
             }
-            let working_dir = item
-                .working_dir
-                .map(|w| app_dir.join(w))
-                .or_else(|| exe_path.parent().map(PathBuf::from))
-                .unwrap_or_else(|| app_dir.to_path_buf());
+            let working_dir = match item.working_dir {
+                Some(ref w) => {
+                    let safe_wd = resolve_safe_subpath(app_dir, w)?;
+                    if !safe_wd.is_dir() {
+                        return None;
+                    }
+                    safe_wd
+                }
+                None => exe_path
+                    .parent()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| app_dir.to_path_buf()),
+            };
             Some(DeclaredApp {
                 name: item.name,
                 exe_path,
@@ -138,7 +178,7 @@ fn parse_portableapps_ini(app_dir: &Path, ini_path: &Path) -> Option<DeclaredApp
     }
 
     let start = start_exe?;
-    let exe_path = app_dir.join(&start);
+    let exe_path = resolve_safe_subpath(app_dir, &start)?;
     if !exe_path.is_file() {
         return None;
     }
@@ -190,7 +230,9 @@ fn parse_scoop_manifest(app_dir: &Path, manifest_path: &Path) -> Vec<DeclaredApp
             let Some(rel) = arr.first().and_then(Value::as_str) else {
                 continue;
             };
-            let exe_path = app_dir.join(rel);
+            let Some(exe_path) = resolve_safe_subpath(app_dir, rel) else {
+                continue;
+            };
             if !exe_path.is_file() {
                 continue;
             }
@@ -270,5 +312,44 @@ category = "DevTools"
         assert_eq!(apps[0].name, "KeePassXC Portable");
         assert_eq!(apps[0].version.as_deref(), Some("2.7.9"));
         assert_eq!(apps[0].category.as_deref(), Some("Security"));
+    }
+
+    #[test]
+    fn rejects_path_traversal_and_absolute_paths_in_metadata() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside_exe = tmp.path().join("outside.exe");
+        fs::write(&outside_exe, b"MZ").unwrap();
+
+        let app_dir = tmp.path().join("UntrustedApp");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::write(app_dir.join("safe.exe"), b"MZ").unwrap();
+
+        let abs_escaped = outside_exe.to_string_lossy().replace('\\', "\\\\");
+        fs::write(
+            app_dir.join(".sling.toml"),
+            format!(
+                r#"
+[[app]]
+name = "Traversal"
+exe = "../outside.exe"
+
+[[app]]
+name = "Absolute"
+exe = "{abs_escaped}"
+
+[[app]]
+name = "EscapingCwd"
+exe = "safe.exe"
+working_dir = ".."
+"#
+            ),
+        )
+        .unwrap();
+
+        let apps = read_declared_apps(&app_dir);
+        assert!(
+            apps.is_empty(),
+            "all traversal and escaping working_dir entries must be rejected, got: {apps:?}"
+        );
     }
 }

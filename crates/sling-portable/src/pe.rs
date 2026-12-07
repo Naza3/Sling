@@ -6,7 +6,8 @@ const RT_ICON: u32 = 3;
 const RT_GROUP_ICON: u32 = 14;
 const RT_VERSION: u32 = 16;
 
-/// Cap resource section reads so pathological binaries never blow RAM.
+/// Cap header and resource reads so pathological binaries never blow RAM.
+const MAX_HEADER_READ_BYTES: usize = 16 * 1024;
 const MAX_RSRC_READ_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,8 +67,8 @@ struct SectionHeader {
 /// Reads only the PE headers and (if present) the `.rsrc` section.
 pub fn inspect_pe_file(path: &Path) -> Option<PeMetadata> {
     let mut file = File::open(path).ok()?;
-    let mut header_buf = vec![0u8; 4096];
-    let n = file.read(&mut header_buf).ok()?;
+    let mut header_buf = vec![0u8; MAX_HEADER_READ_BYTES];
+    let n = read_up_to(&mut file, &mut header_buf).ok()?;
     header_buf.truncate(n);
 
     let parsed = parse_pe_headers(&header_buf)?;
@@ -111,9 +112,21 @@ pub fn inspect_pe_file(path: &Path) -> Option<PeMetadata> {
         });
     }
 
-    file.seek(SeekFrom::Start(file_offset)).ok()?;
+    if file.seek(SeekFrom::Start(file_offset)).is_err() {
+        return Some(PeMetadata {
+            subsystem: parsed.subsystem,
+            has_icon_resource: false,
+            version: VersionStrings::default(),
+        });
+    }
     let mut rsrc_buf = vec![0u8; to_read];
-    let read_len = read_up_to(&mut file, &mut rsrc_buf).ok()?;
+    let Ok(read_len) = read_up_to(&mut file, &mut rsrc_buf) else {
+        return Some(PeMetadata {
+            subsystem: parsed.subsystem,
+            has_icon_resource: false,
+            version: VersionStrings::default(),
+        });
+    };
     rsrc_buf.truncate(read_len);
 
     let (has_icon_resource, version) = parse_rsrc(&rsrc_buf, rsrc_rva);
@@ -203,14 +216,23 @@ fn parse_pe_headers(buf: &[u8]) -> Option<ParsedHeaders> {
     let num_sections = read_u16(buf, coff_off + 2)? as usize;
     let opt_size = read_u16(buf, coff_off + 16)? as usize;
     let opt_off = coff_off + 20;
-    if opt_off.checked_add(opt_size)? > buf.len() || opt_size < 72 {
+    let opt_end = opt_off.checked_add(opt_size)?;
+    if opt_end > buf.len() || opt_size < 72 {
         return None;
     }
 
     let magic = read_u16(buf, opt_off)?;
     let (subsystem_raw, data_dir_off, num_rva_off) = match magic {
-        0x10B => (read_u16(buf, opt_off + 68)?, opt_off + 96, opt_off + 92),
-        0x20B => (read_u16(buf, opt_off + 68)?, opt_off + 112, opt_off + 108),
+        0x10B => (
+            read_u16(buf, opt_off.checked_add(68)?)?,
+            opt_off.checked_add(96)?,
+            opt_off.checked_add(92)?,
+        ),
+        0x20B => (
+            read_u16(buf, opt_off.checked_add(68)?)?,
+            opt_off.checked_add(112)?,
+            opt_off.checked_add(108)?,
+        ),
         _ => return None,
     };
 
@@ -220,22 +242,32 @@ fn parse_pe_headers(buf: &[u8]) -> Option<ParsedHeaders> {
         other => PeSubsystem::Other(other),
     };
 
-    let num_rva = read_u32(buf, num_rva_off).unwrap_or(0);
+    let num_rva = if num_rva_off.checked_add(4)? <= opt_end {
+        read_u32(buf, num_rva_off).unwrap_or(0)
+    } else {
+        0
+    };
     let resource_dir = if num_rva > 2 {
-        let rsrc_entry = data_dir_off + 2 * 8;
-        match (read_u32(buf, rsrc_entry), read_u32(buf, rsrc_entry + 4)) {
-            (Some(rva), Some(sz)) if rva != 0 && sz != 0 => Some((rva, sz)),
-            _ => None,
+        let rsrc_entry = data_dir_off.checked_add(2 * 8)?;
+        if rsrc_entry.checked_add(8)? <= opt_end {
+            match (read_u32(buf, rsrc_entry), read_u32(buf, rsrc_entry + 4)) {
+                (Some(rva), Some(sz)) if rva != 0 && sz != 0 => Some((rva, sz)),
+                _ => None,
+            }
+        } else {
+            None
         }
     } else {
         None
     };
 
-    let sec_table_off = opt_off + opt_size;
+    let sec_table_off = opt_end;
     let mut sections = Vec::with_capacity(num_sections.min(64));
     for i in 0..num_sections.min(64) {
-        let off = sec_table_off + i * 40;
-        if off + 40 > buf.len() {
+        let Some(off) = sec_table_off.checked_add(i.checked_mul(40)?) else {
+            break;
+        };
+        if off.checked_add(40).is_none_or(|end| end > buf.len()) {
             break;
         }
         sections.push(SectionHeader {
@@ -276,13 +308,16 @@ fn parse_rsrc(rsrc: &[u8], rsrc_base_rva: u32) -> (bool, VersionStrings) {
 }
 
 fn dir_entries(rsrc: &[u8], dir_off: usize) -> Option<Vec<(u32, u32)>> {
-    let num_named = read_u16(rsrc, dir_off + 12)? as usize;
-    let num_id = read_u16(rsrc, dir_off + 14)? as usize;
+    let num_named = read_u16(rsrc, dir_off.checked_add(12)?)? as usize;
+    let num_id = read_u16(rsrc, dir_off.checked_add(14)?)? as usize;
     let total = num_named.saturating_add(num_id).min(256);
+    let base = dir_off.checked_add(16)?;
     let mut out = Vec::with_capacity(total);
     for i in 0..total {
-        let off = dir_off + 16 + i * 8;
-        if off + 8 > rsrc.len() {
+        let Some(off) = base.checked_add(i.checked_mul(8)?) else {
+            break;
+        };
+        if off.checked_add(8).is_none_or(|end| end > rsrc.len()) {
             break;
         }
         out.push((read_u32(rsrc, off)?, read_u32(rsrc, off + 4)?));
@@ -310,7 +345,7 @@ fn find_first_leaf_data(
     } else {
         let data_entry_off = entry_val as usize;
         let data_rva = read_u32(rsrc, data_entry_off)?;
-        let data_size = read_u32(rsrc, data_entry_off + 4)? as usize;
+        let data_size = read_u32(rsrc, data_entry_off.checked_add(4)?)? as usize;
         let rel = data_rva.checked_sub(rsrc_base_rva)? as usize;
         let end = rel.checked_add(data_size)?;
         rsrc.get(rel..end)
@@ -325,7 +360,9 @@ fn parse_version_strings(payload: &[u8]) -> VersionStrings {
     }
 }
 
-/// Finds a UTF-16LE `String` structure entry (`key\0` -> 4-byte align -> `value\0`) in `VS_VERSION_INFO`.
+/// Finds a UTF-16LE `String` structure entry (`[wLength, wValueLength, wType=1] + key\0` ->
+/// 4-byte align -> `value\0`) in `VS_VERSION_INFO`, validating `wValueLength` so empty
+/// version fields never bleed into the next key header.
 fn find_utf16_version_value(payload: &[u8], key: &str) -> Option<String> {
     let mut needle = Vec::with_capacity((key.len() + 1) * 2);
     for unit in key.encode_utf16() {
@@ -333,40 +370,72 @@ fn find_utf16_version_value(payload: &[u8], key: &str) -> Option<String> {
     }
     needle.extend_from_slice(&[0, 0]);
 
-    let pos = payload
-        .windows(needle.len())
-        .position(|w| w == needle.as_slice())?;
-    let val_start = align4(pos + needle.len());
-    if val_start >= payload.len() {
-        return None;
-    }
+    let mut search_from = 0usize;
+    while search_from + needle.len() <= payload.len() {
+        let rel_pos = payload[search_from..]
+            .windows(needle.len())
+            .position(|w| w == needle.as_slice())?;
+        let pos = search_from + rel_pos;
+        search_from = pos + 2;
 
-    let mut units = Vec::new();
-    let mut cursor = val_start;
-    while cursor + 1 < payload.len() && units.len() < 128 {
-        let u = u16::from_le_bytes([payload[cursor], payload[cursor + 1]]);
-        if u == 0 {
-            break;
+        if pos < 6 {
+            continue;
         }
-        units.push(u);
-        cursor += 2;
+        let header_off = pos - 6;
+        let w_length = read_u16(payload, header_off)? as usize;
+        let w_value_len = read_u16(payload, header_off + 2)? as usize;
+        let w_type = read_u16(payload, header_off + 4)?;
+
+        // Text String entries must have wType == 1 and non-empty wValueLength.
+        if w_type != 1 || w_value_len == 0 {
+            continue;
+        }
+
+        let val_start = align4(pos.checked_add(needle.len())?);
+        let struct_end = header_off.saturating_add(w_length).min(payload.len());
+        let limit_end = if w_length >= 6 {
+            struct_end
+        } else {
+            payload.len()
+        };
+        if val_start >= limit_end {
+            continue;
+        }
+
+        let max_units = w_value_len.min(128);
+        let mut units = Vec::with_capacity(max_units);
+        let mut cursor = val_start;
+        while cursor + 1 < limit_end && units.len() < max_units {
+            let u = u16::from_le_bytes([payload[cursor], payload[cursor + 1]]);
+            if u == 0 {
+                break;
+            }
+            units.push(u);
+            cursor += 2;
+        }
+        if let Ok(text) = String::from_utf16(&units) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
     }
-    let text = String::from_utf16(&units).ok()?;
-    let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+    None
 }
 
 fn align4(n: usize) -> usize {
-    (n + 3) & !3
+    (n.saturating_add(3)) & !3
 }
 
 fn read_u16(buf: &[u8], off: usize) -> Option<u16> {
-    let bytes: [u8; 2] = buf.get(off..off + 2)?.try_into().ok()?;
+    let end = off.checked_add(2)?;
+    let bytes: [u8; 2] = buf.get(off..end)?.try_into().ok()?;
     Some(u16::from_le_bytes(bytes))
 }
 
 fn read_u32(buf: &[u8], off: usize) -> Option<u32> {
-    let bytes: [u8; 4] = buf.get(off..off + 4)?.try_into().ok()?;
+    let end = off.checked_add(4)?;
+    let bytes: [u8; 4] = buf.get(off..end)?.try_into().ok()?;
     Some(u32::from_le_bytes(bytes))
 }
 
@@ -427,19 +496,7 @@ pub(crate) mod test_util {
             root_entries.push((RT_VERSION, 0x80));
             let payload_off: usize = 0x100;
             let mut ver_payload = Vec::new();
-            // Dummy 6-byte header + UTF-16LE "ProductName\0" + 4-byte align + value\0
-            ver_payload.extend_from_slice(&[0u8; 6]);
-            for u in "ProductName".encode_utf16() {
-                ver_payload.extend_from_slice(&u.to_le_bytes());
-            }
-            ver_payload.extend_from_slice(&[0, 0]);
-            while ver_payload.len() % 4 != 0 {
-                ver_payload.push(0);
-            }
-            for u in name.encode_utf16() {
-                ver_payload.extend_from_slice(&u.to_le_bytes());
-            }
-            ver_payload.extend_from_slice(&[0, 0]);
+            append_version_string(&mut ver_payload, "ProductName", name);
 
             let data_rva = rsrc_rva + payload_off as u32;
             let data_sz = ver_payload.len() as u32;
@@ -457,11 +514,41 @@ pub(crate) mod test_util {
 
         buf
     }
+
+    pub fn append_version_string(out: &mut Vec<u8>, key: &str, value: &str) {
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let start = out.len();
+        out.extend_from_slice(&[0u8; 6]); // placeholder for wLength, wValueLength, wType
+        for u in key.encode_utf16() {
+            out.extend_from_slice(&u.to_le_bytes());
+        }
+        out.extend_from_slice(&[0, 0]);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let val_units = if value.is_empty() {
+            0u16
+        } else {
+            let mut count = 0u16;
+            for u in value.encode_utf16() {
+                out.extend_from_slice(&u.to_le_bytes());
+                count += 1;
+            }
+            out.extend_from_slice(&[0, 0]);
+            count + 1
+        };
+        let total_len = (out.len() - start) as u16;
+        out[start..start + 2].copy_from_slice(&total_len.to_le_bytes());
+        out[start + 2..start + 4].copy_from_slice(&val_units.to_le_bytes());
+        out[start + 4..start + 6].copy_from_slice(&1u16.to_le_bytes());
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::test_util::build_synthetic_pe;
+    use super::test_util::{append_version_string, build_synthetic_pe};
     use super::*;
 
     #[test]
@@ -489,5 +576,28 @@ mod tests {
     fn rejects_non_pe_and_truncated_buffers() {
         assert!(inspect_pe_bytes(b"not a pe file").is_none());
         assert!(inspect_pe_bytes(b"MZ").is_none());
+    }
+
+    #[test]
+    fn empty_product_name_does_not_bleed_into_next_version_key() {
+        let mut payload = Vec::new();
+        append_version_string(&mut payload, "ProductName", "");
+        append_version_string(&mut payload, "FileDescription", "Clean Utility");
+        let parsed = parse_version_strings(&payload);
+        assert_eq!(parsed.product_name, None);
+        assert_eq!(parsed.file_description.as_deref(), Some("Clean Utility"));
+        assert_eq!(parsed.preferred_display_name(), Some("Clean Utility"));
+    }
+
+    #[test]
+    fn truncated_optional_header_does_not_read_section_table_as_data_dir() {
+        let mut bytes = build_synthetic_pe(2, true, Some("ShouldNotRead"));
+        // Shrink OptionalHeader size to 72 bytes (smaller than DataDirectory offset 112)
+        let coff = 0x84;
+        bytes[coff + 16..coff + 18].copy_from_slice(&72u16.to_le_bytes());
+        let meta = inspect_pe_bytes(&bytes).expect("valid minimal optional header");
+        assert_eq!(meta.subsystem, PeSubsystem::WindowsGui);
+        assert!(!meta.has_icon_resource);
+        assert_eq!(meta.version.product_name, None);
     }
 }

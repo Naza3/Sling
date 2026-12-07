@@ -12,23 +12,21 @@ pub struct VolumeMount {
 /// Resolves the live path of a [`PortableRoot`], automatically rebinding the Windows
 /// drive letter when a USB / external drive moves (e.g. `E:\Tools` -> `F:\Tools`) and
 /// its `volume_serial` matches a mounted volume.
+///
+/// When `volume_serial` is configured and matching mounts are supplied, serial matching
+/// takes priority over a stale drive letter so another drive occupying the old letter
+/// cannot hijack the portable root.
 pub fn resolve_root_path(root: &PortableRoot, mounts: &[VolumeMount]) -> PathBuf {
-    if root.path.is_dir() {
-        return root.path.clone();
-    }
-
-    let Some(expected_serial) = root.volume_serial.as_deref() else {
-        return root.path.clone();
-    };
-    let Some(rel_after_drive) = strip_windows_drive_prefix(&root.path) else {
-        return root.path.clone();
-    };
-
-    for mount in mounts {
-        if mount.serial.eq_ignore_ascii_case(expected_serial) {
-            let candidate = mount.drive_root.join(&rel_after_drive);
-            if candidate.is_dir() {
-                return candidate;
+    if let (Some(expected_serial), Some(rel_after_drive)) = (
+        root.volume_serial.as_deref(),
+        strip_windows_drive_prefix(&root.path),
+    ) {
+        for mount in mounts {
+            if mount.serial.eq_ignore_ascii_case(expected_serial) {
+                let candidate = mount.drive_root.join(&rel_after_drive);
+                if candidate.is_dir() {
+                    return candidate;
+                }
             }
         }
     }
@@ -74,5 +72,46 @@ mod tests {
 
         let resolved = resolve_root_path(&root, &mounts);
         assert_eq!(resolved, moved_dir);
+    }
+
+    #[test]
+    fn prefers_matching_volume_serial_even_when_old_path_exists_on_another_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let other_drive = tmp.path().join("DriveE");
+        let real_usb = tmp.path().join("DriveF");
+        fs::create_dir_all(other_drive.join("Tools")).unwrap();
+        fs::create_dir_all(real_usb.join("Tools")).unwrap();
+
+        // Simulate configured path still existing on the original drive letter (C:\... exists),
+        // while mounts report our USB serial is actually mounted at `real_usb`.
+        let old_dir = other_drive.join("Tools");
+        assert!(old_dir.is_dir());
+
+        let root = PortableRoot {
+            root_id: "usb-2".into(),
+            label: "My USB".into(),
+            path: PathBuf::from(format!(
+                r"C:\{}",
+                old_dir.strip_prefix(tmp.path()).unwrap().to_string_lossy()
+            )),
+            volume_serial: Some("DEAD-BEEF".into()),
+            max_depth: 3,
+            enabled: true,
+        };
+        let target_on_usb = real_usb.join(old_dir.strip_prefix(tmp.path()).unwrap());
+        fs::create_dir_all(&target_on_usb).unwrap();
+
+        let mounts = vec![
+            VolumeMount {
+                drive_root: other_drive,
+                serial: "1111-2222".into(),
+            },
+            VolumeMount {
+                drive_root: real_usb,
+                serial: "DEAD-BEEF".into(),
+            },
+        ];
+
+        assert_eq!(resolve_root_path(&root, &mounts), target_on_usb);
     }
 }

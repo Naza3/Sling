@@ -104,7 +104,7 @@ impl AppExecutor for WindowsPlatform {
         &self,
         entry: &AppEntry,
         portable_roots: &[sling_core::PortableRoot],
-    ) -> SlingResult<String> {
+    ) -> SlingResult<sling_core::UninstallOutcome> {
         uninstall::uninstall_or_trash(entry, portable_roots)
     }
 }

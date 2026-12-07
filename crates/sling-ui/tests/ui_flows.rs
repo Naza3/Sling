@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use sling_core::{
     AppDiscoverer, AppEntry, AppExecutor, AppId, LaunchSpec, SlingResult, SourceKind, StorageMode,
-    StoragePaths, ViewMode,
+    StoragePaths, UninstallOutcome, ViewMode,
 };
 use sling_engine::SlingEngine;
 use sling_ui::{LauncherCallbacks, SlingLauncher, bind_keys};
@@ -112,9 +112,12 @@ impl AppExecutor for RecordingExecutor {
         &self,
         entry: &AppEntry,
         _portable_roots: &[sling_core::PortableRoot],
-    ) -> SlingResult<String> {
+    ) -> SlingResult<UninstallOutcome> {
         self.uninstalled.lock().unwrap().push(entry.id.clone());
-        Ok(format!("已安全移除 {}", entry.name))
+        Ok(UninstallOutcome::removed(format!(
+            "已安全移除 {}",
+            entry.name
+        )))
     }
 }
 

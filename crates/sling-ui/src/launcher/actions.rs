@@ -205,7 +205,6 @@ impl SlingLauncher {
                 let portable_roots = self.engine.config().portable_roots;
                 let executor = Arc::clone(&self.executor);
                 let on_rescan = Arc::clone(&self.callbacks.on_rescan);
-                let is_portable = entry.source == sling_core::SourceKind::Portable;
                 self.native_dialog_open = true;
 
                 cx.spawn(async move |this, cx| {
@@ -216,9 +215,9 @@ impl SlingLauncher {
                     let _ = this.update(cx, |view, cx| {
                         view.native_dialog_open = false;
                         match outcome {
-                            Ok(msg) => {
-                                view.status_toast = Some((msg.into(), true));
-                                if is_portable {
+                            Ok(res) => {
+                                view.status_toast = Some((res.message.into(), !res.cancelled));
+                                if res.removed {
                                     (on_rescan)();
                                 }
                             }

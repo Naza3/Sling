@@ -13,18 +13,52 @@ pub trait IconExtractor: Send + Sync {
     fn extract_png(&self, target: &Path, key: &IconKey) -> SlingResult<Option<Vec<u8>>>;
 }
 
+/// Structured outcome of an uninstall or Recycle Bin trash request so the UI can distinguish
+/// actual removal (triggers rescan), user cancellation (no rescan), and external uninstaller launch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UninstallOutcome {
+    pub message: String,
+    pub removed: bool,
+    pub cancelled: bool,
+}
+
+impl UninstallOutcome {
+    pub fn removed(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            removed: true,
+            cancelled: false,
+        }
+    }
+
+    pub fn cancelled(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            removed: false,
+            cancelled: true,
+        }
+    }
+
+    pub fn launched(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            removed: false,
+            cancelled: false,
+        }
+    }
+}
+
 /// Launches applications with Windows portable-safe CWD and optional elevation.
 pub trait AppExecutor: Send + Sync {
     fn launch(&self, spec: &LaunchSpec) -> SlingResult<()>;
     fn open_containing_folder(&self, target: &Path) -> SlingResult<()>;
 
     /// Safely uninstalls an installed/UWP/Scoop app or sends a portable package to Recycle Bin.
-    /// Returns a human-readable Chinese status message on success.
     fn uninstall_or_trash(
         &self,
         _entry: &AppEntry,
         _portable_roots: &[PortableRoot],
-    ) -> SlingResult<String> {
+    ) -> SlingResult<UninstallOutcome> {
         Err(SlingError::Platform(
             "当前执行器不支持卸载或删除操作".into(),
         ))

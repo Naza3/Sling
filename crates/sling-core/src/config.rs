@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -222,10 +223,25 @@ impl SlingConfig {
             })?;
         }
         let encoded = toml::to_string_pretty(self)?;
-        fs::write(path, encoded).map_err(|source| SlingError::IoPath {
-            path: path.to_path_buf(),
+        static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("config.toml");
+        let tmp_path = path.with_file_name(format!("{file_name}.{}.{seq}.tmp", std::process::id()));
+        fs::write(&tmp_path, encoded).map_err(|source| SlingError::IoPath {
+            path: tmp_path.clone(),
             source,
-        })
+        })?;
+        if let Err(source) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(SlingError::IoPath {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+        Ok(())
     }
 }
 
@@ -256,6 +272,17 @@ mod tests {
         cfg.save(&cfg_path).unwrap();
         let loaded = SlingConfig::load_or_default(&cfg_path).unwrap();
         assert_eq!(cfg, loaded);
+
+        // Atomic overwrite replaces existing file cleanly without leaving `.tmp` siblings behind.
+        cfg.font_size_px = 20;
+        cfg.save(&cfg_path).unwrap();
+        assert_eq!(SlingConfig::load_or_default(&cfg_path).unwrap(), cfg);
+        let leftover_tmps: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftover_tmps.is_empty());
     }
 
     #[test]

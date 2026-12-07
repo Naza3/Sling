@@ -139,17 +139,20 @@ impl SlingEngine {
         Ok(())
     }
 
-    /// Atomically mutates and persists `config.toml` under serialized I/O lock (no TOCTOU lost updates).
+    /// Atomically mutates and persists `config.toml` under serialized I/O lock without ever
+    /// holding `self.config.write()` across disk I/O (Guardrail #3: UI readers never block).
     pub fn update_config(&self, mutate: impl FnOnce(&mut SlingConfig)) -> SlingResult<SlingConfig> {
         let _io = self.config_io_lock.lock();
-        let next = {
+        let (prev, next) = {
             let mut guard = self.config.write();
-            let mut candidate = guard.clone();
-            mutate(&mut candidate);
-            candidate.save(&self.paths.config_file)?;
-            *guard = candidate.clone();
-            candidate
+            let prev = guard.clone();
+            mutate(&mut guard);
+            (prev, guard.clone())
         };
+        if let Err(err) = next.save(&self.paths.config_file) {
+            *self.config.write() = prev;
+            return Err(err);
+        }
         Ok(next)
     }
 
@@ -361,7 +364,7 @@ impl SlingEngine {
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let mut store = self.store.lock();
         store.replace_discovered(&discovered)?;
-        store.insert_missing_ai_enrichments(&offline_rows)?;
+        store.sync_offline_catalog_enrichments(&offline_rows)?;
         let snap = self.publish_locked(&store, elapsed_ms)?;
         drop(store);
         self.warm_icons_from_disk(&snap);
@@ -469,7 +472,14 @@ fn build_offline_catalog_records(entries: &[AppEntry]) -> Vec<AiEnrichmentRecord
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or_default();
-        if let Some(hit) = lookup_offline_catalog(&entry.name, stem) {
+        let hit = lookup_offline_catalog(&entry.name, stem).or_else(|| {
+            // Start Menu `.lnk` shortcuts with arguments store the target `.exe` stem in `aliases`.
+            entry
+                .aliases
+                .iter()
+                .find_map(|alias| lookup_offline_catalog(&entry.name, alias))
+        });
+        if let Some(hit) = hit {
             rows.push(AiEnrichmentRecord {
                 app_id: entry.id.clone(),
                 category: Some(hit.category.to_string()),

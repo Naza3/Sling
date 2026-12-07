@@ -211,38 +211,59 @@ impl Store {
 
     /// Upserts AI enrichment rows while leaving `user_overrides` completely untouched.
     pub fn upsert_ai_enrichments(&mut self, rows: &[AiEnrichmentRecord]) -> SlingResult<()> {
-        self.write_ai_enrichments(rows, true)
-    }
-
-    /// Inserts offline-catalog enrichments only for apps that do not already have an enrichment row.
-    pub fn insert_missing_ai_enrichments(
-        &mut self,
-        rows: &[AiEnrichmentRecord],
-    ) -> SlingResult<()> {
-        self.write_ai_enrichments(rows, false)
-    }
-
-    fn write_ai_enrichments(
-        &mut self,
-        rows: &[AiEnrichmentRecord],
-        overwrite: bool,
-    ) -> SlingResult<()> {
         if rows.is_empty() {
             return Ok(());
         }
         let now = unix_now();
         let tx = self.conn.transaction().map_err(db_err)?;
-        let sql = if overwrite {
-            "INSERT OR REPLACE INTO ai_enrichment (
-                app_id, category, summary, keywords_json, source_model, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
-        } else {
-            "INSERT OR IGNORE INTO ai_enrichment (
-                app_id, category, summary, keywords_json, source_model, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
-        };
         {
-            let mut stmt = tx.prepare(sql).map_err(db_err)?;
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR REPLACE INTO ai_enrichment (
+                        app_id, category, summary, keywords_json, source_model, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )
+                .map_err(db_err)?;
+            for row in rows {
+                let keywords_json =
+                    serde_json::to_string(&row.keywords).unwrap_or_else(|_| "[]".into());
+                stmt.execute(params![
+                    row.app_id.as_str(),
+                    row.category.as_deref(),
+                    &row.summary,
+                    keywords_json,
+                    &row.source_model,
+                    now,
+                ])
+                .map_err(db_err)?;
+            }
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Replaces stale `offline-catalog` enrichments in a single transaction so updated catalog
+    /// classifications propagate to existing SQLite databases while preserving LLM enrichments
+    /// (`source_model != 'offline-catalog'`) and `user_overrides`.
+    pub fn sync_offline_catalog_enrichments(
+        &mut self,
+        rows: &[AiEnrichmentRecord],
+    ) -> SlingResult<()> {
+        let now = unix_now();
+        let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM ai_enrichment WHERE source_model = 'offline-catalog'",
+            [],
+        )
+        .map_err(db_err)?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR IGNORE INTO ai_enrichment (
+                        app_id, category, summary, keywords_json, source_model, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )
+                .map_err(db_err)?;
             for row in rows {
                 let keywords_json =
                     serde_json::to_string(&row.keywords).unwrap_or_else(|_| "[]".into());
@@ -557,5 +578,79 @@ mod tests {
 
         let aux = merged.iter().find(|a| a.entry.id == e2.id).unwrap();
         assert!(aux.hidden, "blacklist hide must survive discovery rescan");
+    }
+
+    #[test]
+    fn sync_offline_catalog_refreshes_stale_rows_and_preserves_llm_enrichments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("sling.db");
+        let mut store = Store::open(&db).unwrap();
+
+        let fs_viewer = sample_entry("portable::r1::fs/fsviewer.exe", "FastStone Image Viewer");
+        let llm_app = sample_entry("portable::r1::custom/tool.exe", "CustomTool");
+        let removed_match = sample_entry("portable::r1::fs/resizer.exe", "FastStone Photo Resizer");
+        store
+            .replace_discovered(&[fs_viewer.clone(), llm_app.clone(), removed_match.clone()])
+            .unwrap();
+
+        store
+            .upsert_ai_enrichments(&[
+                AiEnrichmentRecord {
+                    app_id: fs_viewer.id.clone(),
+                    category: Some("截图设计".into()),
+                    summary: "旧错误分类".into(),
+                    keywords: vec!["截图".into()],
+                    source_model: "offline-catalog".into(),
+                },
+                AiEnrichmentRecord {
+                    app_id: removed_match.id.clone(),
+                    category: Some("截图设计".into()),
+                    summary: "已移除词条".into(),
+                    keywords: vec!["截图".into()],
+                    source_model: "offline-catalog".into(),
+                },
+                AiEnrichmentRecord {
+                    app_id: llm_app.id.clone(),
+                    category: Some("专业效率".into()),
+                    summary: "LLM 生成简介".into(),
+                    keywords: vec!["定制".into()],
+                    source_model: "gpt-4o-mini".into(),
+                },
+            ])
+            .unwrap();
+
+        store
+            .sync_offline_catalog_enrichments(&[
+                AiEnrichmentRecord {
+                    app_id: fs_viewer.id.clone(),
+                    category: Some("图像查看".into()),
+                    summary: "极速轻量看图工具".into(),
+                    keywords: vec!["看图".into()],
+                    source_model: "offline-catalog".into(),
+                },
+                AiEnrichmentRecord {
+                    app_id: llm_app.id.clone(),
+                    category: Some("离线覆盖尝试".into()),
+                    summary: "不应覆盖 LLM".into(),
+                    keywords: vec![],
+                    source_model: "offline-catalog".into(),
+                },
+            ])
+            .unwrap();
+
+        let apps = store.load_indexed_apps().unwrap();
+        let fv = apps.iter().find(|a| a.entry.id == fs_viewer.id).unwrap();
+        assert_eq!(fv.effective_category(), Some("图像查看"));
+        assert_eq!(fv.ai_summary.as_deref(), Some("极速轻量看图工具"));
+
+        let llm = apps.iter().find(|a| a.entry.id == llm_app.id).unwrap();
+        assert_eq!(llm.effective_category(), Some("专业效率"));
+        assert_eq!(llm.ai_source_model.as_deref(), Some("gpt-4o-mini"));
+
+        let rem = apps
+            .iter()
+            .find(|a| a.entry.id == removed_match.id)
+            .unwrap();
+        assert!(rem.ai_summary.is_none());
     }
 }

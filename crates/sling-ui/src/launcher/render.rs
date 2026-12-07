@@ -4,7 +4,7 @@ use gpui_kit::{
     component::{h_flex, v_flex},
     prelude::FluentBuilder as _,
 };
-use sling_core::{AppId, StorageMode, ViewMode};
+use sling_core::{AppId, LauncherLayoutMode, StorageMode, ViewMode};
 use sling_engine::eval_quick_calc;
 
 use super::{
@@ -31,17 +31,25 @@ impl Render for SlingLauncher {
             f32::from(self.window_opacity_percent) / 100.0,
         );
         let query = self.query(cx);
-        let calc_result = eval_quick_calc(&query);
+        let compact_collapsed = self.is_compact_collapsed(cx);
+        // Self-healing O(1) window-size reconciliation so any state transition (IME commit,
+        // `Input` clear `×` button, Esc, modal close, or scale change) stays synced.
+        self.sync_window_size(window, cx);
 
-        let (rows, grid_sections, sel_items, total_matched) = match self.view_mode {
-            ViewMode::SearchList => {
-                let (rows, sel_items, _, total) = self.build_rows(&query);
-                (rows, Vec::new(), sel_items, total)
-            }
-            ViewMode::CategoryGrid => {
-                let (matched, total) = self.matched_items(&query);
-                let (sections, ordered) = group_grid_items(&self.items, &matched);
-                (Vec::new(), sections, ordered, total)
+        let (calc_result, rows, grid_sections, sel_items, total_matched) = if compact_collapsed {
+            (None, Vec::new(), Vec::new(), Vec::new(), self.items.len())
+        } else {
+            let calc = eval_quick_calc(&query);
+            match self.view_mode {
+                ViewMode::SearchList => {
+                    let (rows, sel_items, _, total) = self.build_rows(&query);
+                    (calc, rows, Vec::new(), sel_items, total)
+                }
+                ViewMode::CategoryGrid => {
+                    let (matched, total) = self.matched_items(&query);
+                    let (sections, ordered) = group_grid_items(&self.items, &matched);
+                    (calc, Vec::new(), sections, ordered, total)
+                }
             }
         };
 
@@ -50,7 +58,11 @@ impl Render for SlingLauncher {
         } else {
             self.selected_idx.min(sel_items.len() - 1)
         };
-        let active_item = sel_items.get(sel_idx).map(|&idx| self.items[idx].clone());
+        let active_item = if compact_collapsed {
+            None
+        } else {
+            sel_items.get(sel_idx).map(|&idx| self.items[idx].clone())
+        };
         let active_actions = active_item.as_ref().map(actions_for).unwrap_or_default();
         let mode_tag = match self.engine.paths().mode {
             StorageMode::Portable => "Portable",
@@ -58,7 +70,6 @@ impl Render for SlingLauncher {
         };
         let scan_ms = self.snapshot.scan_duration_ms;
 
-        let compact_collapsed = self.is_compact_collapsed(cx);
         let header = self.render_header(&query, compact_collapsed, &p, cx);
         let filter_bar = (!compact_collapsed).then(|| self.render_filter_bar(&p, cx));
         let main_body = (!compact_collapsed).then(|| match self.view_mode {
@@ -119,11 +130,17 @@ impl Render for SlingLauncher {
                     cx.propagate();
                     return;
                 }
+                if this.is_compact_collapsed(cx) {
+                    return;
+                }
                 this.move_selection(-1, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectDown, _, cx| {
                 if this.metadata_editor.is_some() || this.settings_modal.is_some() {
                     cx.propagate();
+                    return;
+                }
+                if this.is_compact_collapsed(cx) {
                     return;
                 }
                 this.move_selection(1, cx);
@@ -307,7 +324,7 @@ impl Render for SlingLauncher {
                 if this.show_actions {
                     this.show_actions = false;
                     this.actions_anchor = None;
-                } else if !this.query(cx).is_empty() {
+                } else if !this.query(cx).trim().is_empty() {
                     this.search_input
                         .update(cx, |input, cx| input.set_value("", window, cx));
                     this.selected_idx = 0;
@@ -316,7 +333,17 @@ impl Render for SlingLauncher {
                     this.filter = FilterTab::All;
                     this.selected_idx = 0;
                     this.sync_window_size(window, cx);
+                } else if this.layout_mode == LauncherLayoutMode::Compact
+                    && this.view_mode == ViewMode::CategoryGrid
+                {
+                    this.view_mode = ViewMode::SearchList;
+                    this.selected_idx = 0;
+                    this.sync_window_size(window, cx);
                 } else {
+                    if !this.query(cx).is_empty() {
+                        this.search_input
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                    }
                     this.status_toast = None;
                     this.dismiss_or_quit(cx);
                 }

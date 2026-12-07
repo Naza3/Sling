@@ -223,6 +223,47 @@ impl NativeWindowHandle {
                 height_px,
                 SWP_NOACTIVATE,
             );
+
+            // Cross-DPI protection: when moving to a monitor with a different DPI, Windows fires
+            // `WM_DPICHANGED` synchronously and GPUI applies the OS `suggested_rect` (scaled from
+            // the window's *previous* height, e.g. 548px instead of Compact 58px). Re-verify using
+            // post-move DPI & frame insets and snap back once if stomped.
+            let post_dpi = query_monitor_dpi(hmon, hwnd);
+            let (post_fw, post_fh) = live_frame_insets(hwnd);
+            let (final_w, final_h) =
+                compute_physical_outer_size(logical_w, logical_h, post_dpi, post_fw, post_fh);
+            let (_, final_anchor_h) = compute_physical_outer_size(
+                logical_w,
+                anchor_full_h.max(logical_h),
+                post_dpi,
+                post_fw,
+                post_fh,
+            );
+            let (final_x, final_y) = compute_window_position(
+                work.left,
+                work.top,
+                work.right,
+                work.bottom,
+                final_w,
+                final_anchor_h,
+            );
+            let mut actual = RECT::default();
+            if GetWindowRect(hwnd, &mut actual).is_ok()
+                && (actual.left != final_x
+                    || actual.top != final_y
+                    || (actual.right - actual.left) != final_w
+                    || (actual.bottom - actual.top) != final_h)
+            {
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(z_insert),
+                    final_x,
+                    final_y,
+                    final_w,
+                    final_h,
+                    SWP_NOACTIVATE,
+                );
+            }
         }
     }
 

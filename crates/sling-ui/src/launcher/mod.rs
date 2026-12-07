@@ -10,6 +10,7 @@ mod settings_ops;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Instant;
 
 use gpui_kit::{
@@ -28,6 +29,7 @@ use crate::{
     editor_modal::MetadataEditorState,
     model::{FilterTab, UiItem},
     settings_modal::SettingsModalState,
+    theme::{BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH, compact_bar_logical_height},
 };
 
 pub(super) const MAX_RENDERED_ITEMS: usize = 80;
@@ -207,6 +209,7 @@ pub struct SlingLauncher {
     layout_mode: LauncherLayoutMode,
     current_hotkey: String,
     last_window_size: (u32, u32),
+    resize_gen: Arc<AtomicU64>,
     autostart_enabled: bool,
     has_ai_key: bool,
     ai_running: bool,
@@ -293,6 +296,14 @@ impl SlingLauncher {
         } else {
             cfg.default_view
         };
+        let init_scale = f32::from(ui_scale_percent) / 100.0;
+        let init_w = BASE_WINDOW_WIDTH * init_scale;
+        let init_h = match cfg.layout_mode {
+            LauncherLayoutMode::Standard => BASE_WINDOW_HEIGHT * init_scale,
+            LauncherLayoutMode::Compact => {
+                compact_bar_logical_height(font_size_px, ui_scale_percent)
+            }
+        };
 
         Self {
             focus_handle,
@@ -332,7 +343,8 @@ impl SlingLauncher {
             residency_mode: cfg.residency_mode,
             layout_mode: cfg.layout_mode,
             current_hotkey: cfg.hotkey.clone(),
-            last_window_size: (0, 0),
+            last_window_size: (init_w.round() as u32, init_h.round() as u32),
+            resize_gen: Arc::new(AtomicU64::new(0)),
             autostart_enabled: cfg.launch_at_startup,
             has_ai_key: false,
             ai_running: false,
@@ -363,7 +375,15 @@ impl SlingLauncher {
             input.set_value("", window, cx);
             input.focus(window, cx);
         });
-        self.last_window_size = (0, 0);
+        cx.notify();
+    }
+
+    /// Switches directly into Category Grid mode (used when summoned via tray "Grid" menu).
+    pub fn enter_grid_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.view_mode = ViewMode::CategoryGrid;
+        self.show_actions = false;
+        self.actions_anchor = None;
+        self.selected_idx = 0;
         self.sync_window_size(window, cx);
         cx.notify();
     }
@@ -428,8 +448,10 @@ impl SlingLauncher {
         self.actions_anchor = None;
         self.selected_idx = 0;
         self.sync_window_size(window, cx);
-        let next_view = self.view_mode;
-        self.persist_config_change(|cfg| cfg.default_view = next_view, cx);
+        if self.layout_mode == LauncherLayoutMode::Standard {
+            let next_view = self.view_mode;
+            self.persist_config_change(|cfg| cfg.default_view = next_view, cx);
+        }
         cx.notify();
     }
 

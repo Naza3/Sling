@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
 use gpui_kit::{App, Context, Window, component::Theme, px, size};
 use sling_core::{BackdropStyle, LauncherLayoutMode, ResidencyMode, SlingConfig, ViewMode};
 
@@ -73,23 +76,63 @@ impl SlingLauncher {
             && !self.show_actions
     }
 
-    /// Resizes the launcher window whenever scale, font size (when collapsed), or Compact
-    /// collapse/expand state changes, keeping the top edge anchored (`SWP_NOMOVE`).
-    pub(super) fn sync_window_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Returns `(target_logical_w, target_logical_h, full_expanded_logical_h)` for the current state.
+    pub fn target_window_geometry(&self, cx: &App) -> (f32, f32, f32) {
         let scale = f32::from(self.ui_scale_percent) / 100.0;
         let target_w = BASE_WINDOW_WIDTH * scale;
+        let full_h = BASE_WINDOW_HEIGHT * scale;
         let target_h = if self.is_compact_collapsed(cx) {
             compact_bar_logical_height(self.font_size_px, self.ui_scale_percent)
         } else {
-            BASE_WINDOW_HEIGHT * scale
+            full_h
         };
+        (target_w, target_h, full_h)
+    }
+
+    /// Records externally applied Win32 dimensions (e.g. `show_launcher_window` before reveal)
+    /// and cancels any stale queued foreground resize so no redundant `SetWindowPos` fires.
+    pub fn mark_window_size_synced(&mut self, logical_w: f32, logical_h: f32) {
+        self.last_window_size = (logical_w.round() as u32, logical_h.round() as u32);
+        self.resize_gen.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Defers Win32 backdrop application onto the foreground executor outside GPUI's `&mut App`
+    /// borrow so `SetWindowPos(..., SWP_FRAMECHANGED)` never re-enters `WndProc` while borrowed.
+    pub(super) fn schedule_backdrop_sync(&self, cx: &Context<Self>) {
+        let cb = Arc::clone(&self.callbacks.on_backdrop_change);
+        let style = self.backdrop;
+        let dark = self.dark_mode;
+        cx.foreground_executor()
+            .spawn(async move {
+                let _ = (cb)(style, dark);
+            })
+            .detach();
+    }
+
+    /// Resizes the launcher window whenever scale, font size (when collapsed), or Compact
+    /// collapse/expand state changes, keeping the top edge anchored (`SWP_NOMOVE`).
+    ///
+    /// Native `SetWindowPos` is always deferred onto GPUI's foreground executor (outside `&mut App`
+    /// borrow) with generation coalescing so synchronous `WM_SIZE` -> `window.bounds_changed(cx)`
+    /// never fails `AppCell::try_borrow_mut()` and `viewport_size` stays 100% synced.
+    pub(super) fn sync_window_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (target_w, target_h, _) = self.target_window_geometry(cx);
         let key = (target_w.round() as u32, target_h.round() as u32);
         if self.last_window_size == key {
             return;
         }
         self.last_window_size = key;
         if let Some(resize_native) = &self.callbacks.on_resize_client {
-            (resize_native)(target_w, target_h);
+            let resize_cb = Arc::clone(resize_native);
+            let gen_counter = Arc::clone(&self.resize_gen);
+            let my_gen = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
+            cx.foreground_executor()
+                .spawn(async move {
+                    if gen_counter.load(Ordering::SeqCst) == my_gen {
+                        (resize_cb)(target_w, target_h);
+                    }
+                })
+                .detach();
         } else {
             window.resize(size(px(target_w), px(target_h)));
         }
@@ -106,6 +149,13 @@ impl SlingLauncher {
             return;
         }
         self.layout_mode = mode;
+        if mode == LauncherLayoutMode::Compact {
+            self.view_mode = ViewMode::SearchList;
+            self.filter = FilterTab::All;
+            self.show_actions = false;
+            self.actions_anchor = None;
+            self.selected_idx = 0;
+        }
         self.sync_window_size(window, cx);
         self.persist_config_change(|cfg| cfg.layout_mode = mode, cx);
         self.status_toast = Some((
@@ -128,7 +178,12 @@ impl SlingLauncher {
             cx.quit();
         } else {
             self.flush_dirty_config_async(cx);
-            (self.callbacks.on_hide)();
+            let on_hide = Arc::clone(&self.callbacks.on_hide);
+            cx.foreground_executor()
+                .spawn(async move {
+                    (on_hide)();
+                })
+                .detach();
         }
     }
 
@@ -243,7 +298,7 @@ impl SlingLauncher {
         }
         self.backdrop = style;
         window.set_background_appearance(gpui_backdrop(style));
-        let _ = (self.callbacks.on_backdrop_change)(style, self.dark_mode);
+        self.schedule_backdrop_sync(cx);
 
         self.persist_config_change(|cfg| cfg.backdrop = style, cx);
         self.status_toast = Some((

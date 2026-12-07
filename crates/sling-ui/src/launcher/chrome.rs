@@ -76,6 +76,46 @@ impl SlingLauncher {
                             .p_0(),
                     ),
             )
+            .when(compact_collapsed, |this| {
+                this.when_some(self.status_toast.clone(), |bar, (msg, is_ok)| {
+                    bar.child(
+                        h_flex()
+                            .id("compact-inline-toast")
+                            .test_support()
+                            .flex_none()
+                            .max_w(s(200.0))
+                            .items_center()
+                            .gap(s(4.0))
+                            .px(s(7.0))
+                            .py(s(2.5))
+                            .rounded(s(6.0))
+                            .bg(if is_ok { p.success_bg } else { p.accent_soft })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .child(
+                                Icon::new(if is_ok {
+                                    IconName::Check
+                                } else {
+                                    IconName::Sparkles
+                                })
+                                .size(s(11.5))
+                                .text_color(if is_ok {
+                                    p.success
+                                } else {
+                                    p.accent_text
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(s(10.5))
+                                    .text_color(if is_ok { p.success } else { p.text_secondary })
+                                    .child(msg),
+                            ),
+                    )
+                })
+            })
             .child(
                 h_flex()
                     .items_center()
@@ -105,15 +145,17 @@ impl SlingLauncher {
                             this.open_settings(window, cx);
                         }),
                     ))
-                    .child(self.icon_btn(
-                        "btn-inspector",
-                        IconName::PanelRight,
-                        self.show_inspector,
-                        p,
-                        cx.listener(|this, _, _, cx| {
-                            this.toggle_inspector(cx);
-                        }),
-                    ))
+                    .when(!compact_collapsed, |bar| {
+                        bar.child(self.icon_btn(
+                            "btn-inspector",
+                            IconName::PanelRight,
+                            self.show_inspector,
+                            p,
+                            cx.listener(|this, _, _, cx| {
+                                this.toggle_inspector(cx);
+                            }),
+                        ))
+                    })
                     .child(self.icon_btn(
                         "btn-theme",
                         if self.dark_mode {

@@ -182,6 +182,7 @@ impl SlingLauncher {
                     aliases_input,
                     category_input,
                 });
+                self.sync_window_size(window, cx);
                 cx.notify();
                 return;
             }
@@ -248,7 +249,12 @@ impl SlingLauncher {
                         }
                         if view.native_dialog_count == 0 {
                             if launched_external && view.residency_mode != ResidencyMode::OnDemand {
-                                (view.callbacks.on_hide)();
+                                let on_hide = Arc::clone(&view.callbacks.on_hide);
+                                cx.foreground_executor()
+                                    .spawn(async move {
+                                        (on_hide)();
+                                    })
+                                    .detach();
                             } else if view.always_on_top {
                                 (view.callbacks.on_always_on_top_change)(true);
                             }
@@ -311,7 +317,7 @@ impl SlingLauncher {
         Theme::change(mode, Some(window), cx);
         // `Theme::change` resets `Theme::font_size` back to 16px; immediately restore our scale & font size.
         self.sync_rem_and_font_size(window, cx);
-        let _ = (self.callbacks.on_backdrop_change)(self.backdrop, self.dark_mode);
+        self.schedule_backdrop_sync(cx);
         let pref = if self.dark_mode {
             ThemePreference::Dark
         } else {

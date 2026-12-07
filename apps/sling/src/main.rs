@@ -226,16 +226,6 @@ fn main() {
                 {
                     native.apply_app_icon();
                     native.apply_rounded_corners();
-                    let _ = native.apply_backdrop(initial_backdrop, initial_dark);
-                    native.set_always_on_top(initial_always_on_top);
-                    if !start_hidden {
-                        native.position_and_size_on_cursor_monitor(
-                            init_w,
-                            init_h,
-                            full_h,
-                            initial_always_on_top,
-                        );
-                    }
                     if let Ok(mut guard) = hwnd_capture.lock() {
                         *guard = Some(native);
                     }
@@ -257,6 +247,25 @@ fn main() {
                 cx.quit();
                 return;
             };
+
+            // Apply initial Win32 backdrop, z-order, and upper-third positioning outside `&mut App`
+            // borrow so synchronous `WM_SIZE` -> `window.bounds_changed(cx)` succeeds cleanly.
+            let hwnd_for_init = Arc::clone(&native_hwnd_slot);
+            cx.spawn(async move |_| {
+                if let Some(hwnd) = hwnd_for_init.lock().ok().and_then(|g| *g) {
+                    let _ = hwnd.apply_backdrop(initial_backdrop, initial_dark);
+                    hwnd.set_always_on_top(initial_always_on_top);
+                    if !start_hidden {
+                        hwnd.position_and_size_on_cursor_monitor(
+                            init_w,
+                            init_h,
+                            full_h,
+                            initial_always_on_top,
+                        );
+                    }
+                }
+            })
+            .detach();
 
             // 4. Event-driven shell command loop (zero idle polling).
             let shell_queue_rx = Arc::clone(&shell_queue);
@@ -286,6 +295,7 @@ fn main() {
                                     show_launcher_window(
                                         hwnd,
                                         &cfg,
+                                        RevealIntent::Default,
                                         window_handle,
                                         &weak_view_shell,
                                         cx,
@@ -299,6 +309,7 @@ fn main() {
                                 show_launcher_window(
                                     hwnd,
                                     &cfg,
+                                    RevealIntent::Default,
                                     window_handle,
                                     &weak_view_shell,
                                     cx,
@@ -311,16 +322,12 @@ fn main() {
                                 show_launcher_window(
                                     hwnd,
                                     &cfg,
+                                    RevealIntent::ToggleGrid,
                                     window_handle,
                                     &weak_view_shell,
                                     cx,
                                 );
                             }
-                            let _ = window_handle.update(cx, |_, window, cx| {
-                                if let Some(v) = weak_view_shell.upgrade() {
-                                    v.update(cx, |l, cx| l.toggle_view_mode(window, cx));
-                                }
-                            });
                         }
                         ShellCommand::OpenSettings => {
                             if let Some(hwnd) = native {
@@ -328,16 +335,12 @@ fn main() {
                                 show_launcher_window(
                                     hwnd,
                                     &cfg,
+                                    RevealIntent::OpenSettings,
                                     window_handle,
                                     &weak_view_shell,
                                     cx,
                                 );
                             }
-                            let _ = window_handle.update(cx, |_, window, cx| {
-                                if let Some(v) = weak_view_shell.upgrade() {
-                                    v.update(cx, |l, cx| l.open_settings(window, cx));
-                                }
-                            });
                         }
                         ShellCommand::Rescan => {
                             rescan_from_shell.trigger();
@@ -413,24 +416,58 @@ fn main() {
         });
 }
 
+#[derive(Clone, Copy)]
+enum RevealIntent {
+    Default,
+    ToggleGrid,
+    OpenSettings,
+}
+
 fn show_launcher_window(
     hwnd: NativeWindowHandle,
     cfg: &SlingConfig,
+    intent: RevealIntent,
     window_handle: gpui_kit::AnyWindowHandle,
     weak_view: &gpui_kit::WeakEntity<SlingLauncher>,
     cx: &mut gpui_kit::AsyncApp,
 ) {
-    let (w, h, full_h) = initial_logical_size(cfg);
+    let was_visible = hwnd.is_visible();
+    let mut target_geom = initial_logical_size(cfg);
+    // Step 1: Prepare UI state while still hidden so no stale query or 58px->548px jump flashes.
+    let _ = window_handle.update(cx, |_, window, cx| {
+        if let Some(view) = weak_view.upgrade() {
+            view.update(cx, |launcher, cx| {
+                if !was_visible || matches!(intent, RevealIntent::Default) {
+                    launcher.prepare_for_show(window, cx);
+                }
+                match intent {
+                    RevealIntent::Default => {}
+                    RevealIntent::ToggleGrid => {
+                        if was_visible {
+                            launcher.toggle_view_mode(window, cx);
+                        } else {
+                            launcher.enter_grid_mode(window, cx);
+                        }
+                    }
+                    RevealIntent::OpenSettings => {
+                        launcher.open_settings(window, cx);
+                    }
+                }
+                let geom = launcher.target_window_geometry(cx);
+                launcher.mark_window_size_synced(geom.0, geom.1);
+                target_geom = geom;
+            });
+        }
+    });
+
+    // Step 2: Position, size, and reveal OUTSIDE `&mut App` borrow so `WM_SIZE` / `WM_DPICHANGED`
+    // cleanly invoke `window.bounds_changed(cx)` before the first visible frame paints.
+    let (w, h, full_h) = target_geom;
+    let dark = cfg.theme != ThemePreference::Light;
+    let _ = hwnd.apply_backdrop(cfg.backdrop, dark);
     hwnd.position_and_size_on_cursor_monitor(w, h, full_h, cfg.always_on_top);
     hwnd.show_and_focus(cfg.always_on_top);
     // Re-apply DWM/Win10 backdrop after ShowWindow so `--background` cold-start windows
     // reliably receive Win10 SetWindowCompositionAttribute blur on first reveal.
-    let _ = hwnd.apply_backdrop(cfg.backdrop, cfg.theme != ThemePreference::Light);
-    let _ = window_handle.update(cx, |_, window, cx| {
-        if let Some(view) = weak_view.upgrade() {
-            view.update(cx, |launcher, cx| {
-                launcher.prepare_for_show(window, cx);
-            });
-        }
-    });
+    let _ = hwnd.apply_backdrop(cfg.backdrop, dark);
 }

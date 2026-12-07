@@ -66,3 +66,13 @@ Sling 定位为 AI 长期持续开发的 Windows 原生启动器。为在高频�
 - **核心与引擎持久化 / 词典拆分（`cbe7e9f`）**：升级 `SlingConfig::save` 为同目录临时文件原子替换；解除 `SlingEngine::update_config` 持写锁做磁盘 I/O 阻塞 UI 渲染的问题（Guardrail #3）；以事务级 `sync_offline_catalog_enrichments` 替代 `INSERT OR IGNORE`，确保旧 SQLite 数据库也能刷新离线词库纠偏（如 FastStone 拆分）同时完好保留 LLM 结果与用户覆盖；补齐版本号后缀/分隔符/`.lnk` 别名匹配，并将 597 行 `catalog.rs` 拆分为 `catalog/{mod,entries_desktop,entries_dev}.rs`。
 - **Win32 卸载安全与窗口生命周期（`37e4d61`）**：拆分 `uninstall/`（`mod.rs` + `portable.rs`）与 `window_ctrl/`（`mod.rs` + `backdrop.rs`）；封堵便携回收站的系统子目录绕过、相对/UNC 路径跳过回收站永久删除、深层 `..`、禁用根目录、嵌套根目录误删与重解析点/联接点逃逸（启用 `FOF_ALLOWUNDO | FOF_WANTNUKEWARNING`、规范路径校验、USB 卷序列号实时重绑定、`0x75`/`1223` 取消码与 STA COM）；加固注册表卸载匹配（过滤 `SystemComponent`/`NoRemove` 与公共父目录、最长路径优先、`%ENV%` 展开、词边界命令拆分、`MsiExec /I -> /X`、`System32` 二进制绝对解析）与 Scoop 卸载（支持自定义 `$SCOOP` / `-g` 全局包、阻断 `-` 参数注入并增加确认提示）；修正 Win11 `DWMWA_SYSTEMBACKDROP_TYPE` 调用顺序、`--background` 冷启动 `CW_USEDEFAULT` 尺寸、基于实时边框偏移的 `resize_client_logical`、`GetWindowLongW` 报错校验与单次 `AdjustWindowRectExForDpi` 无闪烁框架还原。
 - **UI 遮罩防劫持、快捷键隔离、弹窗竞态与布局对比度（`84f779b`）**：将操作菜单抽离为 `actions_popover.rs` 并增加全屏 `.inset_0().occlude()` 遮罩与悬停锁（杜绝移向菜单时误切目标软件或点外部误启动）；将卸载快捷键统一为实际绑定的 `Ctrl+Shift+Del`；为全部 6 项应用快捷键补齐弹窗守卫并为模态框下的 `Tab`/方向键补齐 `cx.propagate()`；解决默认置顶遮挡回收站确认框、重入并发与 `suppress_blur_until` 失焦误退竞态（配合结构化 `UninstallOutcome`）；为设置页补齐 `Scrollbar::vertical`、修复 22px 大字号与长程序名截断、提升浅色弹窗与低透明度对比度、切条目重置详情栏滚动、隐藏系统命令的置顶/目录按钮、退出/关设置时落盘滑块脏状态、同步不透明度滑块，并补齐 `75%` 缩放预设。
+
+---
+
+## 7. 简洁单栏模式（`V2.2`）专项硬化审计成果
+
+针对 Raycast 风格简洁单栏模式专项审查，共修复 **4 项 P0 阻断与 5 项 P1 交互/生命周期缺陷**，保持 **100 项自动化测试全绿 / 0 失败**：
+
+- **彻底根治 GPUI `AppCell::try_borrow_mut()` 重入导致视口卡死（`P0-1`）**：将所有在 `&mut App` 借用期内触发的 Win32 `SetWindowPos` / `apply_backdrop` / `ShowWindow(SW_HIDE)` 统一经 `cx.foreground_executor().spawn(...)` 延后到借用释放后的同一帧执行，并引入单调合并版本号 `resize_gen`；同步将冷启动定位移出 `cx.open_window`，彻底消除 `WM_SIZE` → `window.bounds_changed(cx)` 重入失败导致的空白大窗、设置页压扁与折叠视口残留。
+- **隐藏态预处理零闪屏与跨 DPI 抗覆盖校准（`P0-2`、`P0-3`、`P0-4`）**：为 `show_launcher_window` 引入 `RevealIntent::{Default, ToggleGrid, OpenSettings}`，改为先在隐藏态清空旧状态/进入目标视图，再脱离 `App` 借用执行定位与显示（消除旧查询残留与托盘打开设置/网格的 58px→548px 闪跳）；切入简洁模式时自动重置网格与筛选标签；在 `position_and_size_on_cursor_monitor` 首次定位后复核 `GetWindowRect`，防止跨 DPI 触发 `WM_DPICHANGED` 被系统 `suggested_rect` 覆盖单栏高度。
+- **自愈式尺寸同步与简洁单栏体验精修（`P1-1..5`）**：在 `render()` 顶部加入 O(1) 自愈式尺寸对账（覆盖中文 IME、输入框 `×` 清除与 `EditMetadata`）；折叠态跳过列表/网格/计算器构建并拦截 `↑`/`↓` 防止暗改选区；完善 `Esc` 阶梯（简洁网格先退回单栏、空白字符直接隐藏）；折叠态隐藏无效的详情栏按钮并在顶栏展示紧凑轻提示胶囊；简洁态临时按 `Ctrl+G` 不再改写 `config.toml` 的 `default_view`。

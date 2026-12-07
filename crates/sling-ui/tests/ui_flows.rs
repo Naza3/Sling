@@ -633,7 +633,11 @@ fn compact_mode_expands_on_input_recent_leads_detail_and_hotkey_records_on_press
     let bound_hotkeys = Arc::new(Mutex::new(Vec::<String>::new()));
     let bound_w = Arc::clone(&bound_hotkeys);
 
+    let hidden = Arc::new(AtomicBool::new(false));
+    let hidden_w = Arc::clone(&hidden);
+
     let callbacks = LauncherCallbacks {
+        on_hide: Arc::new(move || hidden_w.store(true, Ordering::Relaxed)),
         on_resize_client: Some(Arc::new(move |w, h| {
             resize_w
                 .lock()
@@ -664,6 +668,12 @@ fn compact_mode_expands_on_input_recent_leads_detail_and_hotkey_records_on_press
         assert!(!launcher.read(cx).is_compact_collapsed(cx));
         window.press("enter", cx);
 
+        // Switch into CategoryGrid + Portable filter BEFORE opening Settings to verify switching
+        // to Compact mode resets both and collapses immediately upon closing Settings (P0-3).
+        window.press("ctrl-g", cx);
+        window.press("tab", cx);
+        window.render_frame(cx);
+
         // 2. Open Settings: test click-to-record global hotkey (Esc cancels without closing Settings,
         // then Ctrl+Alt+K binds immediately on press), and switch to Compact mode.
         window.press("ctrl-,", cx);
@@ -686,25 +696,85 @@ fn compact_mode_expands_on_input_recent_leads_detail_and_hotkey_records_on_press
         window.press("escape", cx);
         window.render_frame(cx);
 
-        // 3. Compact mode with empty query collapses to a single search bar (no results list),
-        // ignores Enter while collapsed, expands on query input, and re-collapses on Esc clear.
+        // 3. Compact mode collapses cleanly, hides dead btn-inspector, surfaces inline toast pill,
+        // ignores Enter / Down while collapsed, and NEVER invokes native resize synchronously
+        // while GPUI holds `&mut App` (P0-1 re-entrancy guard).
         assert!(launcher.read(cx).is_compact_collapsed(cx));
         assert!(window.try_find("results-scroll").is_none());
+        assert!(window.try_find("btn-inspector").is_none());
+        assert!(window.try_find("compact-inline-toast").is_some());
+        assert!(
+            resize_events.lock().unwrap().is_empty(),
+            "on_resize_client must defer outside &mut App borrow to prevent GPUI WM_SIZE BorrowMutError"
+        );
+        window.press("down", cx);
         window.press("enter", cx);
+    })
+    .unwrap();
 
+    // Drain deferred foreground resize after closing Settings -> Compact collapsed (~58px).
+    cx.run_until_parked();
+    assert!(
+        resize_events.lock().unwrap().iter().any(|&(_, h)| h <= 70),
+        "Compact collapse must resize window down to single-bar height, got {:?}",
+        resize_events.lock().unwrap()
+    );
+
+    // 4. Typing expands Compact mode to full dropdown (~548px), and Esc clears & re-collapses.
+    cx.update_window(handle, |_, window, cx| {
         window.input("pot", cx);
         window.render_frame(cx);
         assert!(!launcher.read(cx).is_compact_collapsed(cx));
         assert!(window.try_find("results-scroll").is_some());
+        assert!(window.try_find("btn-inspector").is_some());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        resize_events.lock().unwrap().iter().any(|&(_, h)| h >= 540),
+        "Compact expansion on input must resize window back to full dropdown height, got {:?}",
+        resize_events.lock().unwrap()
+    );
 
+    // 5. Esc clears query -> re-collapses; Ctrl+G opens Grid temporarily without persisting
+    // default_view, first Esc returns to collapsed single bar, and Esc on whitespace-only hides.
+    cx.update_window(handle, |_, window, cx| {
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(launcher.read(cx).is_compact_collapsed(cx));
         assert!(window.try_find("results-scroll").is_none());
+
+        window.press("ctrl-g", cx);
+        window.render_frame(cx);
+        assert!(!launcher.read(cx).is_compact_collapsed(cx));
+        assert_eq!(
+            launcher.read(cx).view_mode(),
+            sling_core::ViewMode::CategoryGrid
+        );
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(launcher.read(cx).is_compact_collapsed(cx));
+        assert_eq!(
+            launcher.read(cx).view_mode(),
+            sling_core::ViewMode::SearchList
+        );
+
+        hidden.store(false, Ordering::Relaxed);
+        window.input("  ", cx);
+        window.render_frame(cx);
+        assert!(launcher.read(cx).is_compact_collapsed(cx));
+        window.press("escape", cx);
+        window.render_frame(cx);
     })
     .unwrap();
 
     cx.run_until_parked();
+
+    assert!(
+        hidden.load(Ordering::Relaxed),
+        "Esc on whitespace-only collapsed Compact bar must dismiss instead of getting stuck"
+    );
 
     let launched = executor.launched.lock().unwrap();
     assert_eq!(launched.len(), 1, "Enter while collapsed must NOT launch");
@@ -719,16 +789,6 @@ fn compact_mode_expands_on_input_recent_leads_detail_and_hotkey_records_on_press
         *hotkey_suspends.lock().unwrap(),
         vec![true, false, true],
         "hotkey must suspend on record start, resume on Esc cancel, and suspend again for next record"
-    );
-
-    let sizes = resize_events.lock().unwrap();
-    assert!(
-        sizes.iter().any(|&(_, h)| h <= 70),
-        "Compact collapse must resize window down to single-bar height, got {sizes:?}"
-    );
-    assert!(
-        sizes.iter().any(|&(_, h)| h >= 540),
-        "Compact expansion on input must resize window back to full dropdown height, got {sizes:?}"
     );
 
     let cfg = sling_core::SlingConfig::load_or_default(&engine.paths().config_file)

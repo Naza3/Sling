@@ -13,7 +13,7 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, GetCursorPos, GetForegroundWindow, GetWindowRect,
     GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, SW_HIDE, SW_SHOW, SWP_NOACTIVATE,
-    SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow,
+    SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 
 /// Send/Sync wrapper around a Win32 `HWND` for cursor-monitor positioning and fast show/hide.
@@ -76,11 +76,14 @@ impl NativeWindowHandle {
             }
 
             let work = info.rcWork;
-            let work_w = (work.right - work.left).max(width_px);
-            let work_h = (work.bottom - work.top).max(height_px);
-            let x = work.left + (work_w - width_px) / 2;
-            let y = work.top + ((work_h - height_px) as f32 * 0.26) as i32;
-            let clamped_y = y.clamp(work.top + 16, (work.bottom - height_px).max(work.top));
+            let (x, clamped_y) = compute_window_position(
+                work.left,
+                work.top,
+                work.right,
+                work.bottom,
+                width_px,
+                height_px,
+            );
 
             let _ = SetWindowPos(
                 self.hwnd(),
@@ -107,7 +110,7 @@ impl NativeWindowHandle {
                 0,
                 0,
                 0,
-                SWP_NOSIZE | SWP_NOACTIVATE,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
 
             let fg = GetForegroundWindow();
@@ -140,5 +143,59 @@ impl NativeWindowHandle {
     pub fn is_visible(self) -> bool {
         // SAFETY: Standard Win32 visibility query.
         unsafe { IsWindowVisible(self.hwnd()).as_bool() }
+    }
+}
+
+/// Computes horizontally centered, upper-third (`26%`) window origin on a monitor's
+/// work area without ever panicking when `height_px` exceeds the work area (e.g. high DPI).
+pub(crate) fn compute_window_position(
+    work_left: i32,
+    work_top: i32,
+    work_right: i32,
+    work_bottom: i32,
+    width_px: i32,
+    height_px: i32,
+) -> (i32, i32) {
+    let work_w = (work_right - work_left).max(0);
+    let work_h = (work_bottom - work_top).max(0);
+    let x = work_left + ((work_w - width_px).max(0)) / 2;
+
+    if work_h <= height_px {
+        return (x, work_top);
+    }
+    let raw_y = work_top + ((work_h - height_px) as f32 * 0.26) as i32;
+    let max_y = work_bottom - height_px;
+    let min_y = (work_top + 16).min(max_y);
+    (x, raw_y.clamp(min_y, max_y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_window_position;
+
+    #[test]
+    fn centers_and_places_upper_third_on_standard_monitor() {
+        let (x, y) = compute_window_position(0, 0, 1920, 1040, 820, 548);
+        assert_eq!(x, 550);
+        assert!((100..=180).contains(&y));
+    }
+
+    #[test]
+    fn handles_small_high_dpi_monitor_without_panicking() {
+        // 720p laptop at 150% DPI where scaled height (822) exceeds work area height (680)
+        let (x, y) = compute_window_position(0, 0, 1280, 680, 1230, 822);
+        assert_eq!(x, 25);
+        assert_eq!(y, 0);
+
+        // Tight monitor where work_h - height_px < 16 (previously caused i32::clamp min > max panic)
+        let (_, y_tight) = compute_window_position(0, 40, 1366, 600, 820, 550);
+        assert_eq!(y_tight, 50);
+    }
+
+    #[test]
+    fn supports_negative_coordinates_on_secondary_monitor() {
+        let (x, y) = compute_window_position(-1920, -200, 0, 840, 820, 548);
+        assert_eq!(x, -1370);
+        assert!((-184..=292).contains(&y));
     }
 }

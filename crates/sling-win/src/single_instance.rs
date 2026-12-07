@@ -16,8 +16,9 @@ pub struct SingleInstanceGuard {
     handle: HANDLE,
 }
 
-// SAFETY: Windows Mutex HANDLE can be held and closed on process exit from the owning struct.
+// SAFETY: Windows Mutex HANDLE is owned exclusively by this guard and closed only on Drop.
 unsafe impl Send for SingleInstanceGuard {}
+// SAFETY: No shared interior mutation occurs through &SingleInstanceGuard.
 unsafe impl Sync for SingleInstanceGuard {}
 
 impl SingleInstanceGuard {

@@ -86,7 +86,9 @@ unsafe fn read_display_name(
     if pwstr.is_null() {
         return None;
     }
+    // SAFETY: Non-null NUL-terminated UTF-16 buffer allocated by Shell COM; freed immediately below.
     let result = unsafe { pwstr.to_string().ok() };
+    // SAFETY: Matches IShellItem::GetDisplayName's CoTaskMemAlloc allocation.
     unsafe {
         CoTaskMemFree(Some(pwstr.0 as *const _));
     }

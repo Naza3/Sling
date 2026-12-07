@@ -16,6 +16,16 @@ use windows::core::HSTRING;
 use crate::start_menu::ComApartmentGuard;
 
 const DEFAULT_ICON_SIZE: i32 = 64;
+const MAX_ICON_DIMENSION: u32 = 1024;
+
+pub(crate) fn checked_rgba_buffer_len(width: u32, height: u32) -> Option<usize> {
+    if width == 0 || height == 0 || width > MAX_ICON_DIMENSION || height > MAX_ICON_DIMENSION {
+        return None;
+    }
+    (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)
+}
 
 struct HBitmapGuard(HBITMAP);
 impl Drop for HBitmapGuard {
@@ -85,6 +95,9 @@ pub fn extract_icon_png(target: &Path) -> SlingResult<Option<Vec<u8>>> {
 
         let width = bmp.bmWidth as u32;
         let height = bmp.bmHeight as u32;
+        let Some(buf_len) = checked_rgba_buffer_len(width, height) else {
+            return Ok(None);
+        };
         let dc = HdcGuard(CreateCompatibleDC(None));
         if dc.0.is_invalid() {
             return Ok(None);
@@ -103,7 +116,7 @@ pub fn extract_icon_png(target: &Path) -> SlingResult<Option<Vec<u8>>> {
             ..Default::default()
         };
 
-        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        let mut pixels = vec![0u8; buf_len];
         let lines = GetDIBits(
             dc.0,
             hbm_guard.0,
@@ -165,5 +178,13 @@ mod tests {
             .expect("notepad has a shell icon");
         assert!(png_bytes.len() > 64);
         assert_eq!(&png_bytes[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn rejects_zero_oversized_and_overflowing_icon_dimensions() {
+        assert_eq!(checked_rgba_buffer_len(64, 64), Some(64 * 64 * 4));
+        assert_eq!(checked_rgba_buffer_len(0, 64), None);
+        assert_eq!(checked_rgba_buffer_len(2048, 2048), None);
+        assert_eq!(checked_rgba_buffer_len(u32::MAX, u32::MAX), None);
     }
 }

@@ -1,3 +1,4 @@
+mod ai_section;
 mod appearance;
 mod roots;
 
@@ -15,6 +16,7 @@ use gpui_kit::{
 use sling_core::{AppId, BackdropStyle, ResidencyMode, SlingConfig, StorageMode};
 
 use self::{
+    ai_section::render_ai_section,
     appearance::render_appearance_section,
     roots::{render_hidden_items_section, render_portable_roots_section},
 };
@@ -24,10 +26,21 @@ use crate::{
     widgets::kbd_cap,
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Ai,
+}
+
 pub struct SettingsModalState {
+    pub active_tab: SettingsTab,
     pub root_path_input: Entity<InputState>,
     pub root_label_input: Entity<InputState>,
     pub hotkey_input: Entity<InputState>,
+    pub ai_base_url_input: Entity<InputState>,
+    pub ai_model_input: Entity<InputState>,
+    pub ai_api_key_input: Entity<InputState>,
 }
 
 pub struct SettingsModalProps<'a> {
@@ -41,6 +54,8 @@ pub struct SettingsModalProps<'a> {
     pub backdrop: BackdropStyle,
     pub window_opacity_percent: u8,
     pub residency_mode: ResidencyMode,
+    pub has_ai_key: bool,
+    pub ai_running: bool,
 }
 
 pub fn render_settings_modal(
@@ -120,7 +135,30 @@ pub fn render_settings_modal(
                                         .child("Sling 偏好设置"),
                                 ),
                         )
-                        .child(kbd_cap("Esc", p)),
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(s(6.0))
+                                .child(settings_tab_btn(
+                                    "settings-tab-general",
+                                    "外观与目录",
+                                    state.active_tab == SettingsTab::General,
+                                    p,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.set_settings_tab(SettingsTab::General, cx);
+                                    }),
+                                ))
+                                .child(settings_tab_btn(
+                                    "settings-tab-ai",
+                                    "AI 与隐私",
+                                    state.active_tab == SettingsTab::Ai,
+                                    p,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.set_settings_tab(SettingsTab::Ai, cx);
+                                    }),
+                                ))
+                                .child(kbd_cap("Esc", p)),
+                        ),
                 )
                 .child(div().h(px(1.0)).w_full().flex_none().bg(p.divider))
                 .child(
@@ -130,8 +168,8 @@ pub fn render_settings_modal(
                         .min_h_0()
                         .w_full()
                         .overflow_hidden()
-                        .child(
-                            v_flex()
+                        .child(match state.active_tab {
+                            SettingsTab::General => v_flex()
                                 .id("settings-scroll-body")
                                 .size_full()
                                 .overflow_y_scroll()
@@ -148,8 +186,24 @@ pub fn render_settings_modal(
                                 .child(div().h(px(1.0)).w_full().bg(p.divider))
                                 .child(render_portable_roots_section(state, config, p, cx))
                                 .child(div().h(px(1.0)).w_full().bg(p.divider))
-                                .child(render_hidden_items_section(hidden_items, p, cx)),
-                        ),
+                                .child(render_hidden_items_section(hidden_items, p, cx))
+                                .into_any_element(),
+                            SettingsTab::Ai => v_flex()
+                                .id("settings-ai-body")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .gap(s(10.0))
+                                .pr(s(4.0))
+                                .child(render_ai_section(
+                                    state,
+                                    &config.ai,
+                                    props.has_ai_key,
+                                    props.ai_running,
+                                    p,
+                                    cx,
+                                ))
+                                .into_any_element(),
+                        }),
                 )
                 .child(div().h(px(1.0)).w_full().flex_none().bg(p.divider))
                 .child(render_hotkey_and_toggles_row(
@@ -209,6 +263,39 @@ pub fn render_settings_modal(
                         ),
                 ),
         )
+}
+
+fn settings_tab_btn(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    p: &Palette,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> impl IntoElement {
+    let hover_bg = p.pill_hover_bg;
+    div()
+        .id(id)
+        .test_support()
+        .px(s(9.0))
+        .py(s(3.0))
+        .rounded(s(6.0))
+        .cursor_pointer()
+        .border_1()
+        .text_size(s(10.5))
+        .bg(if active { p.accent_soft } else { p.card_bg })
+        .border_color(if active {
+            p.accent_border
+        } else {
+            p.card_border
+        })
+        .text_color(if active {
+            p.accent_text
+        } else {
+            p.text_secondary
+        })
+        .hover(move |st| st.bg(if active { p.accent_soft } else { hover_bg }))
+        .on_click(on_click)
+        .child(label)
 }
 
 fn render_hotkey_and_toggles_row(

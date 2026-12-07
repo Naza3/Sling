@@ -198,6 +198,10 @@ pub fn render_inspector(
                     h_flex()
                         .flex_wrap()
                         .gap(s(5.0))
+                        .when_some(item.arch_badge, |this, arch| this.child(flag_chip(arch, p)))
+                        .when_some(item.ai_source_label, |this, src| {
+                            this.child(flag_chip(src, p))
+                        })
                         .when(item.score.is_some(), |this| {
                             this.child(flag_chip("PE GUI 校验", p))
                         })
@@ -206,7 +210,13 @@ pub fn render_inspector(
                         })
                         .when(item.source == SourceKind::Portable, |this| {
                             this.child(flag_chip("自动 CWD", p))
-                        }),
+                        })
+                        .children(
+                            item.ai_keywords
+                                .iter()
+                                .take(4)
+                                .map(|kw| flag_chip(format!("#{kw}"), p)),
+                        ),
                 ),
         )
         .child(

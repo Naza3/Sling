@@ -282,6 +282,8 @@ impl Render for SlingLauncher {
                     backdrop: self.backdrop,
                     window_opacity_percent: self.window_opacity_percent,
                     residency_mode: self.residency_mode,
+                    has_ai_key: self.has_ai_key,
+                    ai_running: self.ai_running,
                 };
                 this.child(render_settings_modal(modal, &props, &p, cx))
             })

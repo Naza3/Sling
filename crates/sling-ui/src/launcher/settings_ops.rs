@@ -5,13 +5,26 @@ use gpui_kit::{AppContext as _, Context, ExternalPaths, Window, component::input
 use sling_core::AppId;
 
 use super::{SlingLauncher, format_root_summary};
-use crate::settings_modal::SettingsModalState;
+use crate::settings_modal::{SettingsModalState, SettingsTab};
 
 impl SlingLauncher {
+    pub fn set_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        if let Some(modal) = &mut self.settings_modal
+            && modal.active_tab != tab
+        {
+            modal.active_tab = tab;
+            cx.notify();
+        }
+    }
+
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_actions = false;
         self.metadata_editor = None;
-        let current_hotkey = self.engine.config().hotkey;
+        let cfg = self.engine.config();
+        let current_hotkey = cfg.hotkey;
+        let ai_base_url = cfg.ai.base_url;
+        let ai_model = cfg.ai.model;
+        let has_key_hint = self.has_ai_key;
         let root_path_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(r"例如: D:\Portable"));
         let root_label_input = cx.new(|cx| InputState::new(window, cx).placeholder("分组名称"));
@@ -20,22 +33,53 @@ impl SlingLauncher {
             st.set_value(current_hotkey, window, cx);
             st
         });
+        let ai_base_url_input = cx.new(|cx| {
+            let mut st =
+                InputState::new(window, cx).placeholder("Base URL (如 http://127.0.0.1:11434/v1)");
+            st.set_value(ai_base_url, window, cx);
+            st
+        });
+        let ai_model_input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("模型 (如 qwen2.5:3b)");
+            st.set_value(ai_model, window, cx);
+            st
+        });
+        let ai_api_key_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(if has_key_hint {
+                "API Key 已由 DPAPI 加密保存（留空则保持不变）"
+            } else {
+                "API Key（本机 Ollama 可留空；云端经 DPAPI 加密存储）"
+            })
+        });
         root_path_input.update(cx, |i, cx| i.focus(window, cx));
         self.settings_modal = Some(SettingsModalState {
+            active_tab: SettingsTab::General,
             root_path_input,
             root_label_input,
             hotkey_input,
+            ai_base_url_input,
+            ai_model_input,
+            ai_api_key_input,
         });
 
         let check_autostart = Arc::clone(&self.callbacks.is_autostart_enabled);
+        let check_ai_key = Arc::clone(&self.callbacks.has_ai_key);
         cx.spawn(async move |this, cx| {
-            let enabled = cx
+            let (enabled, has_key) = cx
                 .background_executor()
-                .spawn(async move { (check_autostart)() })
+                .spawn(async move { ((check_autostart)(), (check_ai_key)()) })
                 .await;
             let _ = this.update(cx, |view, cx| {
+                let mut changed = false;
                 if view.autostart_enabled != enabled {
                     view.autostart_enabled = enabled;
+                    changed = true;
+                }
+                if view.has_ai_key != has_key {
+                    view.has_ai_key = has_key;
+                    changed = true;
+                }
+                if changed {
                     cx.notify();
                 }
             });

@@ -67,7 +67,23 @@ impl AppDiscoverer for FixtureDiscoverer {
                 version: Some("24.08".into()),
                 category: Some("文件归档".into()),
                 aliases: vec!["zip".into()],
-                tags: Vec::new(),
+                tags: vec!["x64".into()],
+                icon_key: None,
+                usb_relative: true,
+                score: None,
+            },
+            AppEntry {
+                id: AppId::new("portable::usb::hexpad/hexpad64.exe"),
+                name: "HexPad".into(),
+                subtitle: "便携工具 · hexpad64.exe".into(),
+                description: "Hex inspector".into(),
+                source: SourceKind::Portable,
+                target_path: PathBuf::from(r"D:\Portable\HexPad\hexpad64.exe"),
+                working_dir: PathBuf::from(r"D:\Portable\HexPad"),
+                version: Some("1.2".into()),
+                category: Some("Portable".into()),
+                aliases: Vec::new(),
+                tags: vec!["x64".into()],
                 icon_key: None,
                 usb_relative: true,
                 score: None,
@@ -381,4 +397,67 @@ fn ui_scale_backdrop_opacity_and_residency_persist_and_notify_host(cx: &mut Test
         *last_residency.lock().unwrap(),
         Some(sling_core::ResidencyMode::BackgroundSilent)
     );
+}
+
+struct MockAiTransport;
+impl sling_core::JsonHttpClient for MockAiTransport {
+    fn post_json(
+        &self,
+        _url: &str,
+        _bearer_token: Option<&str>,
+        _body_json: &str,
+        _timeout_ms: u32,
+    ) -> SlingResult<String> {
+        Ok(r#"{"choices":[{"message":{"content":"{\"items\":[{\"idx\":0,\"category\":\"开发编程\",\"summary\":\"十六进制二进制文件查看编辑器\",\"keywords\":[\"十六进制\",\"二进制分析\",\"hex\"]}]}"}}]}"#.to_string())
+    }
+}
+
+#[gpui_kit::test]
+fn offline_catalog_and_ai_enrichment_enable_functional_search_in_ui(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let callbacks = LauncherCallbacks {
+        ai_http_client: Some(Arc::new(MockAiTransport)),
+        ..LauncherCallbacks::default()
+    };
+    let (handle, _launcher) = open_launcher(cx, Arc::clone(&engine), executor, callbacks);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+
+        // Built-in zero-network offline catalog already enriches PotPlayer -> query "看视频" matches it!
+        window.input("看视频", cx);
+        assert!(
+            window
+                .try_find("portable::usb::potplayer/potplayermini64.exe")
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find("portable::usb::hexpad/hexpad64.exe")
+                .is_none()
+        );
+        window.press("escape", cx);
+
+        // Open Settings -> AI & Privacy tab -> enable AI -> click "一键 AI 补全".
+        window.press("ctrl-,", cx);
+        window.click("settings-tab-ai", cx);
+        window.click("ai-toggle-enabled", cx);
+        window.click("ai-run-enrich-btn", cx);
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-close-btn", cx);
+        // Searching the AI-generated functional keyword now surfaces HexPad immediately!
+        window.input("二进制分析", cx);
+        assert!(
+            window
+                .try_find("portable::usb::hexpad/hexpad64.exe")
+                .is_some()
+        );
+    })
+    .unwrap();
 }

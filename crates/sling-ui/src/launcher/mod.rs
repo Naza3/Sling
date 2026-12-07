@@ -1,4 +1,5 @@
 mod actions;
+mod ai_ops;
 mod appearance_ops;
 mod chrome;
 mod list_view;
@@ -16,7 +17,9 @@ use gpui_kit::{
     component::input::{InputEvent, InputState},
     px,
 };
-use sling_core::{AppExecutor, AppId, BackdropStyle, ResidencyMode, ThemePreference, ViewMode};
+use sling_core::{
+    AppExecutor, AppId, BackdropStyle, JsonHttpClient, ResidencyMode, ThemePreference, ViewMode,
+};
 use sling_engine::{IndexSnapshot, SlingEngine};
 
 use crate::{
@@ -96,6 +99,12 @@ pub type BackdropChangeCallback = Arc<dyn Fn(BackdropStyle, bool) + Send + Sync>
 /// Residency mode switch callback injected by `apps/sling`.
 pub type ResidencyChangeCallback = Arc<dyn Fn(ResidencyMode) + Send + Sync>;
 
+/// Encrypted secret save callback injected by `apps/sling` (DPAPI on Windows).
+pub type SaveSecretCallback = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+/// Encrypted secret loader callback injected by `apps/sling`.
+pub type LoadSecretCallback = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
 /// Host callbacks injected by `apps/sling` (keeps `sling-ui` decoupled from `sling-win`).
 pub struct LauncherCallbacks {
     pub on_rescan: Arc<dyn Fn() + Send + Sync>,
@@ -107,6 +116,10 @@ pub struct LauncherCallbacks {
     pub set_autostart_enabled: Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
     pub resolve_volume_serial: VolumeSerialResolver,
     pub on_watch_dir: WatchDirCallback,
+    pub ai_http_client: Option<Arc<dyn JsonHttpClient>>,
+    pub has_ai_key: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub load_ai_key: LoadSecretCallback,
+    pub save_ai_key: SaveSecretCallback,
 }
 
 impl Default for LauncherCallbacks {
@@ -121,6 +134,10 @@ impl Default for LauncherCallbacks {
             set_autostart_enabled: Arc::new(|_| Ok(())),
             resolve_volume_serial: Arc::new(|_| None),
             on_watch_dir: Arc::new(|_| {}),
+            ai_http_client: None,
+            has_ai_key: Arc::new(|| false),
+            load_ai_key: Arc::new(|| None),
+            save_ai_key: Arc::new(|_| Ok(())),
         }
     }
 }
@@ -161,6 +178,8 @@ pub struct SlingLauncher {
     window_opacity_percent: u8,
     residency_mode: ResidencyMode,
     autostart_enabled: bool,
+    has_ai_key: bool,
+    ai_running: bool,
     status_toast: Option<(SharedString, bool)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -241,6 +260,8 @@ impl SlingLauncher {
             window_opacity_percent: cfg.window_opacity_percent.clamp(45, 100),
             residency_mode: cfg.residency_mode,
             autostart_enabled: cfg.launch_at_startup,
+            has_ai_key: false,
+            ai_running: false,
             status_toast: None,
             _subscriptions: vec![sub, blur_sub],
         }

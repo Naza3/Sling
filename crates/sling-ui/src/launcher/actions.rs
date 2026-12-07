@@ -206,6 +206,8 @@ impl SlingLauncher {
         if let Some(modal) = &self.settings_modal {
             if modal.hotkey_input.focus_handle(cx).is_focused(window) {
                 self.apply_hotkey_from_settings(cx);
+            } else if modal.active_tab == crate::settings_modal::SettingsTab::Ai {
+                self.save_ai_settings(window, cx);
             } else {
                 self.add_root_from_settings(window, cx);
             }

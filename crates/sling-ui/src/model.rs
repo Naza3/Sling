@@ -68,6 +68,9 @@ pub struct UiItem {
     pub working_dir_path: PathBuf,
     pub version: String,
     pub category: String,
+    pub arch_badge: Option<&'static str>,
+    pub ai_keywords: Vec<String>,
+    pub ai_source_label: Option<&'static str>,
     pub custom_aliases: Vec<String>,
     pub aliases_display: String,
     pub icon: IconName,
@@ -118,22 +121,46 @@ impl UiItem {
             Some(_) => "近期使用".to_string(),
             None => "尚未启动".to_string(),
         };
+        let arch_badge = app.entry.tags.iter().find_map(|t| match t.as_str() {
+            "x64" => Some("x64"),
+            "arm64" => Some("ARM64"),
+            "x86" => Some("x86"),
+            _ => None,
+        });
+        let ai_source_label = app.ai_source_model.as_deref().and_then(|m| {
+            if m.is_empty() {
+                None
+            } else if m == "offline-catalog" {
+                Some("内置词典")
+            } else {
+                Some("AI 补全")
+            }
+        });
+        let category = app
+            .effective_category()
+            .unwrap_or(app.entry.source.label_zh())
+            .to_string();
+        let description = app.effective_summary().to_string();
+        let subtitle = match app.ai_summary.as_deref().filter(|s| !s.is_empty()) {
+            Some(summary) => format!("{category} · {summary}"),
+            None => app.entry.subtitle.clone(),
+        };
 
         Self {
             id: app.entry.id.clone(),
             name,
-            subtitle: app.entry.subtitle.clone(),
-            description: app.entry.description.clone(),
+            subtitle,
+            description,
             source: app.entry.source,
             executable,
             target_path: app.entry.target_path.clone(),
             working_dir,
             working_dir_path,
             version: app.entry.version.clone().unwrap_or_else(|| "—".to_string()),
-            category: app
-                .effective_category()
-                .unwrap_or(app.entry.source.label_zh())
-                .to_string(),
+            category,
+            arch_badge,
+            ai_keywords: app.ai_keywords.clone(),
+            ai_source_label,
             custom_aliases: app.custom_aliases.clone(),
             aliases_display,
             icon,

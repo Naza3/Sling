@@ -11,19 +11,24 @@ use gpui_kit::{
     px, size,
 };
 use raw_window_handle::HasWindowHandle;
-use sling_core::{AppExecutor, ResidencyMode, StorageMode, StoragePaths, ThemePreference};
+use sling_core::{
+    AppExecutor, JsonHttpClient, ResidencyMode, SecretStore as _, StorageMode, StoragePaths,
+    ThemePreference,
+};
 use sling_engine::{EngineVolumeMount, IndexSnapshot, SlingEngine};
 use sling_ui::{
     BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH, LauncherCallbacks, SlingAssets, SlingLauncher,
     gpui_backdrop,
 };
 use sling_win::{
-    NativeWindowHandle, ShellCommand, SingleInstanceGuard, WinShellHost, WindowsPlatform,
-    enumerate_drive_volumes, is_autostart_enabled, set_autostart_enabled, volume_serial_for_path,
+    DpapiSecretStore, NativeWindowHandle, ShellCommand, SingleInstanceGuard, WinHttpClient,
+    WinShellHost, WindowsPlatform, enumerate_drive_volumes, is_autostart_enabled,
+    set_autostart_enabled, volume_serial_for_path,
 };
 
 const ICON_PREFETCH_BATCH_SIZE: usize = 16;
 const ICON_WORKER_THREADS: usize = 4;
+const AI_API_KEY_SECRET_NAME: &str = "ai_api_key";
 
 /// Zero-polling async event queue woken directly from Win32 / watcher OS threads.
 struct AsyncSignalQueue<T> {
@@ -190,6 +195,11 @@ fn main() {
             let host_for_hk = shell_host_for_app.clone();
             let host_for_residency = shell_host_for_app.clone();
             let watcher_for_cb = watcher_for_app.clone();
+            let secret_store = Arc::new(DpapiSecretStore::new(&engine_for_app.paths().root_dir));
+            let secret_has = Arc::clone(&secret_store);
+            let secret_load = Arc::clone(&secret_store);
+            let secret_save = Arc::clone(&secret_store);
+            let http_client: Arc<dyn JsonHttpClient> = Arc::new(WinHttpClient::new());
 
             let callbacks = LauncherCallbacks {
                 on_rescan: Arc::new(move || {
@@ -228,6 +238,19 @@ fn main() {
                     if let Some(w) = watcher_for_cb.as_ref() {
                         w.watch_dir(dir);
                     }
+                }),
+                ai_http_client: Some(http_client),
+                has_ai_key: Arc::new(move || secret_has.has_secret(AI_API_KEY_SECRET_NAME)),
+                load_ai_key: Arc::new(move || {
+                    secret_load
+                        .load_secret(AI_API_KEY_SECRET_NAME)
+                        .ok()
+                        .flatten()
+                }),
+                save_ai_key: Arc::new(move |val| {
+                    secret_save
+                        .save_secret(AI_API_KEY_SECRET_NAME, val)
+                        .map_err(|e| e.to_string())
                 }),
             };
 

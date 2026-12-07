@@ -193,6 +193,7 @@ fn main() {
             let hide_slot = Arc::clone(&native_hwnd_slot);
             let backdrop_slot = Arc::clone(&native_hwnd_slot);
             let topmost_slot = Arc::clone(&native_hwnd_slot);
+            let resize_slot = Arc::clone(&native_hwnd_slot);
             let host_for_hk = shell_host_for_app.clone();
             let host_for_residency = shell_host_for_app.clone();
             let watcher_for_cb = watcher_for_app.clone();
@@ -233,6 +234,13 @@ fn main() {
                         hwnd.set_always_on_top(enabled);
                     }
                 }),
+                on_resize_client: Some(Arc::new(move |w, h| {
+                    if let Ok(guard) = resize_slot.lock()
+                        && let Some(hwnd) = *guard
+                    {
+                        hwnd.resize_client_logical(w, h);
+                    }
+                })),
                 on_residency_change: Arc::new(move |mode| {
                     if let Some(host) = host_for_residency.as_ref() {
                         host.set_tray_visible(mode.shows_tray());
@@ -332,6 +340,7 @@ fn main() {
                                     if engine_from_shell.config().residency_mode
                                         == ResidencyMode::OnDemand
                                     {
+                                        let _ = engine_from_shell.flush_config();
                                         cx.update(|cx| cx.quit());
                                         return;
                                     }
@@ -409,6 +418,7 @@ fn main() {
                                 .detach();
                         }
                         ShellCommand::Quit => {
+                            let _ = engine_from_shell.flush_config();
                             cx.update(|cx| cx.quit());
                             return;
                         }
@@ -474,7 +484,12 @@ fn show_launcher_window(
     weak_view: &gpui_kit::WeakEntity<SlingLauncher>,
     cx: &mut gpui_kit::AsyncApp,
 ) {
-    hwnd.position_on_cursor_monitor(cfg.always_on_top);
+    let scale = cfg.ui_scale();
+    hwnd.position_and_size_on_cursor_monitor(
+        BASE_WINDOW_WIDTH * scale,
+        BASE_WINDOW_HEIGHT * scale,
+        cfg.always_on_top,
+    );
     hwnd.show_and_focus(cfg.always_on_top);
     // Re-apply DWM/Win10 backdrop after ShowWindow so `--background` cold-start windows
     // reliably receive Win10 SetWindowCompositionAttribute blur on first reveal.

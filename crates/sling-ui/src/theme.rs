@@ -9,7 +9,7 @@ pub const BASE_WINDOW_WIDTH: f32 = 820.0;
 /// Base launcher height at 100% UI scale (logical pixels).
 pub const BASE_WINDOW_HEIGHT: f32 = 548.0;
 /// Preset proportional UI scale steps exposed in Settings and `Ctrl+-` / `Ctrl+=`.
-pub const UI_SCALE_PRESETS: &[u16] = &[80, 90, 100, 110, 125, 150];
+pub const UI_SCALE_PRESETS: &[u16] = &[75, 80, 90, 100, 110, 125, 150];
 
 /// Converts a 100%-scale design pixel size into proportional `Rems` so
 /// `Theme::global_mut(cx).font_size = px(font_size_px * scale)` scales typography,
@@ -169,8 +169,8 @@ impl Palette {
             kbd_border: rgba(0x0F172A20).into(),
             kbd_text: rgba(0x4B5563FF).into(),
 
-            card_bg: rgba(0xFFFFFFCC).into(),
-            card_border: rgba(0x0F172A14).into(),
+            card_bg: rgba(0x0F172A0D).into(),
+            card_border: rgba(0x0F172A24).into(),
             success: rgba(0x059669FF).into(),
             success_bg: rgba(0x10B9811C).into(),
             danger: rgba(0xDC2626FF).into(),
@@ -203,9 +203,9 @@ impl Palette {
                 p.footer_bg.a = (clamped * 0.58).clamp(0.06, 0.90);
                 p.sub_bar_bg.a = (clamped * 0.14).clamp(0.03, 0.22);
                 p.card_bg.a = if dark {
-                    (clamped * 0.12).clamp(0.05, 0.18)
+                    (clamped * 0.12).clamp(0.08, 0.18)
                 } else {
-                    (clamped * 0.62).clamp(0.18, 0.80)
+                    (0.06 + clamped * 0.04).clamp(0.06, 0.12)
                 };
                 p.top_sheen_start.a = if dark {
                     (clamped * 0.08).clamp(0.03, 0.10)
@@ -219,15 +219,39 @@ impl Palette {
                 p.footer_bg.a = (clamped * 0.62).clamp(0.08, 0.95);
                 p.sub_bar_bg.a = (clamped * 0.14).clamp(0.03, 0.22);
                 p.card_bg.a = if dark {
-                    (clamped * 0.14).clamp(0.06, 0.20)
+                    (clamped * 0.14).clamp(0.08, 0.20)
                 } else {
-                    (clamped * 0.65).clamp(0.20, 0.82)
+                    (0.06 + clamped * 0.04).clamp(0.06, 0.12)
                 };
                 p.top_sheen_start.a = if dark {
                     (clamped * 0.08).clamp(0.03, 0.10)
                 } else {
                     (clamped * 0.50).clamp(0.14, 0.72)
                 };
+            }
+        }
+        if backdrop != BackdropStyle::Solid {
+            // Gracefully soften Light kbd/pill backgrounds on glass instead of hard opaque bricks.
+            if !dark {
+                let chip_a = (0.55 + clamped * 0.40).clamp(0.55, 0.95);
+                p.kbd_bg.a = chip_a;
+                p.pill_active_bg.a = chip_a;
+            }
+            // Lift border, selection, and secondary text contrast at very low opacity (< 45%).
+            if clamped < 0.45 {
+                let boost = (0.45 - clamped) / 0.35; // 0.0..=1.0
+                p.shell_border.a = (p.shell_border.a + 0.12 * boost).min(0.45);
+                p.divider.a = (p.divider.a + 0.08 * boost).min(0.30);
+                p.card_border.a = (p.card_border.a + 0.09 * boost).min(0.32);
+                p.row_selected_bg.a = (p.row_selected_bg.a + 0.08 * boost).min(0.24);
+                p.row_selected_border.a = (p.row_selected_border.a + 0.10 * boost).min(0.40);
+                if dark {
+                    p.text_muted = rgba(0xA4ACBFFF).into();
+                    p.text_faint = rgba(0x7E879CFF).into();
+                } else {
+                    p.text_muted = rgba(0x374151FF).into();
+                    p.text_faint = rgba(0x4B5563FF).into();
+                }
             }
         }
         p
@@ -318,4 +342,25 @@ pub fn icon_gradient(top_hex: u32, bottom_hex: u32) -> Background {
         linear_color_stop(rgba(top_hex), 0.),
         linear_color_stop(rgba(bottom_hex), 1.),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn low_opacity_glass_lifts_contrast_and_separates_light_modal_cards() {
+        let low_light = Palette::for_appearance(false, BackdropStyle::Acrylic, 0.15);
+        let high_light = Palette::for_appearance(false, BackdropStyle::Acrylic, 0.85);
+        assert!(low_light.shell_border.a > high_light.shell_border.a);
+        assert!(low_light.row_selected_bg.a > high_light.row_selected_bg.a);
+        assert!(low_light.kbd_bg.a < 0.75);
+        // Light cards use subtle cool tint instead of white-on-white over white popovers.
+        assert_ne!(low_light.card_bg.l, low_light.popover_bg.l);
+
+        let low_dark = Palette::for_appearance(true, BackdropStyle::Acrylic, 0.15);
+        let high_dark = Palette::for_appearance(true, BackdropStyle::Acrylic, 0.85);
+        assert!(low_dark.divider.a > high_dark.divider.a);
+        assert!(low_dark.text_muted.l > high_dark.text_muted.l);
+    }
 }

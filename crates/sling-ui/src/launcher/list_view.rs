@@ -115,9 +115,8 @@ impl SlingLauncher {
                                     .when(selected, |this| this.bg(p.row_selected_bg))
                                     .when(!selected, |this| this.hover(move |st| st.bg(hover_bg)))
                                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                        if *hovered && this.selected_idx != selectable_idx {
-                                            this.selected_idx = selectable_idx;
-                                            cx.notify();
+                                        if *hovered {
+                                            this.select_index(selectable_idx, cx);
                                         }
                                     }))
                                     .on_click(cx.listener(move |this, _, window, cx| {

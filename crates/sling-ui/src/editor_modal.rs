@@ -65,6 +65,7 @@ pub fn render_metadata_editor(
                 .w(s(380.0))
                 .max_w(gpui_kit::relative(0.92))
                 .max_h(gpui_kit::relative(0.90))
+                .overflow_hidden()
                 .rounded(s(12.0))
                 .bg(p.popover_bg)
                 .border_1()
@@ -77,26 +78,34 @@ pub fn render_metadata_editor(
                 })
                 .child(
                     h_flex()
+                        .gap(s(8.0))
                         .justify_between()
                         .items_center()
                         .child(
                             h_flex()
+                                .flex_1()
+                                .min_w_0()
                                 .items_center()
                                 .gap(s(8.0))
                                 .child(
-                                    Icon::new(IconName::Tag)
-                                        .size(s(14.0))
-                                        .text_color(p.accent_text),
+                                    div().flex_none().child(
+                                        Icon::new(IconName::Tag)
+                                            .size(s(14.0))
+                                            .text_color(p.accent_text),
+                                    ),
                                 )
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_size(s(13.0))
                                         .font_semibold()
                                         .text_color(p.text_primary)
                                         .child(format!("编辑元数据 · {}", editor.app_name)),
                                 ),
                         )
-                        .child(kbd_cap("Esc", p)),
+                        .child(div().flex_none().child(kbd_cap("Esc", p))),
                 )
                 .child(div().h(px(1.0)).w_full().bg(p.divider))
                 .child(

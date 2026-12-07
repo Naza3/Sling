@@ -147,66 +147,72 @@ impl SlingLauncher {
             .w_full()
             .flex_none()
             .px(s(14.0))
+            .gap(s(8.0))
             .items_center()
             .justify_between()
             .bg(p.sub_bar_bg)
             .border_b_1()
             .border_color(p.divider)
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(s(4.0))
-                    .children(FilterTab::ALL.into_iter().map(|tab| {
-                        let active = self.filter == tab;
-                        let count = self.count_for(tab);
-                        let hover_bg = p.pill_hover_bg;
-                        h_flex()
-                            .id(("tab", tab as usize))
-                            .h(s(24.0))
-                            .px(s(9.0))
-                            .rounded(s(6.0))
-                            .items_center()
-                            .gap(s(5.0))
-                            .cursor_pointer()
-                            .when(active, |this| {
-                                this.bg(p.pill_active_bg)
-                                    .border_1()
-                                    .border_color(p.pill_active_border)
-                            })
-                            .when(!active, |this| this.hover(move |st| st.bg(hover_bg)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.filter = tab;
-                                this.selected_idx = 0;
-                                this.scroll_handle.scroll_to_item(0);
-                                this.search_input.update(cx, |i, cx| i.focus(window, cx));
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .text_size(s(11.5))
-                                    .text_color(if active { p.text_primary } else { p.text_muted })
-                                    .child(tab.label()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(s(10.0))
-                                    .text_color(if active { p.accent_text } else { p.text_faint })
-                                    .child(count.to_string()),
-                            )
-                    })),
-            )
+            .child(h_flex().flex_none().items_center().gap(s(4.0)).children(
+                FilterTab::ALL.into_iter().map(|tab| {
+                    let active = self.filter == tab;
+                    let count = self.count_for(tab);
+                    let hover_bg = p.pill_hover_bg;
+                    h_flex()
+                        .id(("tab", tab as usize))
+                        .h(s(24.0))
+                        .px(s(9.0))
+                        .rounded(s(6.0))
+                        .items_center()
+                        .gap(s(5.0))
+                        .cursor_pointer()
+                        .when(active, |this| {
+                            this.bg(p.pill_active_bg)
+                                .border_1()
+                                .border_color(p.pill_active_border)
+                        })
+                        .when(!active, |this| this.hover(move |st| st.bg(hover_bg)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.filter = tab;
+                            this.selected_idx = 0;
+                            this.scroll_handle.scroll_to_item(0);
+                            this.reset_inspector_scroll();
+                            this.search_input.update(cx, |i, cx| i.focus(window, cx));
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .text_size(s(11.5))
+                                .text_color(if active { p.text_primary } else { p.text_muted })
+                                .child(tab.label()),
+                        )
+                        .child(
+                            div()
+                                .text_size(s(10.0))
+                                .text_color(if active { p.accent_text } else { p.text_faint })
+                                .child(count.to_string()),
+                        )
+                }),
+            ))
             .child(
                 h_flex()
                     .id("portable-summary-trigger")
+                    .min_w_0()
                     .items_center()
                     .gap(s(5.0))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_settings(window, cx);
                     }))
-                    .child(Icon::new(IconName::Usb).size(s(11.5)).text_color(p.success))
                     .child(
                         div()
+                            .flex_none()
+                            .child(Icon::new(IconName::Usb).size(s(11.5)).text_color(p.success)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(s(10.5))
                             .text_color(p.text_muted)
                             .child(self.portable_root_label.clone()),
@@ -311,6 +317,7 @@ impl SlingLauncher {
                     .child(
                         h_flex()
                             .id("footer-actions-btn")
+                            .test_support()
                             .items_center()
                             .gap(s(5.0))
                             .px(s(7.0))
@@ -319,6 +326,9 @@ impl SlingLauncher {
                             .cursor_pointer()
                             .when(self.show_actions, |this| this.bg(p.accent_soft))
                             .hover(move |st| st.bg(p.pill_hover_bg))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_actions = !this.show_actions;
                                 this.actions_anchor = None;

@@ -4,11 +4,12 @@ mod roots;
 
 use gpui_kit::{
     BoxShadow, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, TestSupportExt as _,
+    ScrollHandle, StatefulInteractiveElement, Styled, TestSupportExt as _,
     assets::IconName,
     component::{
         Icon, Sizable as _, StyledExt as _, h_flex,
         input::{Input, InputState},
+        scroll::Scrollbar,
         slider::SliderState,
         v_flex,
     },
@@ -36,6 +37,8 @@ pub enum SettingsTab {
 
 pub struct SettingsModalState {
     pub active_tab: SettingsTab,
+    pub general_scroll_handle: ScrollHandle,
+    pub ai_scroll_handle: ScrollHandle,
     pub root_path_input: Entity<InputState>,
     pub root_label_input: Entity<InputState>,
     pub hotkey_input: Entity<InputState>,
@@ -186,10 +189,12 @@ pub fn render_settings_modal(
                         .child(match state.active_tab {
                             SettingsTab::General => v_flex()
                                 .id("settings-scroll-body")
+                                .test_support()
                                 .size_full()
                                 .overflow_y_scroll()
+                                .track_scroll(&state.general_scroll_handle)
                                 .gap(s(10.0))
-                                .pr(s(4.0))
+                                .pr(s(8.0))
                                 .child(render_appearance_section(
                                     state,
                                     props.ui_scale_percent,
@@ -208,10 +213,12 @@ pub fn render_settings_modal(
                                 .into_any_element(),
                             SettingsTab::Ai => v_flex()
                                 .id("settings-ai-body")
+                                .test_support()
                                 .size_full()
                                 .overflow_y_scroll()
+                                .track_scroll(&state.ai_scroll_handle)
                                 .gap(s(10.0))
-                                .pr(s(4.0))
+                                .pr(s(8.0))
                                 .child(render_ai_section(
                                     state,
                                     &config.ai,
@@ -221,7 +228,11 @@ pub fn render_settings_modal(
                                     cx,
                                 ))
                                 .into_any_element(),
-                        }),
+                        })
+                        .child(Scrollbar::vertical(match state.active_tab {
+                            SettingsTab::General => &state.general_scroll_handle,
+                            SettingsTab::Ai => &state.ai_scroll_handle,
+                        })),
                 )
                 .child(div().h(px(1.0)).w_full().flex_none().bg(p.divider))
                 .child(render_hotkey_and_toggles_row(

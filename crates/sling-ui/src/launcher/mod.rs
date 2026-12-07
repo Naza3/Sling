@@ -10,11 +10,13 @@ mod settings_ops;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, KeyBinding, Pixels, Point,
     ScrollHandle, SharedString, Subscription, Window, actions,
     component::input::{InputEvent, InputState},
+    point, px,
 };
 use sling_core::{
     AppExecutor, AppId, BackdropStyle, JsonHttpClient, ResidencyMode, SlingConfig, ThemePreference,
@@ -55,6 +57,7 @@ actions!(
         OpenFolderAction,
         HideAppAction,
         CopyPathAction,
+        UninstallAppAction,
         QuitApp,
     ]
 );
@@ -71,6 +74,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-o", OpenFolderAction, Some("SlingLauncher")),
         KeyBinding::new("ctrl-h", HideAppAction, Some("SlingLauncher")),
         KeyBinding::new("ctrl-shift-c", CopyPathAction, Some("SlingLauncher")),
+        KeyBinding::new(
+            "ctrl-shift-delete",
+            UninstallAppAction,
+            Some("SlingLauncher"),
+        ),
         KeyBinding::new("ctrl-k", ToggleActions, Some("SlingLauncher")),
         KeyBinding::new("ctrl-i", ToggleInspector, Some("SlingLauncher")),
         KeyBinding::new("ctrl-g", ToggleGrid, Some("SlingLauncher")),
@@ -108,6 +116,9 @@ pub type SaveSecretCallback = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sy
 /// Encrypted secret loader callback injected by `apps/sling`.
 pub type LoadSecretCallback = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
+/// Live logical client-area resize hook injected by `apps/sling` (bypasses stale GPUI frame cache).
+pub type ResizeClientCallback = Arc<dyn Fn(f32, f32) + Send + Sync>;
+
 /// Host callbacks injected by `apps/sling` (keeps `sling-ui` decoupled from `sling-win`).
 pub struct LauncherCallbacks {
     pub on_rescan: Arc<dyn Fn() + Send + Sync>,
@@ -115,6 +126,7 @@ pub struct LauncherCallbacks {
     pub on_hotkey_change: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     pub on_backdrop_change: BackdropChangeCallback,
     pub on_always_on_top_change: AlwaysOnTopChangeCallback,
+    pub on_resize_client: Option<ResizeClientCallback>,
     pub on_residency_change: ResidencyChangeCallback,
     pub is_autostart_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
     pub set_autostart_enabled: Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
@@ -134,6 +146,7 @@ impl Default for LauncherCallbacks {
             on_hotkey_change: Arc::new(|_| true),
             on_backdrop_change: Arc::new(|_, _| true),
             on_always_on_top_change: Arc::new(|_| {}),
+            on_resize_client: None,
             on_residency_change: Arc::new(|_| {}),
             is_autostart_enabled: Arc::new(|| false),
             set_autostart_enabled: Arc::new(|_| Ok(())),
@@ -167,7 +180,9 @@ pub struct SlingLauncher {
     snapshot: Arc<IndexSnapshot>,
     callbacks: LauncherCallbacks,
     is_scanning: bool,
-    native_dialog_open: bool,
+    native_dialog_count: usize,
+    suppress_blur_until: Option<Instant>,
+    config_dirty: bool,
     portable_root_label: SharedString,
     items: Vec<UiItem>,
     id_to_idx: HashMap<AppId, usize>,
@@ -240,10 +255,14 @@ impl SlingLauncher {
         );
 
         let blur_sub = cx.observe_window_activation(window, |this, window, cx| {
+            let blur_suppressed = this.native_dialog_count > 0
+                || this
+                    .suppress_blur_until
+                    .is_some_and(|until| Instant::now() < until);
             if !window.is_window_active()
                 && this.metadata_editor.is_none()
                 && this.settings_modal.is_none()
-                && !this.native_dialog_open
+                && !blur_suppressed
             {
                 this.show_actions = false;
                 this.actions_anchor = None;
@@ -265,7 +284,9 @@ impl SlingLauncher {
             snapshot,
             callbacks,
             is_scanning: true,
-            native_dialog_open: false,
+            native_dialog_count: 0,
+            suppress_blur_until: None,
+            config_dirty: false,
             portable_root_label,
             items,
             id_to_idx,
@@ -298,6 +319,7 @@ impl SlingLauncher {
     }
 
     pub fn prepare_for_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_dirty_config_async(cx);
         self.show_actions = false;
         self.actions_anchor = None;
         self.settings_modal = None;
@@ -306,11 +328,38 @@ impl SlingLauncher {
         self.status_toast = None;
         self.selected_idx = 0;
         self.scroll_handle.scroll_to_item(0);
+        self.reset_inspector_scroll();
         self.search_input.update(cx, |input, cx| {
             input.set_value("", window, cx);
             input.focus(window, cx);
         });
         cx.notify();
+    }
+
+    pub(super) fn reset_inspector_scroll(&self) {
+        self.inspector_scroll_handle
+            .set_offset(point(px(0.0), px(0.0)));
+    }
+
+    pub(super) fn flush_dirty_config_async(&mut self, cx: &mut Context<Self>) {
+        if !self.config_dirty {
+            return;
+        }
+        self.config_dirty = false;
+        let engine = Arc::clone(&self.engine);
+        cx.background_executor()
+            .spawn(async move {
+                let _ = engine.flush_config();
+            })
+            .detach();
+    }
+
+    pub fn close_actions(&mut self, cx: &mut Context<Self>) {
+        if self.show_actions {
+            self.show_actions = false;
+            self.actions_anchor = None;
+            cx.notify();
+        }
     }
 
     pub fn report_error(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -324,11 +373,12 @@ impl SlingLauncher {
     }
 
     pub(super) fn persist_config_change(
-        &self,
+        &mut self,
         mutate: impl FnOnce(&mut sling_core::SlingConfig),
         cx: &mut Context<Self>,
     ) {
         self.engine.update_config_in_memory(mutate);
+        self.config_dirty = false;
         let engine = Arc::clone(&self.engine);
         cx.background_executor()
             .spawn(async move {
@@ -358,8 +408,12 @@ impl SlingLauncher {
     }
 
     pub fn select_index(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if self.show_actions {
+            return;
+        }
         if self.selected_idx != idx {
             self.selected_idx = idx;
+            self.reset_inspector_scroll();
             cx.notify();
         }
     }
@@ -373,7 +427,10 @@ impl SlingLauncher {
         anchor: Option<Point<Pixels>>,
         cx: &mut Context<Self>,
     ) {
-        self.selected_idx = selectable_idx;
+        if self.selected_idx != selectable_idx {
+            self.selected_idx = selectable_idx;
+            self.reset_inspector_scroll();
+        }
         self.show_actions = true;
         self.actions_anchor = anchor;
         self.action_idx = 0;

@@ -334,7 +334,7 @@ pub fn actions_for(item: &UiItem) -> Vec<ActionEntry> {
         actions.push(ActionEntry {
             kind: AppActionKind::UninstallOrTrash,
             label: uninstall_label,
-            shortcut: "Del",
+            shortcut: "Ctrl+Shift+Del",
             icon: IconName::Trash,
             destructive: true,
         });

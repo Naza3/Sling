@@ -1,5 +1,6 @@
 //! Linear x Raycast styled GPUI presentation layer for Sling.
 
+mod actions_popover;
 mod assets;
 mod editor_modal;
 mod grid_view;

@@ -149,6 +149,7 @@ impl SlingLauncher {
                 let cur = self.selected_idx.min(len - 1);
                 let next = (cur as isize + delta).rem_euclid(len as isize) as usize;
                 self.selected_idx = next;
+                self.reset_inspector_scroll();
                 if let Some(&row_ix) = row_positions.get(next) {
                     self.scroll_handle.scroll_to_item(row_ix);
                 }
@@ -162,6 +163,7 @@ impl SlingLauncher {
                 }
                 let cur = self.selected_idx.min(len - 1);
                 self.selected_idx = (cur as isize + delta).rem_euclid(len as isize) as usize;
+                self.reset_inspector_scroll();
             }
         }
         cx.notify();

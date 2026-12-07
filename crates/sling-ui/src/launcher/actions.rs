@@ -1,10 +1,11 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{
     AppContext as _, ClipboardItem, Context, Focusable as _, Window,
     component::{Theme, ThemeMode, input::InputState},
 };
-use sling_core::{LaunchSpec, ThemePreference};
+use sling_core::{LaunchSpec, ResidencyMode, SourceKind, ThemePreference};
 use sling_engine::{CMD_GRID_ID, CMD_RESCAN_ID, CMD_SETTINGS_ID, eval_quick_calc};
 
 use super::SlingLauncher;
@@ -28,6 +29,13 @@ impl SlingLauncher {
         let item = self.items[item_idx].clone();
         self.show_actions = false;
         self.actions_anchor = None;
+
+        if item.source == SourceKind::Command && kind != AppActionKind::Open {
+            self.search_input
+                .update(cx, |input, cx| input.focus(window, cx));
+            cx.notify();
+            return;
+        }
 
         match item.id.as_str() {
             CMD_RESCAN_ID => {
@@ -197,6 +205,9 @@ impl SlingLauncher {
                 .detach();
             }
             AppActionKind::UninstallOrTrash => {
+                if self.native_dialog_count > 0 {
+                    return;
+                }
                 let Some(indexed) = self.snapshot.entries.iter().find(|a| a.entry.id == item.id)
                 else {
                     return;
@@ -205,7 +216,12 @@ impl SlingLauncher {
                 let portable_roots = self.engine.config().portable_roots;
                 let executor = Arc::clone(&self.executor);
                 let on_rescan = Arc::clone(&self.callbacks.on_rescan);
-                self.native_dialog_open = true;
+                self.native_dialog_count += 1;
+                if self.always_on_top {
+                    // Temporarily suspend HWND_TOPMOST so Windows' native Recycle Bin / uninstaller
+                    // confirmation prompt is never hidden behind Sling's centered window.
+                    (self.callbacks.on_always_on_top_change)(false);
+                }
 
                 cx.spawn(async move |this, cx| {
                     let outcome = cx
@@ -213,9 +229,13 @@ impl SlingLauncher {
                         .spawn(async move { executor.uninstall_or_trash(&entry, &portable_roots) })
                         .await;
                     let _ = this.update(cx, |view, cx| {
-                        view.native_dialog_open = false;
+                        view.native_dialog_count = view.native_dialog_count.saturating_sub(1);
+                        view.suppress_blur_until =
+                            Some(Instant::now() + Duration::from_millis(450));
+                        let mut launched_external = false;
                         match outcome {
                             Ok(res) => {
+                                launched_external = !res.removed && !res.cancelled;
                                 view.status_toast = Some((res.message.into(), !res.cancelled));
                                 if res.removed {
                                     (on_rescan)();
@@ -224,6 +244,13 @@ impl SlingLauncher {
                             Err(err) => {
                                 view.status_toast =
                                     Some((format!("卸载/删除失败: {err}").into(), false));
+                            }
+                        }
+                        if view.native_dialog_count == 0 {
+                            if launched_external && view.residency_mode != ResidencyMode::OnDemand {
+                                (view.callbacks.on_hide)();
+                            } else if view.always_on_top {
+                                (view.callbacks.on_always_on_top_change)(true);
                             }
                         }
                         cx.notify();

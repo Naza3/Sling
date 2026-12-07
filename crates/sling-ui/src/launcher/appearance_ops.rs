@@ -52,12 +52,15 @@ impl SlingLauncher {
         apply_theme_font_size(self.font_size_px, self.ui_scale_percent, window, cx);
     }
 
-    /// Hides the launcher window in resident modes (`Tray` / `BackgroundSilent`), or exits
-    /// cleanly when configured for zero-residency `OnDemand` operation.
-    pub(super) fn dismiss_or_quit(&self, cx: &mut Context<Self>) {
+    /// Hides the launcher window in resident modes (`Tray` / `BackgroundSilent`), or flushes
+    /// config and exits cleanly when configured for zero-residency `OnDemand` operation.
+    pub(super) fn dismiss_or_quit(&mut self, cx: &mut Context<Self>) {
         if self.residency_mode == ResidencyMode::OnDemand {
+            self.config_dirty = false;
+            let _ = self.engine.flush_config();
             cx.quit();
         } else {
+            self.flush_dirty_config_async(cx);
             (self.callbacks.on_hide)();
         }
     }
@@ -69,17 +72,25 @@ impl SlingLauncher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let clamped = percent.clamp(75, 150);
+        let clamped = percent.clamp(
+            SlingConfig::MIN_SCALE_PERCENT,
+            SlingConfig::MAX_SCALE_PERCENT,
+        );
         if self.ui_scale_percent == clamped {
             return;
         }
         self.ui_scale_percent = clamped;
+        self.show_actions = false;
+        self.actions_anchor = None;
         let scale = f32::from(clamped) / 100.0;
+        let target_w = BASE_WINDOW_WIDTH * scale;
+        let target_h = BASE_WINDOW_HEIGHT * scale;
         self.sync_rem_and_font_size(window, cx);
-        window.resize(size(
-            px(BASE_WINDOW_WIDTH * scale),
-            px(BASE_WINDOW_HEIGHT * scale),
-        ));
+        if let Some(resize_native) = &self.callbacks.on_resize_client {
+            (resize_native)(target_w, target_h);
+        } else {
+            window.resize(size(px(target_w), px(target_h)));
+        }
 
         self.persist_config_change(|cfg| cfg.ui_scale_percent = clamped, cx);
         self.status_toast = Some((format!("界面缩放已设为 {clamped}%").into(), true));
@@ -98,6 +109,7 @@ impl SlingLauncher {
             return;
         }
         self.font_size_px = clamped;
+        self.config_dirty = true;
         self.sync_rem_and_font_size(window, cx);
         self.engine
             .update_config_in_memory(|cfg| cfg.font_size_px = clamped);
@@ -189,18 +201,30 @@ impl SlingLauncher {
             return;
         }
         self.window_opacity_percent = clamped;
+        self.config_dirty = true;
         self.engine
             .update_config_in_memory(|cfg| cfg.window_opacity_percent = clamped);
         cx.notify();
     }
 
-    /// Updates glass shell tint opacity (`10%–100%`) live and persists to config.
-    pub fn set_window_opacity_percent(&mut self, percent: u8, cx: &mut Context<Self>) {
+    /// Updates glass shell tint opacity (`10%–100%`) live, syncs Settings slider, and persists.
+    pub fn set_window_opacity_percent(
+        &mut self,
+        percent: u8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let clamped = percent.clamp(
             SlingConfig::MIN_OPACITY_PERCENT,
             SlingConfig::MAX_OPACITY_PERCENT,
         );
         self.window_opacity_percent = clamped;
+        if let Some(modal) = &self.settings_modal {
+            let slider = modal.opacity_slider.clone();
+            if (slider.read(cx).value().start().round() as u8) != clamped {
+                slider.update(cx, |st, cx| st.set_value(f32::from(clamped), window, cx));
+            }
+        }
         self.persist_config_change(|cfg| cfg.window_opacity_percent = clamped, cx);
         self.status_toast = Some((format!("背景不透明度已设为 {clamped}%").into(), true));
         cx.notify();

@@ -96,6 +96,7 @@ impl AppDiscoverer for FixtureDiscoverer {
 struct RecordingExecutor {
     launched: Mutex<Vec<LaunchSpec>>,
     uninstalled: Mutex<Vec<AppId>>,
+    cancel_next_uninstall: AtomicBool,
 }
 
 impl AppExecutor for RecordingExecutor {
@@ -114,10 +115,14 @@ impl AppExecutor for RecordingExecutor {
         _portable_roots: &[sling_core::PortableRoot],
     ) -> SlingResult<UninstallOutcome> {
         self.uninstalled.lock().unwrap().push(entry.id.clone());
-        Ok(UninstallOutcome::removed(format!(
-            "已安全移除 {}",
-            entry.name
-        )))
+        if self.cancel_next_uninstall.swap(false, Ordering::SeqCst) {
+            Ok(UninstallOutcome::cancelled("已取消删除操作"))
+        } else {
+            Ok(UninstallOutcome::removed(format!(
+                "已安全移除 {}",
+                entry.name
+            )))
+        }
     }
 }
 
@@ -384,12 +389,13 @@ fn ui_scale_font_size_topmost_backdrop_opacity_and_residency_persist(cx: &mut Te
         // continuous low opacity 18%, independent font size 20px, and BackgroundSilent residency.
         window.press("ctrl-,", cx);
         assert!(window.try_find("settings-modal-backdrop").is_some());
+        assert!(window.try_find("settings-scroll-body").is_some());
         window.click("scale-125", cx);
         window.click("backdrop-mica", cx);
         window.click("settings-toggle-topmost", cx);
         window.click("residency-silent", cx);
         launcher.update(cx, |l, cx| {
-            l.set_window_opacity_percent(18, cx);
+            l.set_window_opacity_percent(18, window, cx);
             l.set_font_size_px(20, window, cx);
         });
         window.render_frame(cx);
@@ -515,6 +521,92 @@ fn context_menu_uninstall_and_scrollable_inspector_keep_footer_visible(cx: &mut 
     assert!(
         rescanned.load(Ordering::Relaxed),
         "moving a portable app to Recycle Bin must trigger automatic index rescan"
+    );
+}
+
+#[gpui_kit::test]
+fn actions_popover_guards_hover_modals_shortcut_and_cancelled_uninstall(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let rescanned = Arc::new(AtomicBool::new(false));
+    let rescanned_w = Arc::clone(&rescanned);
+    let topmost_events = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let topmost_w = Arc::clone(&topmost_events);
+
+    let callbacks = LauncherCallbacks {
+        on_rescan: Arc::new(move || rescanned_w.store(true, Ordering::Relaxed)),
+        on_always_on_top_change: Arc::new(move |val| topmost_w.lock().unwrap().push(val)),
+        ..LauncherCallbacks::default()
+    };
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        callbacks,
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // Open actions menu via Ctrl+K: full-window backdrop mounts and blocks hover target hijacking.
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("actions-popover-backdrop").is_some());
+        assert!(window.try_find("actions-popover").is_some());
+
+        launcher.update(cx, |l, cx| l.select_index(1, cx));
+        // Dismiss via backdrop click without launching any underlying row.
+        window.click("actions-popover-backdrop", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("actions-popover").is_none());
+
+        // Open Settings modal: background shortcuts (Ctrl+H / Ctrl+P / Ctrl+E / Ctrl+Shift+Del)
+        // must be completely ignored while the modal is open.
+        window.press("ctrl-,", cx);
+        window.render_frame(cx);
+        window.press("ctrl-h", cx);
+        window.press("ctrl-p", cx);
+        window.press("ctrl-e", cx);
+        window.press("ctrl-shift-delete", cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // Built-in Command items must hide Pin & Folder actions in Inspector and ignore non-Open actions.
+        window.input("rescan", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("insp-launch").is_some());
+        assert!(window.try_find("insp-pin").is_none());
+        assert!(window.try_find("insp-folder").is_none());
+        window.press("ctrl-p", cx);
+
+        // Clear search, select PotPlayer, and press Ctrl+Shift+Del with a cancelled dialog outcome.
+        window.press("escape", cx);
+        window.input("pot", cx);
+        window.render_frame(cx);
+        executor.cancel_next_uninstall.store(true, Ordering::SeqCst);
+        window.press("ctrl-shift-delete", cx);
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+
+    assert!(
+        executor.launched.lock().unwrap().is_empty(),
+        "dismissing actions popover must never launch background apps"
+    );
+    assert_eq!(
+        executor.uninstalled.lock().unwrap().len(),
+        1,
+        "Ctrl+Shift+Del must fire only after Settings modal is closed"
+    );
+    assert!(
+        !rescanned.load(Ordering::Relaxed),
+        "cancelling Recycle Bin confirmation must NOT trigger a full index rescan"
+    );
+    assert_eq!(
+        *topmost_events.lock().unwrap(),
+        vec![false, true],
+        "always_on_top must temporarily suspend while Recycle Bin dialog is open and restore afterward"
     );
 }
 

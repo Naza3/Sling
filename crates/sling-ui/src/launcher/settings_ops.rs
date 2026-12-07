@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::{
-    AppContext as _, Context, ExternalPaths, Window,
+    AppContext as _, Context, ExternalPaths, ScrollHandle, Window,
     component::{
         input::InputState,
         slider::{SliderEvent, SliderState},
@@ -74,18 +74,18 @@ impl SlingLauncher {
                 .step(1.0)
                 .default_value(f32::from(self.font_size_px))
         });
-        let opacity_sub =
-            cx.subscribe(
-                &opacity_slider,
-                |this, _, event: &SliderEvent, cx| match event {
-                    SliderEvent::Change(val) => {
-                        this.set_window_opacity_live(val.start().round() as u8, cx);
-                    }
-                    SliderEvent::Release(val) => {
-                        this.set_window_opacity_percent(val.start().round() as u8, cx);
-                    }
-                },
-            );
+        let opacity_sub = cx.subscribe_in(
+            &opacity_slider,
+            window,
+            |this, _, event: &SliderEvent, window, cx| match event {
+                SliderEvent::Change(val) => {
+                    this.set_window_opacity_live(val.start().round() as u8, cx);
+                }
+                SliderEvent::Release(val) => {
+                    this.set_window_opacity_percent(val.start().round() as u8, window, cx);
+                }
+            },
+        );
         let font_sub = cx.subscribe_in(
             &font_size_slider,
             window,
@@ -103,6 +103,8 @@ impl SlingLauncher {
         root_path_input.update(cx, |i, cx| i.focus(window, cx));
         self.settings_modal = Some(SettingsModalState {
             active_tab: SettingsTab::General,
+            general_scroll_handle: ScrollHandle::new(),
+            ai_scroll_handle: ScrollHandle::new(),
             root_path_input,
             root_label_input,
             hotkey_input,
@@ -141,6 +143,7 @@ impl SlingLauncher {
     }
 
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_dirty_config_async(cx);
         self.settings_modal = None;
         self.settings_subscriptions.clear();
         self.search_input
@@ -174,6 +177,11 @@ impl SlingLauncher {
                 .background_executor()
                 .spawn(async move {
                     let path = PathBuf::from(&raw_path);
+                    if !path.is_absolute() {
+                        return Err(format!(
+                            "请输入本地盘绝对路径（例如 D:\\Portable）: {raw_path}"
+                        ));
+                    }
                     if !path.is_dir() {
                         return Err(format!("目录不存在: {raw_path}"));
                     }

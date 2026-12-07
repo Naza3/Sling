@@ -11,6 +11,7 @@ pub mod shell_host;
 pub mod single_instance;
 mod start_menu;
 pub mod sys_commands;
+pub mod uninstall;
 mod uwp;
 pub mod volume;
 pub mod window_ctrl;
@@ -97,6 +98,14 @@ impl AppExecutor for WindowsPlatform {
 
     fn open_containing_folder(&self, target: &Path) -> SlingResult<()> {
         executor::open_containing_folder(target)
+    }
+
+    fn uninstall_or_trash(
+        &self,
+        entry: &AppEntry,
+        portable_roots: &[sling_core::PortableRoot],
+    ) -> SlingResult<String> {
+        uninstall::uninstall_or_trash(entry, portable_roots)
     }
 }
 

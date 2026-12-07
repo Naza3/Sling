@@ -15,9 +15,22 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, GetCursorPos, GetForegroundWindow, GetWindowRect,
-    GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, SW_HIDE, SW_SHOW, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow,
+    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, SW_HIDE, SW_SHOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow,
 };
+
+#[repr(C)]
+struct DwmMargins {
+    left: i32,
+    right: i32,
+    top: i32,
+    bottom: i32,
+}
+
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmExtendFrameIntoClientArea(hwnd: *mut c_void, p_mar_inset: *const DwmMargins) -> i32;
+}
 
 /// Send/Sync wrapper around a Win32 `HWND` for cursor-monitor positioning and fast show/hide.
 #[derive(Clone, Copy, Debug)]
@@ -53,9 +66,13 @@ impl NativeWindowHandle {
         }
     }
 
-    /// Applies Windows 11 native backdrop (`Acrylic` / `Mica` / `MicaAlt`) and dark-mode
-    /// immersive frame tint via `DwmSetWindowAttribute` (gracefully ignored on Windows 10).
-    pub fn apply_backdrop(self, style: BackdropStyle, dark_mode: bool) {
+    /// Applies Windows 11 native backdrop (`Acrylic` / `Mica` / `MicaAlt`), dark-mode
+    /// immersive frame tint, and full-client `DwmExtendFrameIntoClientArea(-1)` sheet-of-glass
+    /// extension so DWM frosted glass renders across the entire frameless client area.
+    ///
+    /// Returns `true` if `DWMWA_SYSTEMBACKDROP_TYPE` succeeded (Windows 11 22H2+), or `false`
+    /// on older Windows builds where callers can gracefully fall back to `WindowBackgroundAppearance::Blurred`.
+    pub fn apply_backdrop(self, style: BackdropStyle, dark_mode: bool) -> bool {
         let dark_val: i32 = i32::from(dark_mode);
         let backdrop: DWM_SYSTEMBACKDROP_TYPE = match style {
             BackdropStyle::Acrylic => DWMSBT_TRANSIENTWINDOW,
@@ -63,26 +80,70 @@ impl NativeWindowHandle {
             BackdropStyle::MicaAlt => DWMSBT_TABBEDWINDOW,
             BackdropStyle::Blur | BackdropStyle::Solid => DWMSBT_NONE,
         };
-        // SAFETY: Valid HWND and stack-allocated Win32 DWM attributes; unsupported OS versions return Err and are ignored.
+        let margins = if style == BackdropStyle::Solid {
+            DwmMargins {
+                left: 0,
+                right: 0,
+                top: 0,
+                bottom: 0,
+            }
+        } else {
+            // Required on Windows 11 frameless windows so DWM system backdrops paint behind client pixels.
+            DwmMargins {
+                left: -1,
+                right: -1,
+                top: -1,
+                bottom: -1,
+            }
+        };
+        // SAFETY: Valid HWND and stack-allocated Win32 DWM attributes/margins; unsupported OS versions return error and are safely ignored.
         unsafe {
+            let _ = DwmExtendFrameIntoClientArea(self.0 as *mut c_void, &margins);
             let _ = DwmSetWindowAttribute(
                 self.hwnd(),
                 DWMWA_USE_IMMERSIVE_DARK_MODE,
                 (&dark_val as *const i32).cast::<c_void>(),
                 size_of::<i32>() as u32,
             );
-            let _ = DwmSetWindowAttribute(
+            DwmSetWindowAttribute(
                 self.hwnd(),
                 DWMWA_SYSTEMBACKDROP_TYPE,
                 (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast::<c_void>(),
                 size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+            )
+            .is_ok()
+        }
+    }
+
+    /// Toggles the Win32 `HWND_TOPMOST` / `HWND_NOTOPMOST` z-order live without moving or stealing focus.
+    pub fn set_always_on_top(self, always_on_top: bool) {
+        let z_insert = if always_on_top {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
+        // SAFETY: Standard Win32 z-order update on valid HWND.
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd(),
+                Some(z_insert),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
         }
     }
 
     /// Positions the launcher horizontally centered and at Raycast's golden upper-third
     /// (`26%` from top) on the monitor currently holding the mouse cursor, respecting DPI.
-    pub fn position_on_cursor_monitor(self) {
+    pub fn position_on_cursor_monitor(self, always_on_top: bool) {
+        let z_insert = if always_on_top {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
         // SAFETY: Standard Win32 cursor/monitor/window rect geometry queries.
         unsafe {
             let mut cursor = POINT::default();
@@ -117,7 +178,7 @@ impl NativeWindowHandle {
 
             let _ = SetWindowPos(
                 self.hwnd(),
-                Some(HWND_TOPMOST),
+                Some(z_insert),
                 x,
                 clamped_y,
                 0,
@@ -127,15 +188,20 @@ impl NativeWindowHandle {
         }
     }
 
-    /// Instant show + topmost + reliable foreground focus takeover.
-    pub fn show_and_focus(self) {
+    /// Instant show + optional topmost + reliable foreground focus takeover.
+    pub fn show_and_focus(self, always_on_top: bool) {
+        let z_insert = if always_on_top {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
         // SAFETY: Standard Win32 ShowWindow + AttachThreadInput focus handover.
         unsafe {
             let hwnd = self.hwnd();
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetWindowPos(
                 hwnd,
-                Some(HWND_TOPMOST),
+                Some(z_insert),
                 0,
                 0,
                 0,

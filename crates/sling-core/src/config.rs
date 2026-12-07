@@ -107,8 +107,10 @@ pub struct SlingConfig {
     pub hotkey: String,
     pub theme: ThemePreference,
     pub ui_scale_percent: u16,
+    pub font_size_px: u8,
     pub backdrop: BackdropStyle,
     pub window_opacity_percent: u8,
+    pub always_on_top: bool,
     pub residency_mode: ResidencyMode,
     pub default_view: ViewMode,
     pub show_inspector: bool,
@@ -126,8 +128,10 @@ impl Default for SlingConfig {
             hotkey: "Alt+Space".to_string(),
             theme: ThemePreference::Dark,
             ui_scale_percent: 100,
+            font_size_px: 16,
             backdrop: BackdropStyle::Acrylic,
             window_opacity_percent: 76,
+            always_on_top: true,
             residency_mode: ResidencyMode::Tray,
             default_view: ViewMode::SearchList,
             show_inspector: true,
@@ -164,7 +168,9 @@ impl Default for SlingConfig {
 impl SlingConfig {
     pub const MIN_SCALE_PERCENT: u16 = 75;
     pub const MAX_SCALE_PERCENT: u16 = 150;
-    pub const MIN_OPACITY_PERCENT: u8 = 45;
+    pub const MIN_FONT_SIZE_PX: u8 = 12;
+    pub const MAX_FONT_SIZE_PX: u8 = 22;
+    pub const MIN_OPACITY_PERCENT: u8 = 10;
     pub const MAX_OPACITY_PERCENT: u8 = 100;
 
     pub fn ui_scale(&self) -> f32 {
@@ -172,6 +178,13 @@ impl SlingConfig {
             self.ui_scale_percent
                 .clamp(Self::MIN_SCALE_PERCENT, Self::MAX_SCALE_PERCENT),
         ) / 100.0
+    }
+
+    pub fn font_size_px_clamped(&self) -> f32 {
+        f32::from(
+            self.font_size_px
+                .clamp(Self::MIN_FONT_SIZE_PX, Self::MAX_FONT_SIZE_PX),
+        )
     }
 
     pub fn window_opacity(&self) -> f32 {

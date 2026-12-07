@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::{AppEntry, AppId, IconKey, LaunchSpec, SlingResult};
+use crate::{AppEntry, AppId, IconKey, LaunchSpec, PortableRoot, SlingError, SlingResult};
 
 /// Discovers applications from a single source (Start Menu, UWP, Scoop, Portable roots, etc.).
 pub trait AppDiscoverer: Send + Sync {
@@ -17,6 +17,18 @@ pub trait IconExtractor: Send + Sync {
 pub trait AppExecutor: Send + Sync {
     fn launch(&self, spec: &LaunchSpec) -> SlingResult<()>;
     fn open_containing_folder(&self, target: &Path) -> SlingResult<()>;
+
+    /// Safely uninstalls an installed/UWP/Scoop app or sends a portable package to Recycle Bin.
+    /// Returns a human-readable Chinese status message on success.
+    fn uninstall_or_trash(
+        &self,
+        _entry: &AppEntry,
+        _portable_roots: &[PortableRoot],
+    ) -> SlingResult<String> {
+        Err(SlingError::Platform(
+            "当前执行器不支持卸载或删除操作".into(),
+        ))
+    }
 }
 
 /// Lightweight extension point for built-in micro-tools (calculator, system commands) and V2 providers.

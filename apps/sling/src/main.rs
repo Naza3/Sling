@@ -221,7 +221,7 @@ fn main() {
                     if let Ok(guard) = backdrop_slot.lock()
                         && let Some(hwnd) = *guard
                     {
-                        hwnd.apply_backdrop(style, dark);
+                        let _ = hwnd.apply_backdrop(style, dark);
                     }
                 }),
                 on_residency_change: Arc::new(move |mode| {
@@ -271,9 +271,10 @@ fn main() {
                     && let Some(native) = NativeWindowHandle::from_window_handle(raw_handle)
                 {
                     native.apply_rounded_corners();
-                    native.apply_backdrop(initial_backdrop, initial_dark);
+                    let _ = native.apply_backdrop(initial_backdrop, initial_dark);
+                    native.set_always_on_top(boot_cfg.always_on_top);
                     if !start_hidden {
-                        native.position_on_cursor_monitor();
+                        native.position_on_cursor_monitor(boot_cfg.always_on_top);
                     }
                     if let Ok(mut guard) = hwnd_capture.lock() {
                         *guard = Some(native);
@@ -311,18 +312,39 @@ fn main() {
                                     }
                                     hwnd.hide();
                                 } else {
-                                    show_launcher_window(hwnd, window_handle, &weak_view_shell, cx);
+                                    let on_top = engine_from_shell.config().always_on_top;
+                                    show_launcher_window(
+                                        hwnd,
+                                        on_top,
+                                        window_handle,
+                                        &weak_view_shell,
+                                        cx,
+                                    );
                                 }
                             }
                         }
                         ShellCommand::ShowWindow => {
                             if let Some(hwnd) = native {
-                                show_launcher_window(hwnd, window_handle, &weak_view_shell, cx);
+                                let on_top = engine_from_shell.config().always_on_top;
+                                show_launcher_window(
+                                    hwnd,
+                                    on_top,
+                                    window_handle,
+                                    &weak_view_shell,
+                                    cx,
+                                );
                             }
                         }
                         ShellCommand::ToggleGrid => {
                             if let Some(hwnd) = native {
-                                show_launcher_window(hwnd, window_handle, &weak_view_shell, cx);
+                                let on_top = engine_from_shell.config().always_on_top;
+                                show_launcher_window(
+                                    hwnd,
+                                    on_top,
+                                    window_handle,
+                                    &weak_view_shell,
+                                    cx,
+                                );
                             }
                             let _ = window_handle.update(cx, |_, _, cx| {
                                 if let Some(v) = weak_view_shell.upgrade() {
@@ -332,7 +354,14 @@ fn main() {
                         }
                         ShellCommand::OpenSettings => {
                             if let Some(hwnd) = native {
-                                show_launcher_window(hwnd, window_handle, &weak_view_shell, cx);
+                                let on_top = engine_from_shell.config().always_on_top;
+                                show_launcher_window(
+                                    hwnd,
+                                    on_top,
+                                    window_handle,
+                                    &weak_view_shell,
+                                    cx,
+                                );
                             }
                             let _ = window_handle.update(cx, |_, window, cx| {
                                 if let Some(v) = weak_view_shell.upgrade() {
@@ -415,12 +444,13 @@ fn main() {
 
 fn show_launcher_window(
     hwnd: NativeWindowHandle,
+    always_on_top: bool,
     window_handle: gpui_kit::AnyWindowHandle,
     weak_view: &gpui_kit::WeakEntity<SlingLauncher>,
     cx: &mut gpui_kit::AsyncApp,
 ) {
-    hwnd.position_on_cursor_monitor();
-    hwnd.show_and_focus();
+    hwnd.position_on_cursor_monitor(always_on_top);
+    hwnd.show_and_focus(always_on_top);
     let _ = window_handle.update(cx, |_, window, cx| {
         if let Some(view) = weak_view.upgrade() {
             view.update(cx, |launcher, cx| {

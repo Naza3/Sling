@@ -181,6 +181,10 @@ mod tests {
             rc.contains("1 VERSIONINFO"),
             "sling.rc must embed VERSIONINFO"
         );
+        assert!(
+            rc.contains("SLING_VER_MAJOR") && rc.contains("SLING_VER_STR"),
+            "sling.rc must source version fields dynamically from Cargo metadata"
+        );
 
         let manifest = std::fs::read_to_string(app_dir.join("sling.manifest.xml"))
             .expect("sling.manifest.xml must exist");

@@ -7,6 +7,7 @@ fn main() {
     println!("cargo:rerun-if-changed=sling.rc");
     println!("cargo:rerun-if-changed=sling.manifest.xml");
     println!("cargo:rerun-if-changed=../../assets/icons/sling.ico");
+    println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -24,9 +25,24 @@ fn main() {
         return;
     };
 
+    let major = env::var("CARGO_PKG_VERSION_MAJOR").unwrap_or_else(|_| "0".into());
+    let minor = env::var("CARGO_PKG_VERSION_MINOR").unwrap_or_else(|_| "1".into());
+    let patch = env::var("CARGO_PKG_VERSION_PATCH").unwrap_or_else(|_| "0".into());
+    let version_header = out_dir.join("sling_version.h");
+    let header_body = format!(
+        "#define SLING_VER_MAJOR {major}\n\
+         #define SLING_VER_MINOR {minor}\n\
+         #define SLING_VER_PATCH {patch}\n\
+         #define SLING_VER_STR \"{major}.{minor}.{patch}.0\"\n"
+    );
+    fs::write(&version_header, header_body).expect("failed to write sling_version.h");
+
     let mut cmd = Command::new(&rc_exe);
     cmd.current_dir(&manifest_dir)
         .arg("/nologo")
+        .arg("/DSLING_HAS_VERSION_HEADER")
+        .arg("/I")
+        .arg(&out_dir)
         .arg("/fo")
         .arg(&res_file);
 

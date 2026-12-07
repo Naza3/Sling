@@ -13,7 +13,11 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["launcher", "windows", "portable", "gpui", "productivity"]
+categories = ["gui", "os::windows-apis"]
 
 [workspace.dependencies]
 sling-core = { path = "crates/sling-core" }

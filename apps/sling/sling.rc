@@ -9,9 +9,26 @@
 // gpui-kit passes `windows-manifest-provided-by-host` to gpui-fast.
 1 RT_MANIFEST "sling.manifest.xml"
 
+#ifdef SLING_HAS_VERSION_HEADER
+#include "sling_version.h"
+#endif
+
+#ifndef SLING_VER_MAJOR
+#define SLING_VER_MAJOR 0
+#endif
+#ifndef SLING_VER_MINOR
+#define SLING_VER_MINOR 1
+#endif
+#ifndef SLING_VER_PATCH
+#define SLING_VER_PATCH 0
+#endif
+#ifndef SLING_VER_STR
+#define SLING_VER_STR "0.1.0.0"
+#endif
+
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION SLING_VER_MAJOR,SLING_VER_MINOR,SLING_VER_PATCH,0
+PRODUCTVERSION SLING_VER_MAJOR,SLING_VER_MINOR,SLING_VER_PATCH,0
 FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
 FILEFLAGS 0x0L
 FILEOS VOS_NT_WINDOWS32
@@ -24,11 +41,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Sling"
             VALUE "FileDescription", "Sling - Fast Windows App & Portable Launcher"
-            VALUE "FileVersion", "0.1.0.0"
+            VALUE "FileVersion", SLING_VER_STR
             VALUE "InternalName", "sling"
             VALUE "OriginalFilename", "sling.exe"
             VALUE "ProductName", "Sling"
-            VALUE "ProductVersion", "0.1.0.0"
+            VALUE "ProductVersion", SLING_VER_STR
         END
     END
     BLOCK "VarFileInfo"

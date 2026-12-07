@@ -2,7 +2,11 @@
 name = "sling"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Lightweight, high-performance Windows app & portable-package launcher built with Rust + gpui-kit"
 
 [dependencies]

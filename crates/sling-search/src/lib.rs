@@ -146,20 +146,32 @@ impl SearchEngine {
         let q_lower = trimmed.to_lowercase();
 
         if trimmed.is_empty() {
-            let mut hits: Vec<SearchHit> = docs
+            let mut ranked: Vec<(i32, i64, SearchHit)> = docs
                 .iter()
                 .map(|doc| {
-                    let pin_bonus = if doc.pinned { 10_000 } else { 0 };
+                    let pin_bonus = if doc.pinned { 100_000 } else { 0 };
+                    let has_usage = doc.launch_count > 0 || doc.last_launched_at.is_some();
+                    let recent_tier = if has_usage { 10_000 } else { 0 };
                     let freq = frecency_boost(doc.launch_count, doc.last_launched_at, now_unix);
-                    SearchHit {
-                        app_id: doc.app_id.clone(),
-                        score: pin_bonus + freq + doc.pe_score.min(120),
-                        matched_indices: Vec::new(),
-                    }
+                    let score = pin_bonus + recent_tier + freq * 10 + doc.pe_score.min(120);
+                    let ts = doc.last_launched_at.unwrap_or(0);
+                    (
+                        score,
+                        ts,
+                        SearchHit {
+                            app_id: doc.app_id.clone(),
+                            score,
+                            matched_indices: Vec::new(),
+                        },
+                    )
                 })
                 .collect();
-            hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.app_id.cmp(&b.app_id)));
-            return hits;
+            ranked.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| b.1.cmp(&a.1))
+                    .then_with(|| a.2.app_id.cmp(&b.2.app_id))
+            });
+            return ranked.into_iter().map(|(_, _, hit)| hit).collect();
         }
 
         let pattern = Pattern::parse(trimmed, CaseMatching::Ignore, Normalization::Smart);
@@ -475,6 +487,37 @@ mod tests {
         assert!(
             noisy.is_empty(),
             "long summary initials must not produce false subsequence hits: {noisy:?}"
+        );
+    }
+
+    #[test]
+    fn empty_query_ranks_pinned_then_recent_frequent_above_unlaunched_portable_apps() {
+        let engine = SearchEngine::new();
+        let now = 1_700_000_000;
+        let mut unlaunched_high_pe = doc("portable_unused", "Unused Portable", &[], 0, None);
+        unlaunched_high_pe.pe_score = 115;
+        let recent_once = doc("chrome", "Google Chrome", &[], 1, Some(now - 60));
+        let newer_once = doc("vscode", "VS Code", &[], 1, Some(now - 5));
+        let frequent = doc("pot", "PotPlayer", &[], 12, Some(now - 600));
+        let mut pinned = doc("everything", "Everything", &[], 0, None);
+        pinned.pinned = true;
+
+        let hits = engine.search_docs_at(
+            &[
+                unlaunched_high_pe,
+                recent_once,
+                newer_once,
+                frequent,
+                pinned,
+            ],
+            "",
+            None,
+            now,
+        );
+        let order: Vec<&str> = hits.iter().map(|h| h.app_id.as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["everything", "pot", "vscode", "chrome", "portable_unused"]
         );
     }
 }

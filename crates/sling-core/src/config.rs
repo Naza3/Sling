@@ -77,6 +77,28 @@ impl ResidencyMode {
     }
 }
 
+/// Launcher window presentation mode:
+/// - `Standard`: full detail view showing pinned + recently used apps immediately on open.
+/// - `Compact`: Raycast-style single search input bar that expands downward on query input.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LauncherLayoutMode {
+    #[default]
+    Standard,
+    Compact,
+}
+
+impl LauncherLayoutMode {
+    pub const ALL: [Self; 2] = [Self::Standard, Self::Compact];
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Standard => "详情模式",
+            Self::Compact => "简洁模式",
+        }
+    }
+}
+
 /// Privacy-first AI enrichment configuration (API key is NEVER stored in plaintext config.toml).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -113,6 +135,7 @@ pub struct SlingConfig {
     pub window_opacity_percent: u8,
     pub always_on_top: bool,
     pub residency_mode: ResidencyMode,
+    pub layout_mode: LauncherLayoutMode,
     pub default_view: ViewMode,
     pub show_inspector: bool,
     pub launch_at_startup: bool,
@@ -134,6 +157,7 @@ impl Default for SlingConfig {
             window_opacity_percent: 76,
             always_on_top: true,
             residency_mode: ResidencyMode::Tray,
+            layout_mode: LauncherLayoutMode::Standard,
             default_view: ViewMode::SearchList,
             show_inspector: true,
             launch_at_startup: false,

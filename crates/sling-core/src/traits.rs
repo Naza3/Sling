@@ -40,3 +40,21 @@ pub struct SearchHit {
     pub score: i32,
     pub matched_indices: Vec<usize>,
 }
+
+/// Encrypted OS-bound secret storage (implemented via Windows DPAPI in `sling-win`).
+pub trait SecretStore: Send + Sync {
+    fn save_secret(&self, key: &str, value: &str) -> SlingResult<()>;
+    fn load_secret(&self, key: &str) -> SlingResult<Option<String>>;
+    fn delete_secret(&self, key: &str) -> SlingResult<()>;
+}
+
+/// Lightweight JSON HTTP POST transport (implemented via native WinHTTP in `sling-win`).
+pub trait JsonHttpClient: Send + Sync {
+    fn post_json(
+        &self,
+        url: &str,
+        bearer_token: Option<&str>,
+        body_json: &str,
+        timeout_ms: u32,
+    ) -> SlingResult<String>;
+}

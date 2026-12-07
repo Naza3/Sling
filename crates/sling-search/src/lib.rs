@@ -27,6 +27,9 @@ pub struct SearchDocument {
     pub aliases: Vec<String>,
     pub tags: Vec<String>,
     pub pinyin: PinyinForms,
+    pub functional_summary: String,
+    pub functional_keywords: Vec<String>,
+    pub functional_pinyin: Vec<PinyinForms>,
     pub pinned: bool,
     pub launch_count: u32,
     pub last_launched_at: Option<i64>,
@@ -65,11 +68,40 @@ impl SearchDocument {
             aliases,
             tags: entry.tags.clone(),
             pinyin,
+            functional_summary: String::new(),
+            functional_keywords: Vec::new(),
+            functional_pinyin: Vec::new(),
             pinned,
             launch_count,
             last_launched_at,
             pe_score: entry.score.as_ref().map_or(0, |s| s.total()),
         }
+    }
+
+    /// Attaches AI / built-in catalog functional summary & keywords and precomputes
+    /// their Chinese Pinyin forms once per snapshot so functional queries stay < 2ms.
+    pub fn with_functional_meta(mut self, summary: Option<&str>, keywords: &[String]) -> Self {
+        let mut py = Vec::new();
+        if let Some(s) = summary.map(str::trim).filter(|s| !s.is_empty()) {
+            self.functional_summary = s.to_string();
+            let form = compute_pinyin(s);
+            if form.has_hanzi {
+                py.push(form);
+            }
+        }
+        for kw in keywords {
+            let trimmed = kw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            self.functional_keywords.push(trimmed.to_string());
+            let form = compute_pinyin(trimmed);
+            if form.has_hanzi {
+                py.push(form);
+            }
+        }
+        self.functional_pinyin = py;
+        self
     }
 }
 
@@ -209,7 +241,48 @@ impl SearchEngine {
                 }
             }
 
-            // 5. Tags & Subtitle (lower weight fallback)
+            // 5. Functional keywords & summary (offline catalog / AI enrichment + Chinese Pinyin)
+            for kw in &doc.functional_keywords {
+                let hay = Utf32Str::new(kw, &mut utf32_buf);
+                if let Some(raw) = pattern.score(hay, &mut matcher) {
+                    let mut s = (raw as i32) + 210;
+                    if kw.to_lowercase().starts_with(&q_lower) {
+                        s += 120;
+                    }
+                    best_match_score = Some(best_match_score.map_or(s, |cur| cur.max(s)));
+                }
+            }
+            if !doc.functional_summary.is_empty() {
+                let hay = Utf32Str::new(&doc.functional_summary, &mut utf32_buf);
+                if let Some(raw) = pattern.score(hay, &mut matcher) {
+                    let s = (raw as i32) + 150;
+                    best_match_score = Some(best_match_score.map_or(s, |cur| cur.max(s)));
+                }
+            }
+            for py in &doc.functional_pinyin {
+                for initials in &py.initial_variants {
+                    let hay = Utf32Str::new(initials, &mut utf32_buf);
+                    if let Some(raw) = pattern.score(hay, &mut matcher) {
+                        let mut s = (raw as i32) + 185;
+                        if initials.starts_with(&q_lower) {
+                            s += 100;
+                        }
+                        best_match_score = Some(best_match_score.map_or(s, |cur| cur.max(s)));
+                    }
+                }
+                for full in &py.full_variants {
+                    let hay = Utf32Str::new(full, &mut utf32_buf);
+                    if let Some(raw) = pattern.score(hay, &mut matcher) {
+                        let mut s = (raw as i32) + 165;
+                        if full.starts_with(&q_lower) {
+                            s += 80;
+                        }
+                        best_match_score = Some(best_match_score.map_or(s, |cur| cur.max(s)));
+                    }
+                }
+            }
+
+            // 6. Tags & Subtitle (lower weight fallback)
             for tag in &doc.tags {
                 let hay = Utf32Str::new(tag, &mut utf32_buf);
                 if let Some(raw) = pattern.score(hay, &mut matcher) {
@@ -366,5 +439,38 @@ mod tests {
         assert_eq!(hits[0].app_id.as_str(), "target");
         // Guardrail: well under budget even in unoptimized debug builds (< 50ms debug, < 2ms release).
         assert!(elapsed_ms < 50, "2000-item search took {elapsed_ms}ms");
+    }
+
+    #[test]
+    fn matches_functional_summary_and_chinese_pinyin_keywords() {
+        let engine = SearchEngine::new();
+        let wiz = doc("wiztree", "WizTree", &[], 0, None).with_functional_meta(
+            Some("极速扫描 NTFS 硬盘空间占用并可视化定位大文件"),
+            &[
+                "查大文件".into(),
+                "磁盘分析".into(),
+                "清理空间".into(),
+                "disk space".into(),
+            ],
+        );
+        let snip = doc("snipaste", "Snipaste", &[], 0, None).with_functional_meta(
+            Some("轻量级截图标注与桌面置顶贴图工具"),
+            &["截图".into(), "贴图".into(), "screenshot".into()],
+        );
+        let docs = vec![wiz, snip];
+
+        // Direct Chinese functional query
+        let hits_zh = engine.search_docs(&docs, "查大文件", None);
+        assert_eq!(hits_zh.len(), 1);
+        assert_eq!(hits_zh[0].app_id.as_str(), "wiztree");
+
+        // Chinese Pinyin initials for functional keyword ("cpfx" -> 磁盘分析)
+        let hits_py = engine.search_docs(&docs, "cpfx", None);
+        assert_eq!(hits_py.len(), 1);
+        assert_eq!(hits_py[0].app_id.as_str(), "wiztree");
+
+        // Screenshot query ("jt" -> 截图)
+        let hits_jt = engine.search_docs(&docs, "jt", None);
+        assert_eq!(hits_jt[0].app_id.as_str(), "snipaste");
     }
 }

@@ -6,8 +6,18 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sling_core::{AppEntry, AppId, IconKey, ScoreBreakdown, SlingError, SlingResult, SourceKind};
 use sling_search::QueryMemoryMap;
 
+/// Structured offline-catalog or AI enrichment persisted separately from `user_overrides`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiEnrichmentRecord {
+    pub app_id: AppId,
+    pub category: Option<String>,
+    pub summary: String,
+    pub keywords: Vec<String>,
+    pub source_model: String,
+}
+
 /// Merged view of an indexed application combining discovered metadata,
-/// persistent user overrides, and Frecency usage statistics.
+/// AI/offline enrichment, persistent user overrides, and Frecency usage statistics.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IndexedApp {
     pub entry: AppEntry,
@@ -15,6 +25,10 @@ pub struct IndexedApp {
     pub custom_aliases: Vec<String>,
     pub custom_category: Option<String>,
     pub custom_cwd: Option<PathBuf>,
+    pub ai_category: Option<String>,
+    pub ai_summary: Option<String>,
+    pub ai_keywords: Vec<String>,
+    pub ai_source_model: Option<String>,
     pub pinned: bool,
     pub hidden: bool,
     pub launch_count: u32,
@@ -36,10 +50,21 @@ impl IndexedApp {
             .unwrap_or(&self.entry.working_dir)
     }
 
+    /// Strict precedence: `user_overrides > ai_enrichment > discovered_apps`.
     pub fn effective_category(&self) -> Option<&str> {
         self.custom_category
             .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.ai_category.as_deref().filter(|s| !s.is_empty()))
             .or(self.entry.category.as_deref())
+    }
+
+    /// Returns the concise AI/offline functional summary when available, else PE/discovered description.
+    pub fn effective_summary(&self) -> &str {
+        self.ai_summary
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.entry.description)
     }
 }
 
@@ -62,7 +87,7 @@ impl Store {
             PRAGMA synchronous = NORMAL;
             PRAGMA busy_timeout = 5000;
             PRAGMA foreign_keys = ON;
-            PRAGMA user_version = 1;
+            PRAGMA user_version = 2;
 
             CREATE TABLE IF NOT EXISTS portable_roots (
                 root_id TEXT PRIMARY KEY,
@@ -117,6 +142,15 @@ impl Store {
                 hit_count INTEGER NOT NULL DEFAULT 1,
                 last_used_at INTEGER NOT NULL,
                 PRIMARY KEY (normalized_query, app_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS ai_enrichment (
+                app_id TEXT PRIMARY KEY,
+                category TEXT,
+                summary TEXT NOT NULL,
+                keywords_json TEXT NOT NULL DEFAULT '[]',
+                source_model TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
             );
             ",
         )
@@ -175,7 +209,59 @@ impl Store {
         Ok(())
     }
 
-    /// Loads merged discovered apps + persistent user overrides + usage stats.
+    /// Upserts AI enrichment rows while leaving `user_overrides` completely untouched.
+    pub fn upsert_ai_enrichments(&mut self, rows: &[AiEnrichmentRecord]) -> SlingResult<()> {
+        self.write_ai_enrichments(rows, true)
+    }
+
+    /// Inserts offline-catalog enrichments only for apps that do not already have an enrichment row.
+    pub fn insert_missing_ai_enrichments(
+        &mut self,
+        rows: &[AiEnrichmentRecord],
+    ) -> SlingResult<()> {
+        self.write_ai_enrichments(rows, false)
+    }
+
+    fn write_ai_enrichments(
+        &mut self,
+        rows: &[AiEnrichmentRecord],
+        overwrite: bool,
+    ) -> SlingResult<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let now = unix_now();
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let sql = if overwrite {
+            "INSERT OR REPLACE INTO ai_enrichment (
+                app_id, category, summary, keywords_json, source_model, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+        } else {
+            "INSERT OR IGNORE INTO ai_enrichment (
+                app_id, category, summary, keywords_json, source_model, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+        };
+        {
+            let mut stmt = tx.prepare(sql).map_err(db_err)?;
+            for row in rows {
+                let keywords_json =
+                    serde_json::to_string(&row.keywords).unwrap_or_else(|_| "[]".into());
+                stmt.execute(params![
+                    row.app_id.as_str(),
+                    row.category.as_deref(),
+                    &row.summary,
+                    keywords_json,
+                    &row.source_model,
+                    now,
+                ])
+                .map_err(db_err)?;
+            }
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Loads merged discovered apps + AI enrichment + persistent user overrides + usage stats.
     pub fn load_indexed_apps(&self) -> SlingResult<Vec<IndexedApp>> {
         let mut stmt = self
             .conn
@@ -186,10 +272,12 @@ impl Store {
                     d.category, d.tags_json, d.icon_key, d.pe_score_json, d.usb_relative,
                     o.custom_name, o.aliases_json, o.category, o.custom_cwd,
                     COALESCE(o.pinned, 0), COALESCE(o.hidden, 0),
-                    COALESCE(u.launch_count, 0), u.last_launched_at, COALESCE(u.frecency_score, 0.0)
+                    COALESCE(u.launch_count, 0), u.last_launched_at, COALESCE(u.frecency_score, 0.0),
+                    a.category, a.summary, a.keywords_json, a.source_model
                 FROM discovered_apps d
                 LEFT JOIN user_overrides o ON d.app_id = o.app_id
                 LEFT JOIN usage_stats u ON d.app_id = u.app_id
+                LEFT JOIN ai_enrichment a ON d.app_id = a.app_id
                 ORDER BY COALESCE(o.pinned, 0) DESC, COALESCE(u.launch_count, 0) DESC, d.name ASC",
             )
             .map_err(db_err)?;
@@ -211,6 +299,10 @@ impl Store {
                 let launch_count: i64 = row.get(20)?;
                 let last_launched_at: Option<i64> = row.get(21)?;
                 let frecency_score: f64 = row.get(22)?;
+                let ai_category: Option<String> = row.get(23)?;
+                let ai_summary: Option<String> = row.get(24)?;
+                let ai_keywords_raw: Option<String> = row.get(25)?;
+                let ai_source_model: Option<String> = row.get(26)?;
 
                 let entry = AppEntry {
                     id: AppId::new(id),
@@ -240,6 +332,13 @@ impl Store {
                         .unwrap_or_default(),
                     custom_category: row.get(16)?,
                     custom_cwd: custom_cwd_raw.filter(|s| !s.is_empty()).map(PathBuf::from),
+                    ai_category,
+                    ai_summary,
+                    ai_keywords: ai_keywords_raw
+                        .as_deref()
+                        .and_then(|raw| serde_json::from_str(raw).ok())
+                        .unwrap_or_default(),
+                    ai_source_model,
                     pinned: pinned != 0,
                     hidden: hidden != 0,
                     launch_count: launch_count.max(0) as u32,

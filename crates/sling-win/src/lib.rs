@@ -2,9 +2,11 @@
 
 pub mod autostart;
 mod executor;
+pub mod http;
 mod icon;
 mod registry;
 mod scoop;
+pub mod secret;
 pub mod shell_host;
 pub mod single_instance;
 mod start_menu;
@@ -21,7 +23,9 @@ use sling_core::{
 };
 
 pub use autostart::{is_autostart_enabled, set_autostart_enabled};
+pub use http::WinHttpClient;
 pub use scoop::scoop_roots;
+pub use secret::DpapiSecretStore;
 pub use shell_host::{ParsedHotkey, ShellCommand, WinShellHost, parse_hotkey};
 pub use single_instance::SingleInstanceGuard;
 pub use start_menu::start_menu_dirs;

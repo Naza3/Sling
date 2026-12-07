@@ -1,5 +1,7 @@
 //! Async indexing, SQLite WAL persistence, icon cache pipeline, debounced watcher, and immutable snapshot orchestration.
 
+mod ai;
+mod catalog;
 mod icons;
 pub mod providers;
 mod store;
@@ -12,12 +14,14 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Mutex, RwLock};
 use sling_core::{
-    AppDiscoverer, AppEntry, AppId, IconExtractor, PortableRoot, ProviderResult, ResultProvider,
-    SearchHit, SlingConfig, SlingResult, StoragePaths,
+    AppDiscoverer, AppEntry, AppId, IconExtractor, JsonHttpClient, PortableRoot, ProviderResult,
+    ResultProvider, SearchHit, SlingConfig, SlingResult, StoragePaths,
 };
 use sling_portable::{PortableDiscoverer, VolumeMount};
 use sling_search::{QueryMemoryMap, SearchDocument, SearchEngine};
 
+pub use ai::{AiEnrichReport, is_loopback_url};
+pub use catalog::{CatalogEntry, lookup_offline_catalog};
 pub use icons::{IconCache, compute_icon_key};
 pub use providers::{
     CMD_EMPTY_RECYCLE_ID, CMD_GRID_ID, CMD_LOCK_ID, CMD_RESCAN_ID, CMD_RESTART_EXPLORER_ID,
@@ -25,7 +29,7 @@ pub use providers::{
 };
 pub use sling_portable::VolumeMount as EngineVolumeMount;
 pub use sling_search::eval_quick_calc;
-pub use store::IndexedApp;
+pub use store::{AiEnrichmentRecord, IndexedApp};
 pub use watcher::DirectoryWatcher;
 
 /// Immutable snapshot read lock-free by `sling-ui` on every keystroke.
@@ -60,6 +64,7 @@ impl IndexSnapshot {
                     item.launch_count,
                     item.last_launched_at,
                 )
+                .with_functional_meta(Some(item.effective_summary()), &item.ai_keywords)
             })
             .collect();
 
@@ -348,13 +353,34 @@ impl SlingEngine {
             }
         }
 
+        // Automatically enrich recognized apps from the zero-network offline catalog
+        // without overwriting existing AI or manual user overrides.
+        let offline_rows = build_offline_catalog_records(&discovered);
+
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let mut store = self.store.lock();
         store.replace_discovered(&discovered)?;
+        store.insert_missing_ai_enrichments(&offline_rows)?;
         let snap = self.publish_locked(&store, elapsed_ms)?;
         drop(store);
         self.warm_icons_from_disk(&snap);
         Ok(snap)
+    }
+
+    /// Runs privacy-sanitized AI auto-classification & summary enrichment via an OpenAI-compatible
+    /// endpoint (honoring `local_only` loopback lock, excluded roots/apps, and `user_overrides` priority).
+    pub fn enrich_with_ai(
+        &self,
+        http: &dyn JsonHttpClient,
+        api_key: Option<&str>,
+    ) -> SlingResult<(AiEnrichReport, Arc<IndexSnapshot>)> {
+        let ai_cfg = self.config.read().ai.clone();
+        let current = self.snapshot();
+        let (records, report) = ai::enrich_apps_via_http(&current.entries, &ai_cfg, http, api_key)?;
+        let mut store = self.store.lock();
+        store.upsert_ai_enrichments(&records)?;
+        let snap = self.publish_locked(&store, 0)?;
+        Ok((report, snap))
     }
 
     pub fn toggle_pin(&self, app_id: &AppId) -> SlingResult<(bool, Arc<IndexSnapshot>)> {
@@ -421,6 +447,30 @@ impl SlingEngine {
         *guard = Arc::clone(&next);
         Ok(next)
     }
+}
+
+fn build_offline_catalog_records(entries: &[AppEntry]) -> Vec<AiEnrichmentRecord> {
+    let mut rows = Vec::new();
+    for entry in entries {
+        if entry.source == sling_core::SourceKind::Command {
+            continue;
+        }
+        let stem = entry
+            .target_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        if let Some(hit) = lookup_offline_catalog(&entry.name, stem) {
+            rows.push(AiEnrichmentRecord {
+                app_id: entry.id.clone(),
+                category: Some(hit.category.to_string()),
+                summary: hit.summary.to_string(),
+                keywords: hit.keywords.iter().map(|&k| k.to_string()).collect(),
+                source_model: "offline-catalog".to_string(),
+            });
+        }
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -553,6 +603,140 @@ mod tests {
         assert_eq!(
             snap.entries.len(),
             2 + SystemCommandProvider::catalog_entries().len()
+        );
+    }
+
+    struct WizTreeDiscoverer;
+    impl AppDiscoverer for WizTreeDiscoverer {
+        fn source_name(&self) -> &'static str {
+            "wiz"
+        }
+
+        fn discover(&self) -> SlingResult<Vec<AppEntry>> {
+            Ok(vec![
+                AppEntry {
+                    id: AppId::portable("root1", "WizTree/WizTree64.exe"),
+                    source: SourceKind::Portable,
+                    name: "WizTree".into(),
+                    subtitle: r"D:\Portable\WizTree\WizTree64.exe".into(),
+                    description: "WizTree".into(),
+                    target_path: PathBuf::from(r"D:\Portable\WizTree\WizTree64.exe"),
+                    working_dir: PathBuf::from(r"D:\Portable\WizTree"),
+                    version: None,
+                    aliases: vec![],
+                    category: Some("Portable".into()),
+                    tags: vec!["x64".into()],
+                    icon_key: None,
+                    score: None,
+                    usb_relative: true,
+                },
+                AppEntry {
+                    id: AppId::portable("root1", "CustomApp/hexpad64.exe"),
+                    source: SourceKind::Portable,
+                    name: "HexPad".into(),
+                    subtitle: r"D:\Portable\CustomApp\hexpad64.exe".into(),
+                    description: "Binary hex editor".into(),
+                    target_path: PathBuf::from(r"D:\Portable\CustomApp\hexpad64.exe"),
+                    working_dir: PathBuf::from(r"D:\Portable\CustomApp"),
+                    version: None,
+                    aliases: vec![],
+                    category: Some("Portable".into()),
+                    tags: vec!["x64".into()],
+                    icon_key: None,
+                    score: None,
+                    usb_relative: true,
+                },
+            ])
+        }
+    }
+
+    struct MockAiHttp;
+    impl JsonHttpClient for MockAiHttp {
+        fn post_json(
+            &self,
+            _url: &str,
+            _bearer_token: Option<&str>,
+            _body_json: &str,
+            _timeout_ms: u32,
+        ) -> SlingResult<String> {
+            Ok(serde_json::json!({
+                "choices": [{
+                    "message": {
+                        "content": "{\"items\":[{\"idx\":0,\"category\":\"开发编程\",\"summary\":\"轻量级二进制十六进制文件查看器\",\"keywords\":[\"二进制\",\"看十六进制\",\"hex\"]}]}"
+                    }
+                }]
+            })
+            .to_string())
+        }
+    }
+
+    #[test]
+    fn offline_catalog_ai_enrichment_and_override_precedence_enable_functional_search() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StoragePaths::from_root(StorageMode::Portable, tmp.path().join("data"));
+        let engine = SlingEngine::bootstrap(paths).unwrap();
+
+        let snap = engine.refresh_from(&[&WizTreeDiscoverer]).unwrap();
+        let wiz_id = AppId::portable("root1", "WizTree/WizTree64.exe");
+        let hex_id = AppId::portable("root1", "CustomApp/hexpad64.exe");
+
+        // Offline catalog enriches WizTree automatically with zero network.
+        let wiz = snap.entries.iter().find(|e| e.entry.id == wiz_id).unwrap();
+        assert_eq!(wiz.effective_category(), Some("磁盘清理"));
+        assert!(wiz.effective_summary().contains("大文件"));
+
+        // Functional search in Chinese AND Pinyin initials finds WizTree immediately!
+        assert_eq!(engine.search("查大文件")[0].app_id, wiz_id);
+        assert_eq!(engine.search("cpfx")[0].app_id, wiz_id);
+
+        // User manual category override strictly wins over offline/AI category.
+        engine
+            .update_alias_and_category(&wiz_id, &[], Some("我的装机必备"))
+            .unwrap();
+        let snap_override = engine.snapshot();
+        let wiz_override = snap_override
+            .entries
+            .iter()
+            .find(|e| e.entry.id == wiz_id)
+            .unwrap();
+        assert_eq!(wiz_override.effective_category(), Some("我的装机必备"));
+
+        // Enable local AI and enrich the unrecognized app (HexPad).
+        engine
+            .update_config(|cfg| {
+                cfg.ai.enabled = true;
+                cfg.ai.local_only = true;
+            })
+            .unwrap();
+        let (report, snap_ai) = engine.enrich_with_ai(&MockAiHttp, None).unwrap();
+        assert_eq!(report.enriched_count, 1);
+        let hex = snap_ai
+            .entries
+            .iter()
+            .find(|e| e.entry.id == hex_id)
+            .unwrap();
+        assert_eq!(hex.effective_category(), Some("开发编程"));
+        assert_eq!(engine.search("看十六进制")[0].app_id, hex_id);
+
+        // Rescanning preserves both AI enrichment and user override priority.
+        let snap_after = engine.refresh_from(&[&WizTreeDiscoverer]).unwrap();
+        assert_eq!(
+            snap_after
+                .entries
+                .iter()
+                .find(|e| e.entry.id == wiz_id)
+                .unwrap()
+                .effective_category(),
+            Some("我的装机必备")
+        );
+        assert_eq!(
+            snap_after
+                .entries
+                .iter()
+                .find(|e| e.entry.id == hex_id)
+                .unwrap()
+                .effective_category(),
+            Some("开发编程")
         );
     }
 }

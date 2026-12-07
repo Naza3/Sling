@@ -14,7 +14,8 @@ pub use model::{
 };
 pub use storage::{StorageMode, StoragePaths};
 pub use traits::{
-    AppDiscoverer, AppExecutor, IconExtractor, ProviderResult, ResultProvider, SearchHit,
+    AppDiscoverer, AppExecutor, IconExtractor, JsonHttpClient, ProviderResult, ResultProvider,
+    SearchHit, SecretStore,
 };
 
 #[cfg(test)]

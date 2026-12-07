@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    AppContext as _, ClipboardItem, Context, Focusable as _, Window,
+    AppContext as _, ClipboardItem, Context, Window,
     component::{Theme, ThemeMode, input::InputState},
 };
 use sling_core::{LaunchSpec, ResidencyMode, SourceKind, ThemePreference};
@@ -48,7 +48,7 @@ impl SlingLauncher {
                 return;
             }
             CMD_GRID_ID => {
-                self.toggle_view_mode(cx);
+                self.toggle_view_mode(window, cx);
                 self.search_input
                     .update(cx, |input, cx| input.focus(window, cx));
                 return;
@@ -267,9 +267,10 @@ impl SlingLauncher {
 
     pub(super) fn confirm_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(modal) = &self.settings_modal {
-            if modal.hotkey_input.focus_handle(cx).is_focused(window) {
-                self.apply_hotkey_from_settings(cx);
-            } else if modal.active_tab == crate::settings_modal::SettingsTab::Ai {
+            if modal.recording_hotkey {
+                return;
+            }
+            if modal.active_tab == crate::settings_modal::SettingsTab::Ai {
                 self.save_ai_settings(window, cx);
             } else {
                 self.add_root_from_settings(window, cx);
@@ -278,6 +279,9 @@ impl SlingLauncher {
         }
         if self.metadata_editor.is_some() {
             self.save_metadata_editor(window, cx);
+            return;
+        }
+        if self.is_compact_collapsed(cx) {
             return;
         }
         if self.show_actions {

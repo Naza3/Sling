@@ -392,6 +392,11 @@ fn ui_scale_font_size_topmost_backdrop_opacity_and_residency_persist(cx: &mut Te
         assert!(window.try_find("settings-scroll-body").is_some());
         window.click("scale-125", cx);
         window.click("backdrop-mica", cx);
+        window.scroll(
+            "settings-scroll-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-180.0))),
+            cx,
+        );
         window.click("settings-toggle-topmost", cx);
         window.click("residency-silent", cx);
         launcher.update(cx, |l, cx| {
@@ -608,6 +613,128 @@ fn actions_popover_guards_hover_modals_shortcut_and_cancelled_uninstall(cx: &mut
         vec![false, true],
         "always_on_top must temporarily suspend while Recycle Bin dialog is open and restore afterward"
     );
+}
+
+#[gpui_kit::test]
+fn compact_mode_expands_on_input_recent_leads_detail_and_hotkey_records_on_press(
+    cx: &mut TestAppContext,
+) {
+    let (_tmp, engine) = setup_engine();
+    // Record a launch for an Installed app (`网易云音乐`) so Detail mode surfaces it in Recent
+    // strictly ahead of unlaunched Portable apps.
+    let snap = engine
+        .record_launch(&AppId::new("lnk::cloudmusic"), Some("wyy"))
+        .expect("record launch");
+    let executor = Arc::new(RecordingExecutor::default());
+    let resize_events = Arc::new(Mutex::new(Vec::<(u32, u32)>::new()));
+    let resize_w = Arc::clone(&resize_events);
+    let hotkey_suspends = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let suspend_w = Arc::clone(&hotkey_suspends);
+    let bound_hotkeys = Arc::new(Mutex::new(Vec::<String>::new()));
+    let bound_w = Arc::clone(&bound_hotkeys);
+
+    let callbacks = LauncherCallbacks {
+        on_resize_client: Some(Arc::new(move |w, h| {
+            resize_w
+                .lock()
+                .unwrap()
+                .push((w.round() as u32, h.round() as u32));
+        })),
+        on_hotkey_suspend: Arc::new(move |s| suspend_w.lock().unwrap().push(s)),
+        on_hotkey_change: Arc::new(move |spec| {
+            bound_w.lock().unwrap().push(spec.to_string());
+            true
+        }),
+        ..LauncherCallbacks::default()
+    };
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        callbacks,
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.apply_snapshot(snap, cx));
+        window.render_frame(cx);
+
+        // 1. Standard detail mode without query: pressing Enter launches the top-ranked recently
+        // used Installed app (`网易云音乐`) ahead of unlaunched Portable apps.
+        assert!(!launcher.read(cx).is_compact_collapsed(cx));
+        window.press("enter", cx);
+
+        // 2. Open Settings: test click-to-record global hotkey (Esc cancels without closing Settings,
+        // then Ctrl+Alt+K binds immediately on press), and switch to Compact mode.
+        window.press("ctrl-,", cx);
+        window.render_frame(cx);
+        window.click("settings-hotkey-recorder", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("settings-modal-backdrop").is_some(),
+            "Esc during hotkey recording must cancel recording without closing Settings"
+        );
+
+        window.click("settings-hotkey-recorder", cx);
+        window.render_frame(cx);
+        window.press("ctrl-alt-k", cx);
+        window.render_frame(cx);
+
+        window.click("layout-compact", cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // 3. Compact mode with empty query collapses to a single search bar (no results list),
+        // ignores Enter while collapsed, expands on query input, and re-collapses on Esc clear.
+        assert!(launcher.read(cx).is_compact_collapsed(cx));
+        assert!(window.try_find("results-scroll").is_none());
+        window.press("enter", cx);
+
+        window.input("pot", cx);
+        window.render_frame(cx);
+        assert!(!launcher.read(cx).is_compact_collapsed(cx));
+        assert!(window.try_find("results-scroll").is_some());
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(launcher.read(cx).is_compact_collapsed(cx));
+        assert!(window.try_find("results-scroll").is_none());
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+
+    let launched = executor.launched.lock().unwrap();
+    assert_eq!(launched.len(), 1, "Enter while collapsed must NOT launch");
+    assert_eq!(
+        launched[0].target_path,
+        PathBuf::from(r"C:\Apps\CloudMusic\cloudmusic.exe"),
+        "Detail mode empty query must surface recently launched app first"
+    );
+
+    assert_eq!(*bound_hotkeys.lock().unwrap(), vec!["Ctrl+Alt+K"]);
+    assert_eq!(
+        *hotkey_suspends.lock().unwrap(),
+        vec![true, false, true],
+        "hotkey must suspend on record start, resume on Esc cancel, and suspend again for next record"
+    );
+
+    let sizes = resize_events.lock().unwrap();
+    assert!(
+        sizes.iter().any(|&(_, h)| h <= 70),
+        "Compact collapse must resize window down to single-bar height, got {sizes:?}"
+    );
+    assert!(
+        sizes.iter().any(|&(_, h)| h >= 540),
+        "Compact expansion on input must resize window back to full dropdown height, got {sizes:?}"
+    );
+
+    let cfg = sling_core::SlingConfig::load_or_default(&engine.paths().config_file)
+        .expect("reload config.toml");
+    assert_eq!(cfg.layout_mode, sling_core::LauncherLayoutMode::Compact);
+    assert_eq!(cfg.hotkey, "Ctrl+Alt+K");
 }
 
 struct MockAiTransport {

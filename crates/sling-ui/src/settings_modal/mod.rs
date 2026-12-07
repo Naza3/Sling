@@ -4,18 +4,17 @@ mod roots;
 
 use gpui_kit::{
     BoxShadow, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    ScrollHandle, StatefulInteractiveElement, Styled, TestSupportExt as _,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _,
     assets::IconName,
     component::{
-        Icon, Sizable as _, StyledExt as _, h_flex,
-        input::{Input, InputState},
-        scroll::Scrollbar,
-        slider::SliderState,
+        Icon, StyledExt as _, h_flex, input::InputState, scroll::Scrollbar, slider::SliderState,
         v_flex,
     },
     div, point, px, rgba,
 };
-use sling_core::{AppId, BackdropStyle, ResidencyMode, SlingConfig, StorageMode};
+use sling_core::{
+    AppId, BackdropStyle, LauncherLayoutMode, ResidencyMode, SlingConfig, StorageMode,
+};
 
 use self::{
     ai_section::render_ai_section,
@@ -39,9 +38,10 @@ pub struct SettingsModalState {
     pub active_tab: SettingsTab,
     pub general_scroll_handle: ScrollHandle,
     pub ai_scroll_handle: ScrollHandle,
+    pub recording_hotkey: bool,
+    pub hotkey_hint: Option<SharedString>,
     pub root_path_input: Entity<InputState>,
     pub root_label_input: Entity<InputState>,
-    pub hotkey_input: Entity<InputState>,
     pub ai_base_url_input: Entity<InputState>,
     pub ai_model_input: Entity<InputState>,
     pub ai_api_key_input: Entity<InputState>,
@@ -62,6 +62,8 @@ pub struct SettingsModalProps<'a> {
     pub backdrop: BackdropStyle,
     pub window_opacity_percent: u8,
     pub residency_mode: ResidencyMode,
+    pub layout_mode: LauncherLayoutMode,
+    pub current_hotkey: &'a str,
     pub has_ai_key: bool,
     pub ai_running: bool,
 }
@@ -128,9 +130,13 @@ pub fn render_settings_modal(
                 .p(s(14.0))
                 .gap(s(9.0))
                 .overflow_hidden()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.cancel_hotkey_recording(cx);
+                        cx.stop_propagation();
+                    }),
+                )
                 .child(
                     h_flex()
                         .justify_between()
@@ -197,6 +203,7 @@ pub fn render_settings_modal(
                                 .pr(s(8.0))
                                 .child(render_appearance_section(
                                     state,
+                                    props.layout_mode,
                                     props.ui_scale_percent,
                                     props.font_size_px,
                                     props.always_on_top,
@@ -237,6 +244,7 @@ pub fn render_settings_modal(
                 .child(div().h(px(1.0)).w_full().flex_none().bg(p.divider))
                 .child(render_hotkey_and_toggles_row(
                     state,
+                    props.current_hotkey,
                     autostart_on,
                     dark_mode,
                     p,
@@ -329,11 +337,23 @@ fn settings_tab_btn(
 
 fn render_hotkey_and_toggles_row(
     state: &SettingsModalState,
+    current_hotkey: &str,
     autostart_on: bool,
     dark_mode: bool,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
 ) -> impl IntoElement {
+    let recording = state.recording_hotkey;
+    let hover_bg = p.pill_hover_bg;
+    let recorder_text: SharedString = if recording {
+        state
+            .hotkey_hint
+            .clone()
+            .unwrap_or_else(|| "请按下组合键 · Esc 取消".into())
+    } else {
+        current_hotkey.to_string().into()
+    };
+
     h_flex()
         .flex_none()
         .gap(s(10.0))
@@ -341,48 +361,70 @@ fn render_hotkey_and_toggles_row(
         .justify_between()
         .child(
             h_flex()
+                .flex_1()
+                .min_w_0()
                 .gap(s(6.0))
                 .items_center()
                 .child(
                     div()
+                        .flex_none()
                         .text_size(s(11.5))
                         .text_color(p.text_secondary)
                         .child("全局热键"),
                 )
                 .child(
-                    div()
-                        .w(s(120.0))
-                        .px(s(8.0))
-                        .py(s(3.0))
+                    h_flex()
+                        .id("settings-hotkey-recorder")
+                        .test_support()
+                        .min_w(s(146.0))
+                        .max_w(s(230.0))
+                        .px(s(10.0))
+                        .py(s(4.5))
+                        .gap(s(6.0))
                         .rounded(s(6.0))
-                        .bg(p.card_bg)
-                        .border_1()
-                        .border_color(p.card_border)
-                        .child(
-                            Input::new(&state.hotkey_input)
-                                .appearance(false)
-                                .bordered(false)
-                                .focus_bordered(false)
-                                .small()
-                                .p_0(),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("settings-apply-hotkey")
-                        .px(s(9.0))
-                        .py(s(4.0))
-                        .rounded(s(6.0))
-                        .bg(p.accent_soft)
-                        .border_1()
-                        .border_color(p.accent_border)
+                        .items_center()
+                        .justify_between()
                         .cursor_pointer()
-                        .text_size(s(11.0))
-                        .text_color(p.accent_text)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.apply_hotkey_from_settings(cx);
-                        }))
-                        .child("应用"),
+                        .bg(if recording { p.accent_soft } else { p.card_bg })
+                        .border_1()
+                        .border_color(if recording { p.accent } else { p.card_border })
+                        .hover(move |st| st.bg(if recording { p.accent_soft } else { hover_bg }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.toggle_hotkey_recording(window, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(s(11.0))
+                                .font_medium()
+                                .text_color(if recording {
+                                    p.accent_text
+                                } else {
+                                    p.text_primary
+                                })
+                                .child(recorder_text),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(s(9.5))
+                                .text_color(if recording {
+                                    p.accent_text
+                                } else {
+                                    p.text_faint
+                                })
+                                .child(if recording {
+                                    "录制中"
+                                } else {
+                                    "按下录入"
+                                }),
+                        ),
                 ),
         )
         .child(

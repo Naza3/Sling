@@ -58,9 +58,10 @@ impl Render for SlingLauncher {
         };
         let scan_ms = self.snapshot.scan_duration_ms;
 
-        let header = self.render_header(&query, &p, cx);
-        let filter_bar = self.render_filter_bar(&p, cx);
-        let main_body = match self.view_mode {
+        let compact_collapsed = self.is_compact_collapsed(cx);
+        let header = self.render_header(&query, compact_collapsed, &p, cx);
+        let filter_bar = (!compact_collapsed).then(|| self.render_filter_bar(&p, cx));
+        let main_body = (!compact_collapsed).then(|| match self.view_mode {
             ViewMode::SearchList => self
                 .render_list_body(rows, &query, calc_result, sel_idx, &p, cx)
                 .into_any_element(),
@@ -73,8 +74,9 @@ impl Render for SlingLauncher {
                 cx,
             )
             .into_any_element(),
-        };
-        let footer = self.render_footer(mode_tag, scan_ms, total_matched, &p, cx);
+        });
+        let footer = (!compact_collapsed)
+            .then(|| self.render_footer(mode_tag, scan_ms, total_matched, &p, cx));
         let viewport = window.viewport_size();
         let rem_px = f32::from(window.rem_size());
 
@@ -158,7 +160,10 @@ impl Render for SlingLauncher {
                 this.confirm_current(window, cx);
             }))
             .on_action(cx.listener(|this, _: &RunAsAdminAction, window, cx| {
-                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                if this.metadata_editor.is_some()
+                    || this.settings_modal.is_some()
+                    || this.is_compact_collapsed(cx)
+                {
                     return;
                 }
                 this.run_action_kind(AppActionKind::RunAsAdmin, window, cx);
@@ -174,6 +179,7 @@ impl Render for SlingLauncher {
                 this.actions_anchor = None;
                 this.scroll_handle.scroll_to_item(0);
                 this.reset_inspector_scroll();
+                this.sync_window_size(window, cx);
                 this.search_input.update(cx, |i, cx| i.focus(window, cx));
                 cx.notify();
             }))
@@ -188,11 +194,15 @@ impl Render for SlingLauncher {
                 this.actions_anchor = None;
                 this.scroll_handle.scroll_to_item(0);
                 this.reset_inspector_scroll();
+                this.sync_window_size(window, cx);
                 this.search_input.update(cx, |i, cx| i.focus(window, cx));
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleActions, _, cx| {
-                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                if this.metadata_editor.is_some()
+                    || this.settings_modal.is_some()
+                    || this.is_compact_collapsed(cx)
+                {
                     return;
                 }
                 this.show_actions = !this.show_actions;
@@ -206,11 +216,11 @@ impl Render for SlingLauncher {
                 }
                 this.toggle_inspector(cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleGrid, _, cx| {
+            .on_action(cx.listener(|this, _: &ToggleGrid, window, cx| {
                 if this.metadata_editor.is_some() || this.settings_modal.is_some() {
                     return;
                 }
-                this.toggle_view_mode(cx);
+                this.toggle_view_mode(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 if this.settings_modal.is_some() {
@@ -220,37 +230,55 @@ impl Render for SlingLauncher {
                 }
             }))
             .on_action(cx.listener(|this, _: &TogglePin, window, cx| {
-                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                if this.metadata_editor.is_some()
+                    || this.settings_modal.is_some()
+                    || this.is_compact_collapsed(cx)
+                {
                     return;
                 }
                 this.run_action_kind(AppActionKind::TogglePin, window, cx);
             }))
             .on_action(cx.listener(|this, _: &EditMetadata, window, cx| {
-                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                if this.metadata_editor.is_some()
+                    || this.settings_modal.is_some()
+                    || this.is_compact_collapsed(cx)
+                {
                     return;
                 }
                 this.run_action_kind(AppActionKind::EditMetadata, window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenFolderAction, window, cx| {
-                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                if this.metadata_editor.is_some()
+                    || this.settings_modal.is_some()
+                    || this.is_compact_collapsed(cx)
+                {
                     return;
                 }
                 this.run_action_kind(AppActionKind::OpenFolder, window, cx);
             }))
             .on_action(cx.listener(|this, _: &HideAppAction, window, cx| {
-                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                if this.metadata_editor.is_some()
+                    || this.settings_modal.is_some()
+                    || this.is_compact_collapsed(cx)
+                {
                     return;
                 }
                 this.run_action_kind(AppActionKind::HideFromIndex, window, cx);
             }))
             .on_action(cx.listener(|this, _: &CopyPathAction, window, cx| {
-                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                if this.metadata_editor.is_some()
+                    || this.settings_modal.is_some()
+                    || this.is_compact_collapsed(cx)
+                {
                     return;
                 }
                 this.run_action_kind(AppActionKind::CopyPath, window, cx);
             }))
             .on_action(cx.listener(|this, _: &UninstallAppAction, window, cx| {
-                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                if this.metadata_editor.is_some()
+                    || this.settings_modal.is_some()
+                    || this.is_compact_collapsed(cx)
+                {
                     return;
                 }
                 this.run_action_kind(AppActionKind::UninstallOrTrash, window, cx);
@@ -283,9 +311,11 @@ impl Render for SlingLauncher {
                     this.search_input
                         .update(cx, |input, cx| input.set_value("", window, cx));
                     this.selected_idx = 0;
+                    this.sync_window_size(window, cx);
                 } else if this.filter != FilterTab::All {
                     this.filter = FilterTab::All;
                     this.selected_idx = 0;
+                    this.sync_window_size(window, cx);
                 } else {
                     this.status_toast = None;
                     this.dismiss_or_quit(cx);
@@ -298,24 +328,26 @@ impl Render for SlingLauncher {
                 cx.quit();
             }))
             .child(header)
-            .child(filter_bar)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_hidden()
-                    .child(main_body)
-                    .when(self.show_inspector, |this| {
-                        this.child(render_inspector(
-                            active_item.as_ref(),
-                            &self.inspector_scroll_handle,
-                            &p,
-                            cx,
-                        ))
-                    }),
-            )
-            .child(footer)
+            .when_some(filter_bar, |this, bar| this.child(bar))
+            .when_some(main_body, |this, body| {
+                this.child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(body)
+                        .when(self.show_inspector, |this| {
+                            this.child(render_inspector(
+                                active_item.as_ref(),
+                                &self.inspector_scroll_handle,
+                                &p,
+                                cx,
+                            ))
+                        }),
+                )
+            })
+            .when_some(footer, |this, bar| this.child(bar))
             .when(self.show_actions && !active_actions.is_empty(), |this| {
                 let name: SharedString = active_item
                     .as_ref()
@@ -358,6 +390,8 @@ impl Render for SlingLauncher {
                     backdrop: self.backdrop,
                     window_opacity_percent: self.window_opacity_percent,
                     residency_mode: self.residency_mode,
+                    layout_mode: self.layout_mode,
+                    current_hotkey: &self.current_hotkey,
                     has_ai_key: self.has_ai_key,
                     ai_running: self.ai_running,
                 };

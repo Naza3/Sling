@@ -19,6 +19,7 @@ impl SlingLauncher {
     pub(super) fn render_header(
         &self,
         query: &str,
+        compact_collapsed: bool,
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -31,8 +32,9 @@ impl SlingLauncher {
             .gap(s(10.0))
             .items_center()
             .bg(p.top_sheen())
-            .border_b_1()
-            .border_color(p.divider)
+            .when(!compact_collapsed, |this| {
+                this.border_b_1().border_color(p.divider)
+            })
             .on_mouse_down(MouseButton::Left, |_, window, _| {
                 window.start_window_move();
             })
@@ -90,8 +92,8 @@ impl SlingLauncher {
                         },
                         self.view_mode == ViewMode::CategoryGrid,
                         p,
-                        cx.listener(|this, _, _, cx| {
-                            this.toggle_view_mode(cx);
+                        cx.listener(|this, _, window, cx| {
+                            this.toggle_view_mode(window, cx);
                         }),
                     ))
                     .child(self.icon_btn(
@@ -177,6 +179,7 @@ impl SlingLauncher {
                             this.selected_idx = 0;
                             this.scroll_handle.scroll_to_item(0);
                             this.reset_inspector_scroll();
+                            this.sync_window_size(window, cx);
                             this.search_input.update(cx, |i, cx| i.focus(window, cx));
                             cx.notify();
                         }))

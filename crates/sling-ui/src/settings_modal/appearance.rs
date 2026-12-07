@@ -5,7 +5,7 @@ use gpui_kit::{
     div,
     prelude::FluentBuilder as _,
 };
-use sling_core::{BackdropStyle, ResidencyMode, SlingConfig};
+use sling_core::{BackdropStyle, LauncherLayoutMode, ResidencyMode, SlingConfig};
 
 use super::SettingsModalState;
 use crate::{
@@ -16,6 +16,7 @@ use crate::{
 #[allow(clippy::too_many_arguments)]
 pub fn render_appearance_section(
     state: &SettingsModalState,
+    layout_mode: LauncherLayoutMode,
     ui_scale_percent: u16,
     font_size_px: u8,
     always_on_top: bool,
@@ -25,6 +26,14 @@ pub fn render_appearance_section(
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
 ) -> impl IntoElement {
+    let layout_hint = match layout_mode {
+        LauncherLayoutMode::Standard => {
+            "默认展开完整窗口，空搜索时置顶展示最近常用的软件与详情栏。"
+        }
+        LauncherLayoutMode::Compact => {
+            "Raycast 极简风格：唤起仅显示单行搜索框，输入关键词后自动向下展开结果。"
+        }
+    };
     let residency_hint = match residency_mode {
         ResidencyMode::Tray => "推荐：隐藏窗口后驻留系统托盘，热键秒开（<15ms）且支持托盘菜单。",
         ResidencyMode::BackgroundSilent => "无托盘图标极简常驻后台，仅通过全局热键瞬时唤起与隐藏。",
@@ -33,6 +42,35 @@ pub fn render_appearance_section(
 
     v_flex()
         .gap(s(9.0))
+        .child(
+            v_flex()
+                .gap(s(5.0))
+                .child(section_heading("启动器形态（详情 / Raycast 简洁单栏）", p))
+                .child(h_flex().flex_wrap().gap(s(5.0)).children(
+                    LauncherLayoutMode::ALL.into_iter().map(|mode| {
+                        let active = layout_mode == mode;
+                        let id = match mode {
+                            LauncherLayoutMode::Standard => "layout-standard",
+                            LauncherLayoutMode::Compact => "layout-compact",
+                        };
+                        option_chip(
+                            SharedString::from(id),
+                            mode.label_zh(),
+                            active,
+                            p,
+                            cx.listener(move |this, _, window, cx| {
+                                this.set_layout_mode(mode, window, cx);
+                            }),
+                        )
+                    }),
+                ))
+                .child(
+                    div()
+                        .text_size(s(10.0))
+                        .text_color(p.text_muted)
+                        .child(layout_hint),
+                ),
+        )
         .child(
             v_flex()
                 .gap(s(5.0))

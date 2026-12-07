@@ -2,14 +2,29 @@ use gpui_kit::{
     Background, Hsla, Rems, WindowBackgroundAppearance, linear_color_stop, linear_gradient, rems,
     rgba,
 };
-use sling_core::{BackdropStyle, SourceKind};
+use sling_core::{BackdropStyle, SlingConfig, SourceKind};
 
 /// Base launcher width at 100% UI scale (logical pixels).
 pub const BASE_WINDOW_WIDTH: f32 = 820.0;
 /// Base launcher height at 100% UI scale (logical pixels).
 pub const BASE_WINDOW_HEIGHT: f32 = 548.0;
+/// Design height of the header bar at 100% scale / 16px font (used for Compact single-bar mode).
+pub const COMPACT_HEADER_DESIGN_HEIGHT: f32 = 56.0;
 /// Preset proportional UI scale steps exposed in Settings and `Ctrl+-` / `Ctrl+=`.
 pub const UI_SCALE_PRESETS: &[u16] = &[75, 80, 90, 100, 110, 125, 150];
+
+/// Exact logical client height for Compact mode's single search bar (header + 2px root border),
+/// scaling faithfully with both `font_size_px` (`12–22px`) and `ui_scale_percent` (`75–150%`).
+pub fn compact_bar_logical_height(font_size_px: u8, ui_scale_percent: u16) -> f32 {
+    let scale = f32::from(ui_scale_percent.clamp(
+        SlingConfig::MIN_SCALE_PERCENT,
+        SlingConfig::MAX_SCALE_PERCENT,
+    )) / 100.0;
+    let font_ratio =
+        f32::from(font_size_px.clamp(SlingConfig::MIN_FONT_SIZE_PX, SlingConfig::MAX_FONT_SIZE_PX))
+            / 16.0;
+    (COMPACT_HEADER_DESIGN_HEIGHT * font_ratio * scale + 2.0).ceil()
+}
 
 /// Converts a 100%-scale design pixel size into proportional `Rems` so
 /// `Theme::global_mut(cx).font_size = px(font_size_px * scale)` scales typography,

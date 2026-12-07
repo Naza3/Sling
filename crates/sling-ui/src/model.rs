@@ -78,6 +78,7 @@ pub struct UiItem {
     pub gradient: (u32, u32),
     pub pinned: bool,
     pub launches: u32,
+    pub last_launched_at: Option<i64>,
     pub last_used: String,
     pub usb_relative: bool,
     pub score: Option<ScoreBreakdown>,
@@ -117,10 +118,7 @@ impl UiItem {
             visual_for(app.entry.id.as_str(), app.entry.source, &name, &executable);
         // Pure in-memory lookup only (Guardrail #3: never touch disk on the GPUI UI thread).
         let icon_path = engine.memory_cached_icon_path(&app.entry);
-        let last_used = match app.last_launched_at {
-            Some(_) => "近期使用".to_string(),
-            None => "尚未启动".to_string(),
-        };
+        let last_used = format_last_used(app.last_launched_at);
         let arch_badge = app.entry.tags.iter().find_map(|t| match t.as_str() {
             "x64" => Some("x64"),
             "arm64" => Some("ARM64"),
@@ -168,11 +166,34 @@ impl UiItem {
             gradient,
             pinned: app.pinned,
             launches: app.launch_count,
+            last_launched_at: app.last_launched_at,
             last_used,
             usb_relative: app.entry.usb_relative,
             score: app.entry.score.clone(),
             hidden: app.hidden,
         }
+    }
+}
+
+fn format_last_used(ts: Option<i64>) -> String {
+    let Some(ts) = ts else {
+        return "尚未启动".to_string();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(ts);
+    let age = (now - ts).max(0);
+    if age < 300 {
+        "刚刚使用".to_string()
+    } else if age < 3_600 {
+        "1 小时内".to_string()
+    } else if age < 86_400 {
+        "今天使用".to_string()
+    } else if age < 7 * 86_400 {
+        "本周使用".to_string()
+    } else {
+        "近期使用".to_string()
     }
 }
 

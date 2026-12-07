@@ -60,16 +60,28 @@ impl SlingLauncher {
         }
 
         type GroupRule = (&'static str, fn(&UiItem) -> bool);
-        let groups: [GroupRule; 4] = [
+        let groups: [GroupRule; 5] = [
             ("置顶常用 · PINNED", |i| i.pinned),
+            ("最近常用 · RECENT", |i| {
+                !i.pinned && (i.launches > 0 || i.last_launched_at.is_some())
+            }),
             ("便携包 · PORTABLE", |i| {
-                !i.pinned && i.source == SourceKind::Portable
+                !i.pinned
+                    && i.launches == 0
+                    && i.last_launched_at.is_none()
+                    && i.source == SourceKind::Portable
             }),
             ("已安装 · INSTALLED", |i| {
-                !i.pinned && matches!(i.source, SourceKind::Installed | SourceKind::Uwp)
+                !i.pinned
+                    && i.launches == 0
+                    && i.last_launched_at.is_none()
+                    && matches!(i.source, SourceKind::Installed | SourceKind::Uwp)
             }),
             ("SCOOP 与系统命令", |i| {
-                !i.pinned && matches!(i.source, SourceKind::Scoop | SourceKind::Command)
+                !i.pinned
+                    && i.launches == 0
+                    && i.last_launched_at.is_none()
+                    && matches!(i.source, SourceKind::Scoop | SourceKind::Command)
             }),
         ];
 

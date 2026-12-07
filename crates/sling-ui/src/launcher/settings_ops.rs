@@ -11,7 +11,10 @@ use gpui_kit::{
 use sling_core::{AppId, SlingConfig};
 
 use super::{SlingLauncher, format_root_summary};
-use crate::settings_modal::{SettingsModalState, SettingsTab};
+use crate::{
+    hotkey_capture::{HotkeyCaptureResult, format_keystroke_as_hotkey},
+    settings_modal::{SettingsModalState, SettingsTab},
+};
 
 impl SlingLauncher {
     pub fn set_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
@@ -28,18 +31,13 @@ impl SlingLauncher {
         self.actions_anchor = None;
         self.metadata_editor = None;
         let cfg = self.engine.config();
-        let current_hotkey = cfg.hotkey;
+        self.current_hotkey = cfg.hotkey;
         let ai_base_url = cfg.ai.base_url;
         let ai_model = cfg.ai.model;
         let has_key_hint = self.has_ai_key;
         let root_path_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(r"例如: D:\Portable"));
         let root_label_input = cx.new(|cx| InputState::new(window, cx).placeholder("分组名称"));
-        let hotkey_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder("Alt+Space");
-            st.set_value(current_hotkey, window, cx);
-            st
-        });
         let ai_base_url_input = cx.new(|cx| {
             let mut st =
                 InputState::new(window, cx).placeholder("Base URL (如 http://127.0.0.1:11434/v1)");
@@ -105,15 +103,17 @@ impl SlingLauncher {
             active_tab: SettingsTab::General,
             general_scroll_handle: ScrollHandle::new(),
             ai_scroll_handle: ScrollHandle::new(),
+            recording_hotkey: false,
+            hotkey_hint: None,
             root_path_input,
             root_label_input,
-            hotkey_input,
             ai_base_url_input,
             ai_model_input,
             ai_api_key_input,
             opacity_slider,
             font_size_slider,
         });
+        self.sync_window_size(window, cx);
 
         let check_autostart = Arc::clone(&self.callbacks.is_autostart_enabled);
         let check_ai_key = Arc::clone(&self.callbacks.has_ai_key);
@@ -143,9 +143,11 @@ impl SlingLauncher {
     }
 
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_hotkey_recording(cx);
         self.flush_dirty_config_async(cx);
         self.settings_modal = None;
         self.settings_subscriptions.clear();
+        self.sync_window_size(window, cx);
         self.search_input
             .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
@@ -259,42 +261,106 @@ impl SlingLauncher {
         .detach();
     }
 
-    pub fn apply_hotkey_from_settings(&mut self, cx: &mut Context<Self>) {
-        let Some(modal) = &self.settings_modal else {
-            return;
-        };
-        let spec = modal.hotkey_input.read(cx).value().trim().to_string();
-        if spec.is_empty() {
+    /// Starts or stops click-to-record global hotkey capture on mouse press.
+    pub fn toggle_hotkey_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let already = self
+            .settings_modal
+            .as_ref()
+            .is_some_and(|m| m.recording_hotkey);
+        if already {
+            self.cancel_hotkey_recording(cx);
             return;
         }
-        let engine = Arc::clone(&self.engine);
-        let on_hotkey_change = Arc::clone(&self.callbacks.on_hotkey_change);
+        let Some(modal) = &mut self.settings_modal else {
+            return;
+        };
+        modal.recording_hotkey = true;
+        modal.hotkey_hint = None;
+        // Move focus away from any Settings text box so typing never leaks while recording.
+        window.focus(&self.focus_handle, cx);
+        (self.callbacks.on_hotkey_suspend)(true);
 
-        cx.spawn(async move |this, cx| {
-            let ok = cx
-                .background_executor()
-                .spawn(async move {
-                    if (on_hotkey_change)(&spec) {
-                        let _ = engine.update_config(|cfg| cfg.hotkey = spec.clone());
-                        Ok(spec)
-                    } else {
-                        Err(spec)
-                    }
-                })
-                .await;
-            let _ = this.update(cx, |view, cx| match ok {
-                Ok(spec) => {
-                    view.status_toast = Some((format!("全局热键已更新为 {spec}").into(), true));
-                    cx.notify();
-                }
-                Err(spec) => {
-                    view.status_toast =
-                        Some((format!("热键无效或被其他程序占用: {spec}").into(), false));
-                    cx.notify();
-                }
+        let weak = cx.entity().downgrade();
+        let sub = cx.intercept_keystrokes(move |event, _window, cx| {
+            cx.stop_propagation();
+            let result = format_keystroke_as_hotkey(&event.keystroke);
+            let _ = weak.update(cx, |this, cx| {
+                this.handle_recorded_hotkey(result, cx);
             });
-        })
-        .detach();
+        });
+        self.hotkey_capture_sub = Some(sub);
+        cx.notify();
+    }
+
+    pub fn cancel_hotkey_recording(&mut self, cx: &mut Context<Self>) {
+        let was_recording = self.hotkey_capture_sub.take().is_some()
+            || self
+                .settings_modal
+                .as_ref()
+                .is_some_and(|m| m.recording_hotkey);
+        if let Some(modal) = &mut self.settings_modal {
+            modal.recording_hotkey = false;
+            modal.hotkey_hint = None;
+        }
+        if was_recording {
+            (self.callbacks.on_hotkey_suspend)(false);
+            cx.notify();
+        }
+    }
+
+    fn handle_recorded_hotkey(&mut self, result: HotkeyCaptureResult, cx: &mut Context<Self>) {
+        match result {
+            HotkeyCaptureResult::IgnoredModifierOnly => {}
+            HotkeyCaptureResult::NeedsModifier => {
+                if let Some(modal) = &mut self.settings_modal {
+                    modal.hotkey_hint = Some("请按住 Ctrl / Alt / Shift / Win + 按键".into());
+                }
+                cx.notify();
+            }
+            HotkeyCaptureResult::Cancelled => {
+                self.cancel_hotkey_recording(cx);
+            }
+            HotkeyCaptureResult::Bound(spec) => {
+                self.hotkey_capture_sub = None;
+                if let Some(modal) = &mut self.settings_modal {
+                    modal.recording_hotkey = false;
+                    modal.hotkey_hint = None;
+                }
+                let engine = Arc::clone(&self.engine);
+                let on_hotkey_change = Arc::clone(&self.callbacks.on_hotkey_change);
+                cx.spawn(async move |this, cx| {
+                    let ok = cx
+                        .background_executor()
+                        .spawn(async move {
+                            if (on_hotkey_change)(&spec) {
+                                let _ = engine.update_config(|cfg| cfg.hotkey = spec.clone());
+                                Ok(spec)
+                            } else {
+                                Err(spec)
+                            }
+                        })
+                        .await;
+                    let _ = this.update(cx, |view, cx| match ok {
+                        Ok(spec) => {
+                            view.current_hotkey = spec.clone();
+                            view.status_toast =
+                                Some((format!("全局热键已绑定为 {spec}").into(), true));
+                            cx.notify();
+                        }
+                        Err(spec) => {
+                            (view.callbacks.on_hotkey_suspend)(false);
+                            view.status_toast = Some((
+                                format!("热键无效或被其他程序占用，已恢复原热键: {spec}").into(),
+                                false,
+                            ));
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+                cx.notify();
+            }
+        }
     }
 
     pub fn toggle_autostart(&mut self, cx: &mut Context<Self>) {
@@ -423,6 +489,7 @@ impl SlingLauncher {
 
     pub fn close_metadata_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.metadata_editor = None;
+        self.sync_window_size(window, cx);
         self.search_input
             .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
@@ -465,6 +532,7 @@ impl SlingLauncher {
         })
         .detach();
 
+        self.sync_window_size(window, cx);
         self.search_input
             .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();

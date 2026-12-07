@@ -19,8 +19,8 @@ use gpui_kit::{
     point, px,
 };
 use sling_core::{
-    AppExecutor, AppId, BackdropStyle, JsonHttpClient, ResidencyMode, SlingConfig, ThemePreference,
-    ViewMode,
+    AppExecutor, AppId, BackdropStyle, JsonHttpClient, LauncherLayoutMode, ResidencyMode,
+    SlingConfig, ThemePreference, ViewMode,
 };
 use sling_engine::{IndexSnapshot, SlingEngine};
 
@@ -124,6 +124,7 @@ pub struct LauncherCallbacks {
     pub on_rescan: Arc<dyn Fn() + Send + Sync>,
     pub on_hide: Arc<dyn Fn() + Send + Sync>,
     pub on_hotkey_change: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub on_hotkey_suspend: Arc<dyn Fn(bool) + Send + Sync>,
     pub on_backdrop_change: BackdropChangeCallback,
     pub on_always_on_top_change: AlwaysOnTopChangeCallback,
     pub on_resize_client: Option<ResizeClientCallback>,
@@ -144,6 +145,7 @@ impl Default for LauncherCallbacks {
             on_rescan: Arc::new(|| {}),
             on_hide: Arc::new(|| {}),
             on_hotkey_change: Arc::new(|_| true),
+            on_hotkey_suspend: Arc::new(|_| {}),
             on_backdrop_change: Arc::new(|_, _| true),
             on_always_on_top_change: Arc::new(|_| {}),
             on_resize_client: None,
@@ -202,10 +204,14 @@ pub struct SlingLauncher {
     backdrop: BackdropStyle,
     window_opacity_percent: u8,
     residency_mode: ResidencyMode,
+    layout_mode: LauncherLayoutMode,
+    current_hotkey: String,
+    last_window_size: (u32, u32),
     autostart_enabled: bool,
     has_ai_key: bool,
     ai_running: bool,
     status_toast: Option<(SharedString, bool)>,
+    hotkey_capture_sub: Option<Subscription>,
     settings_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -245,6 +251,8 @@ impl SlingLauncher {
                     this.show_actions = false;
                     this.actions_anchor = None;
                     this.scroll_handle.scroll_to_item(0);
+                    this.reset_inspector_scroll();
+                    this.sync_window_size(window, cx);
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
@@ -254,7 +262,15 @@ impl SlingLauncher {
             },
         );
 
+        let focus_handle = cx.focus_handle();
+        let focus_blur_sub = cx.on_blur(&focus_handle, window, |this, _, cx| {
+            this.cancel_hotkey_recording(cx);
+        });
+
         let blur_sub = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.cancel_hotkey_recording(cx);
+            }
             let blur_suppressed = this.native_dialog_count > 0
                 || this
                     .suppress_blur_until
@@ -272,9 +288,14 @@ impl SlingLauncher {
 
         let portable_root_label = format_root_summary(&cfg);
         let (items, id_to_idx) = project_items(&snapshot, &engine);
+        let initial_view_mode = if cfg.layout_mode == LauncherLayoutMode::Compact {
+            ViewMode::SearchList
+        } else {
+            cfg.default_view
+        };
 
         Self {
-            focus_handle: cx.focus_handle(),
+            focus_handle,
             search_input,
             scroll_handle: ScrollHandle::new(),
             grid_scroll_handle: ScrollHandle::new(),
@@ -290,7 +311,7 @@ impl SlingLauncher {
             portable_root_label,
             items,
             id_to_idx,
-            view_mode: cfg.default_view,
+            view_mode: initial_view_mode,
             filter: FilterTab::All,
             selected_idx: 0,
             show_inspector: cfg.show_inspector,
@@ -309,16 +330,21 @@ impl SlingLauncher {
                 SlingConfig::MAX_OPACITY_PERCENT,
             ),
             residency_mode: cfg.residency_mode,
+            layout_mode: cfg.layout_mode,
+            current_hotkey: cfg.hotkey.clone(),
+            last_window_size: (0, 0),
             autostart_enabled: cfg.launch_at_startup,
             has_ai_key: false,
             ai_running: false,
             status_toast: None,
+            hotkey_capture_sub: None,
             settings_subscriptions: Vec::new(),
-            _subscriptions: vec![sub, blur_sub],
+            _subscriptions: vec![sub, focus_blur_sub, blur_sub],
         }
     }
 
     pub fn prepare_for_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_hotkey_recording(cx);
         self.flush_dirty_config_async(cx);
         self.show_actions = false;
         self.actions_anchor = None;
@@ -326,6 +352,10 @@ impl SlingLauncher {
         self.settings_subscriptions.clear();
         self.metadata_editor = None;
         self.status_toast = None;
+        self.filter = FilterTab::All;
+        if self.layout_mode == LauncherLayoutMode::Compact {
+            self.view_mode = ViewMode::SearchList;
+        }
         self.selected_idx = 0;
         self.scroll_handle.scroll_to_item(0);
         self.reset_inspector_scroll();
@@ -333,6 +363,8 @@ impl SlingLauncher {
             input.set_value("", window, cx);
             input.focus(window, cx);
         });
+        self.last_window_size = (0, 0);
+        self.sync_window_size(window, cx);
         cx.notify();
     }
 
@@ -387,7 +419,7 @@ impl SlingLauncher {
             .detach();
     }
 
-    pub fn toggle_view_mode(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_view_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.view_mode = match self.view_mode {
             ViewMode::SearchList => ViewMode::CategoryGrid,
             ViewMode::CategoryGrid => ViewMode::SearchList,
@@ -395,6 +427,7 @@ impl SlingLauncher {
         self.show_actions = false;
         self.actions_anchor = None;
         self.selected_idx = 0;
+        self.sync_window_size(window, cx);
         let next_view = self.view_mode;
         self.persist_config_change(|cfg| cfg.default_view = next_view, cx);
         cx.notify();

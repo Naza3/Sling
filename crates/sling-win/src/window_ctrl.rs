@@ -1,9 +1,12 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 
+use sling_core::BackdropStyle;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW, DWMSBT_NONE,
+    DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
@@ -46,6 +49,33 @@ impl NativeWindowHandle {
                 DWMWA_WINDOW_CORNER_PREFERENCE,
                 (&pref as *const DWM_WINDOW_CORNER_PREFERENCE).cast::<c_void>(),
                 size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            );
+        }
+    }
+
+    /// Applies Windows 11 native backdrop (`Acrylic` / `Mica` / `MicaAlt`) and dark-mode
+    /// immersive frame tint via `DwmSetWindowAttribute` (gracefully ignored on Windows 10).
+    pub fn apply_backdrop(self, style: BackdropStyle, dark_mode: bool) {
+        let dark_val: i32 = i32::from(dark_mode);
+        let backdrop: DWM_SYSTEMBACKDROP_TYPE = match style {
+            BackdropStyle::Acrylic => DWMSBT_TRANSIENTWINDOW,
+            BackdropStyle::Mica => DWMSBT_MAINWINDOW,
+            BackdropStyle::MicaAlt => DWMSBT_TABBEDWINDOW,
+            BackdropStyle::Blur | BackdropStyle::Solid => DWMSBT_NONE,
+        };
+        // SAFETY: Valid HWND and stack-allocated Win32 DWM attributes; unsupported OS versions return Err and are ignored.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                self.hwnd(),
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&dark_val as *const i32).cast::<c_void>(),
+                size_of::<i32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                self.hwnd(),
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast::<c_void>(),
+                size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
             );
         }
     }

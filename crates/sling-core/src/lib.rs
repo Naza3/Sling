@@ -6,7 +6,7 @@ mod model;
 mod storage;
 mod traits;
 
-pub use config::{SlingConfig, ThemePreference};
+pub use config::{AiConfig, BackdropStyle, ResidencyMode, SlingConfig, ThemePreference};
 pub use error::{SlingError, SlingResult};
 pub use model::{
     AppEntry, AppId, IconKey, LaunchSpec, PortableRoot, ScoreBreakdown, SourceKind, UserOverride,

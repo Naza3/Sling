@@ -139,9 +139,13 @@ fn main() {
     let shell_queue = Arc::new(AsyncSignalQueue::<ShellCommand>::new());
     let shell_queue_tx = Arc::clone(&shell_queue);
     let initial_cfg = engine.config();
-    let shell_host = WinShellHost::start(&initial_cfg.hotkey, move |cmd| {
-        shell_queue_tx.push(cmd);
-    })
+    let shell_host = WinShellHost::start(
+        &initial_cfg.hotkey,
+        initial_cfg.residency_mode.shows_tray(),
+        move |cmd| {
+            shell_queue_tx.push(cmd);
+        },
+    )
     .ok()
     .map(Arc::new);
 

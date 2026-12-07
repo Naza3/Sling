@@ -14,11 +14,102 @@ pub enum ThemePreference {
     System,
 }
 
+/// Window backdrop material (Win11 Acrylic default; Win10 falls back gracefully to Blur).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackdropStyle {
+    #[default]
+    Acrylic,
+    Mica,
+    MicaAlt,
+    Blur,
+    Solid,
+}
+
+impl BackdropStyle {
+    pub const ALL: [Self; 5] = [
+        Self::Acrylic,
+        Self::Mica,
+        Self::MicaAlt,
+        Self::Blur,
+        Self::Solid,
+    ];
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Acrylic => "Acrylic 毛玻璃",
+            Self::Mica => "Mica 云母",
+            Self::MicaAlt => "MicaAlt 深云母",
+            Self::Blur => "经典模糊",
+            Self::Solid => "纯实色",
+        }
+    }
+}
+
+/// User-session residency mode (Direction ADR-08; live-switchable with zero service install).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResidencyMode {
+    #[default]
+    Tray,
+    BackgroundSilent,
+    OnDemand,
+}
+
+impl ResidencyMode {
+    pub const ALL: [Self; 3] = [Self::Tray, Self::BackgroundSilent, Self::OnDemand];
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Tray => "系统托盘常驻",
+            Self::BackgroundSilent => "无托盘静默常驻",
+            Self::OnDemand => "按需退出（不常驻）",
+        }
+    }
+
+    pub fn shows_tray(self) -> bool {
+        matches!(self, Self::Tray)
+    }
+
+    pub fn stays_resident(self) -> bool {
+        !matches!(self, Self::OnDemand)
+    }
+}
+
+/// Privacy-first AI enrichment configuration (API key is NEVER stored in plaintext config.toml).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiConfig {
+    pub enabled: bool,
+    pub local_only: bool,
+    pub base_url: String,
+    pub model: String,
+    pub excluded_roots: Vec<String>,
+    pub excluded_app_ids: Vec<String>,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            local_only: true,
+            base_url: "http://127.0.0.1:11434/v1".to_string(),
+            model: "qwen2.5:3b".to_string(),
+            excluded_roots: Vec::new(),
+            excluded_app_ids: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SlingConfig {
     pub hotkey: String,
     pub theme: ThemePreference,
+    pub ui_scale_percent: u16,
+    pub backdrop: BackdropStyle,
+    pub window_opacity_percent: u8,
+    pub residency_mode: ResidencyMode,
     pub default_view: ViewMode,
     pub show_inspector: bool,
     pub launch_at_startup: bool,
@@ -26,6 +117,7 @@ pub struct SlingConfig {
     pub portable_roots: Vec<PortableRoot>,
     pub ignored_dirs: Vec<String>,
     pub ignored_file_patterns: Vec<String>,
+    pub ai: AiConfig,
 }
 
 impl Default for SlingConfig {
@@ -33,6 +125,10 @@ impl Default for SlingConfig {
         Self {
             hotkey: "Alt+Space".to_string(),
             theme: ThemePreference::Dark,
+            ui_scale_percent: 100,
+            backdrop: BackdropStyle::Acrylic,
+            window_opacity_percent: 76,
+            residency_mode: ResidencyMode::Tray,
             default_view: ViewMode::SearchList,
             show_inspector: true,
             launch_at_startup: false,
@@ -60,11 +156,30 @@ impl Default for SlingConfig {
                 "elevate*".into(),
                 "bugreport*".into(),
             ],
+            ai: AiConfig::default(),
         }
     }
 }
 
 impl SlingConfig {
+    pub const MIN_SCALE_PERCENT: u16 = 75;
+    pub const MAX_SCALE_PERCENT: u16 = 150;
+    pub const MIN_OPACITY_PERCENT: u8 = 45;
+    pub const MAX_OPACITY_PERCENT: u8 = 100;
+
+    pub fn ui_scale(&self) -> f32 {
+        f32::from(
+            self.ui_scale_percent
+                .clamp(Self::MIN_SCALE_PERCENT, Self::MAX_SCALE_PERCENT),
+        ) / 100.0
+    }
+
+    pub fn window_opacity(&self) -> f32 {
+        f32::from(
+            self.window_opacity_percent
+                .clamp(Self::MIN_OPACITY_PERCENT, Self::MAX_OPACITY_PERCENT),
+        ) / 100.0
+    }
     /// Loads `config.toml`, falling back cleanly to defaults if the file is missing OR
     /// corrupted (backing up a corrupt file to `config.toml.corrupt` so Sling never crashes on boot).
     pub fn load_or_default(path: &Path) -> SlingResult<Self> {

@@ -1,5 +1,6 @@
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -34,6 +35,7 @@ const HOTKEY_ID: i32 = 0x534C;
 const TRAY_UID: u32 = 1;
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_REBIND_HOTKEY: u32 = WM_APP + 2;
+const WM_SET_TRAY_VISIBLE: u32 = WM_APP + 3;
 
 const MENU_TOGGLE: usize = 1001;
 const MENU_GRID: usize = 1002;
@@ -111,6 +113,7 @@ struct HotkeyRebindRequest {
 struct ShellThreadState {
     wake_msg: u32,
     taskbar_created_msg: u32,
+    tray_visible: AtomicBool,
     on_command: Arc<dyn Fn(ShellCommand) + Send + Sync>,
     active_hotkey: parking_lot::Mutex<Option<(ParsedHotkey, String)>>,
     rebind_request: parking_lot::Mutex<Option<HotkeyRebindRequest>>,
@@ -127,6 +130,7 @@ pub struct WinShellHost {
 impl WinShellHost {
     pub fn start(
         hotkey_spec: &str,
+        show_tray: bool,
         on_command: impl Fn(ShellCommand) + Send + Sync + 'static,
     ) -> SlingResult<Self> {
         let (initial_hotkey, initial_label) = match parse_hotkey(hotkey_spec) {
@@ -139,6 +143,7 @@ impl WinShellHost {
         let state = Arc::new(ShellThreadState {
             wake_msg: wake_message_id(),
             taskbar_created_msg,
+            tray_visible: AtomicBool::new(show_tray),
             on_command: Arc::new(on_command),
             active_hotkey: parking_lot::Mutex::new(
                 initial_hotkey.map(|hk| (hk, initial_label.clone())),
@@ -194,6 +199,20 @@ impl WinShellHost {
         reply_rx
             .recv_timeout(Duration::from_secs(2))
             .unwrap_or(false)
+    }
+
+    /// Dynamically shows or hides the Windows system tray icon without restarting Sling.
+    pub fn set_tray_visible(&self, visible: bool) {
+        self.state.tray_visible.store(visible, Ordering::SeqCst);
+        // SAFETY: Posts a custom tray-visibility message to our live hidden shell window.
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(self.hwnd as *mut c_void)),
+                WM_SET_TRAY_VISIBLE,
+                WPARAM(usize::from(visible)),
+                LPARAM(0),
+            );
+        }
     }
 }
 
@@ -274,7 +293,9 @@ fn run_shell_loop(state: Arc<ShellThreadState>, ready_tx: mpsc::Sender<Result<is
                 "Alt+Space".to_string()
             }
         };
-        add_tray_icon(hwnd, &initial_label);
+        if state.tray_visible.load(Ordering::SeqCst) {
+            add_tray_icon(hwnd, &initial_label);
+        }
 
         let _ = ready_tx.send(Ok(hwnd.0 as isize));
 
@@ -418,15 +439,30 @@ unsafe extern "system" fn shell_wnd_proc(
                 return LRESULT(0);
             }
             if state.taskbar_created_msg != 0 && msg == state.taskbar_created_msg {
-                let label = state
-                    .active_hotkey
-                    .lock()
-                    .as_ref()
-                    .map_or_else(|| "Alt+Space".to_string(), |(_, l)| l.clone());
-                add_tray_icon(hwnd, &label);
+                if state.tray_visible.load(Ordering::SeqCst) {
+                    let label = state
+                        .active_hotkey
+                        .lock()
+                        .as_ref()
+                        .map_or_else(|| "Alt+Space".to_string(), |(_, l)| l.clone());
+                    add_tray_icon(hwnd, &label);
+                }
                 return LRESULT(0);
             }
             match msg {
+                WM_SET_TRAY_VISIBLE => {
+                    if wparam.0 != 0 {
+                        let label = state
+                            .active_hotkey
+                            .lock()
+                            .as_ref()
+                            .map_or_else(|| "Alt+Space".to_string(), |(_, l)| l.clone());
+                        add_tray_icon(hwnd, &label);
+                    } else {
+                        remove_tray_icon(hwnd);
+                    }
+                    return LRESULT(0);
+                }
                 WM_HOTKEY if wparam.0 as i32 == HOTKEY_ID => {
                     (state.on_command)(ShellCommand::ToggleWindow);
                     return LRESULT(0);

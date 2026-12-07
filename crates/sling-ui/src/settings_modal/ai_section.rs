@@ -137,6 +137,8 @@ pub(super) fn render_ai_section(
                 .items_center()
                 .child(
                     div()
+                        .id("ai-api-key-box")
+                        .test_support()
                         .flex_1()
                         .px(s(8.0))
                         .py(s(3.0))
@@ -146,9 +148,11 @@ pub(super) fn render_ai_section(
                         .border_color(p.card_border)
                         .child(
                             Input::new(&state.ai_api_key_input)
+                                .id("ai-api-key-input")
                                 .appearance(false)
                                 .bordered(false)
                                 .focus_bordered(false)
+                                .mask_toggle()
                                 .small()
                                 .p_0(),
                         ),

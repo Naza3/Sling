@@ -14,6 +14,7 @@ icon_assets!(
         Command,
         Copy,
         Cpu,
+        Eye,
         EyeOff,
         FileCode,
         FolderOpen,

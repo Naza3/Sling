@@ -84,7 +84,15 @@ impl SlingLauncher {
         if self.backdrop == style {
             return;
         }
+        let prev = self.backdrop;
         self.backdrop = style;
+        // Clear any prior SetWindowCompositionAttribute Acrylic/Blur accent policy on Windows
+        // before applying Win11 DWM Mica/MicaAlt so the two materials never stack.
+        if matches!(prev, BackdropStyle::Acrylic | BackdropStyle::Blur)
+            && matches!(style, BackdropStyle::Mica | BackdropStyle::MicaAlt)
+        {
+            window.set_background_appearance(gpui_kit::WindowBackgroundAppearance::Opaque);
+        }
         window.set_background_appearance(gpui_backdrop(style));
         (self.callbacks.on_backdrop_change)(style, self.dark_mode);
 

@@ -399,15 +399,18 @@ fn ui_scale_backdrop_opacity_and_residency_persist_and_notify_host(cx: &mut Test
     );
 }
 
-struct MockAiTransport;
+struct MockAiTransport {
+    captured_token: Mutex<Option<String>>,
+}
 impl sling_core::JsonHttpClient for MockAiTransport {
     fn post_json(
         &self,
         _url: &str,
-        _bearer_token: Option<&str>,
+        bearer_token: Option<&str>,
         _body_json: &str,
         _timeout_ms: u32,
     ) -> SlingResult<String> {
+        *self.captured_token.lock().unwrap() = bearer_token.map(str::to_string);
         Ok(r#"{"choices":[{"message":{"content":"{\"items\":[{\"idx\":0,\"category\":\"开发编程\",\"summary\":\"十六进制二进制文件查看编辑器\",\"keywords\":[\"十六进制\",\"二进制分析\",\"hex\"]}]}"}}]}"#.to_string())
     }
 }
@@ -416,8 +419,20 @@ impl sling_core::JsonHttpClient for MockAiTransport {
 fn offline_catalog_and_ai_enrichment_enable_functional_search_in_ui(cx: &mut TestAppContext) {
     let (_tmp, engine) = setup_engine();
     let executor = Arc::new(RecordingExecutor::default());
+    let transport = Arc::new(MockAiTransport {
+        captured_token: Mutex::new(None),
+    });
+    let saved_secret = Arc::new(Mutex::new(None::<String>));
+    let saved_secret_w = Arc::clone(&saved_secret);
+    let saved_secret_r = Arc::clone(&saved_secret);
+
     let callbacks = LauncherCallbacks {
-        ai_http_client: Some(Arc::new(MockAiTransport)),
+        ai_http_client: Some(Arc::clone(&transport) as Arc<dyn sling_core::JsonHttpClient>),
+        save_ai_key: Arc::new(move |val| {
+            *saved_secret_w.lock().unwrap() = (!val.is_empty()).then(|| val.to_string());
+            Ok(())
+        }),
+        load_ai_key: Arc::new(move || saved_secret_r.lock().unwrap().clone()),
         ..LauncherCallbacks::default()
     };
     let (handle, _launcher) = open_launcher(cx, Arc::clone(&engine), executor, callbacks);
@@ -439,15 +454,29 @@ fn offline_catalog_and_ai_enrichment_enable_functional_search_in_ui(cx: &mut Tes
         );
         window.press("escape", cx);
 
-        // Open Settings -> AI & Privacy tab -> enable AI -> click "一键 AI 补全".
+        // Open Settings -> AI & Privacy tab -> type fresh API key & click "一键 AI 补全" directly
+        // (regression test for DPAPI save/load race condition).
         window.press("ctrl-,", cx);
         window.click("settings-tab-ai", cx);
         window.click("ai-toggle-enabled", cx);
+        window.click("ai-api-key-box", cx);
+        window.input("sk-live-race-free", cx);
         window.click("ai-run-enrich-btn", cx);
     })
     .unwrap();
 
     cx.run_until_parked();
+
+    assert_eq!(
+        saved_secret.lock().unwrap().as_deref(),
+        Some("sk-live-race-free"),
+        "newly entered API key must be saved sequentially before AI enrichment runs"
+    );
+    assert_eq!(
+        transport.captured_token.lock().unwrap().as_deref(),
+        Some("sk-live-race-free"),
+        "AI enrichment must immediately receive the newly entered API key with zero race"
+    );
 
     cx.update_window(handle, |_, window, cx| {
         window.click("settings-close-btn", cx);

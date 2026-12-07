@@ -45,11 +45,13 @@ impl SlingLauncher {
             st
         });
         let ai_api_key_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(if has_key_hint {
+            let mut st = InputState::new(window, cx).placeholder(if has_key_hint {
                 "API Key 已由 DPAPI 加密保存（留空则保持不变）"
             } else {
                 "API Key（本机 Ollama 可留空；云端经 DPAPI 加密存储）"
-            })
+            });
+            st.set_masked(true, window, cx);
+            st
         });
         root_path_input.update(cx, |i, cx| i.focus(window, cx));
         self.settings_modal = Some(SettingsModalState {

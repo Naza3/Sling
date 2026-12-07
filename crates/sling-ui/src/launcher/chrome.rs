@@ -321,6 +321,7 @@ impl SlingLauncher {
                             .hover(move |st| st.bg(p.pill_hover_bg))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_actions = !this.show_actions;
+                                this.actions_anchor = None;
                                 this.action_idx = 0;
                                 cx.notify();
                             }))

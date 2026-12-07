@@ -12,8 +12,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, KeyBinding, ScrollHandle,
-    SharedString, Subscription, Window, actions,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, KeyBinding, Pixels, Point,
+    ScrollHandle, SharedString, Subscription, Window, actions,
     component::input::{InputEvent, InputState},
 };
 use sling_core::{
@@ -176,6 +176,7 @@ pub struct SlingLauncher {
     selected_idx: usize,
     show_inspector: bool,
     show_actions: bool,
+    actions_anchor: Option<Point<Pixels>>,
     action_idx: usize,
     metadata_editor: Option<MetadataEditorState>,
     settings_modal: Option<SettingsModalState>,
@@ -227,6 +228,7 @@ impl SlingLauncher {
                 InputEvent::Change => {
                     this.selected_idx = 0;
                     this.show_actions = false;
+                    this.actions_anchor = None;
                     this.scroll_handle.scroll_to_item(0);
                     cx.notify();
                 }
@@ -244,6 +246,7 @@ impl SlingLauncher {
                 && !this.native_dialog_open
             {
                 this.show_actions = false;
+                this.actions_anchor = None;
                 this.dismiss_or_quit(cx);
             }
         });
@@ -271,6 +274,7 @@ impl SlingLauncher {
             selected_idx: 0,
             show_inspector: cfg.show_inspector,
             show_actions: false,
+            actions_anchor: None,
             action_idx: 0,
             metadata_editor: None,
             settings_modal: None,
@@ -295,6 +299,7 @@ impl SlingLauncher {
 
     pub fn prepare_for_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_actions = false;
+        self.actions_anchor = None;
         self.settings_modal = None;
         self.settings_subscriptions.clear();
         self.metadata_editor = None;
@@ -338,6 +343,7 @@ impl SlingLauncher {
             ViewMode::CategoryGrid => ViewMode::SearchList,
         };
         self.show_actions = false;
+        self.actions_anchor = None;
         self.selected_idx = 0;
         let next_view = self.view_mode;
         self.persist_config_change(|cfg| cfg.default_view = next_view, cx);
@@ -359,9 +365,17 @@ impl SlingLauncher {
     }
 
     /// Selects a list item or grid card and opens the context actions menu directly (right-click).
-    pub fn open_context_menu_for(&mut self, selectable_idx: usize, cx: &mut Context<Self>) {
+    /// When `anchor` is `Some(pos)`, the menu follows the cursor with automatic viewport edge clamping;
+    /// when `None`, it docks at the bottom-right footer trigger (`Ctrl+K`).
+    pub fn open_context_menu_for(
+        &mut self,
+        selectable_idx: usize,
+        anchor: Option<Point<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
         self.selected_idx = selectable_idx;
         self.show_actions = true;
+        self.actions_anchor = anchor;
         self.action_idx = 0;
         cx.notify();
     }

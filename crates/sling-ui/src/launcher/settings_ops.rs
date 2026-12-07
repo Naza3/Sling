@@ -25,6 +25,7 @@ impl SlingLauncher {
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_actions = false;
+        self.actions_anchor = None;
         self.metadata_editor = None;
         let cfg = self.engine.config();
         let current_hotkey = cfg.hotkey;

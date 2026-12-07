@@ -27,6 +27,7 @@ impl SlingLauncher {
         };
         let item = self.items[item_idx].clone();
         self.show_actions = false;
+        self.actions_anchor = None;
 
         match item.id.as_str() {
             CMD_RESCAN_ID => {

@@ -467,11 +467,34 @@ fn context_menu_uninstall_and_scrollable_inspector_keep_footer_visible(cx: &mut 
             "pinned inspector footer must never clip below window bottom"
         );
 
-        // Right-click / context menu opens Actions popover for selected item and executes safe uninstall.
+        // Right-click context menu follows mouse cursor on the left list instead of docking far right,
+        // and flips upward when invoked near the bottom edge so it never overflows the window.
         window.input("pot", cx);
-        launcher.update(cx, |l, cx| l.open_context_menu_for(0, cx));
+        launcher.update(cx, |l, cx| {
+            l.open_context_menu_for(0, Some(gpui_kit::point(px(180.0), px(150.0))), cx);
+        });
         window.render_frame(cx);
-        assert!(window.try_find("actions-popover").is_some());
+        let cursor_pop = window
+            .try_find("actions-popover")
+            .expect("right-click must open actions-popover");
+        assert!(
+            cursor_pop.bounds().left() < px(240.0),
+            "right-click menu must open near cursor on left list, got left={:?}",
+            cursor_pop.bounds().left()
+        );
+
+        launcher.update(cx, |l, cx| {
+            l.open_context_menu_for(0, Some(gpui_kit::point(px(180.0), px(520.0))), cx);
+        });
+        window.render_frame(cx);
+        let flipped_pop = window
+            .try_find("actions-popover")
+            .expect("bottom-edge right-click menu must remain visible");
+        assert!(
+            flipped_pop.bounds().bottom() <= px(560.0),
+            "bottom-edge right-click menu must flip upward inside viewport"
+        );
+
         launcher.update(cx, |l, cx| {
             l.run_action_kind(sling_ui::AppActionKind::UninstallOrTrash, window, cx);
         });

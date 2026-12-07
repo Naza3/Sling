@@ -1,6 +1,6 @@
 use gpui_kit::{
-    ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _,
+    ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _,
     assets::IconName,
     component::{Icon, StyledExt as _, h_flex, scroll::Scrollbar, v_flex},
     div,
@@ -126,8 +126,12 @@ impl SlingLauncher {
                                     }))
                                     .on_mouse_down(
                                         MouseButton::Right,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.open_context_menu_for(selectable_idx, cx);
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            this.open_context_menu_for(
+                                                selectable_idx,
+                                                Some(ev.position),
+                                                cx,
+                                            );
                                             cx.stop_propagation();
                                         }),
                                     )

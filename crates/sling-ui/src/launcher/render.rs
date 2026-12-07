@@ -74,8 +74,8 @@ impl Render for SlingLauncher {
             .into_any_element(),
         };
         let footer = self.render_footer(mode_tag, scan_ms, total_matched, &p, cx);
-
-        let _ = window;
+        let viewport = window.viewport_size();
+        let rem_px = f32::from(window.rem_size());
 
         v_flex()
             .id("sling-root")
@@ -96,6 +96,7 @@ impl Render for SlingLauncher {
                 cx.listener(|this, _, _, cx| {
                     if this.show_actions {
                         this.show_actions = false;
+                        this.actions_anchor = None;
                         cx.notify();
                     }
                 }),
@@ -105,6 +106,7 @@ impl Render for SlingLauncher {
                 cx.listener(|this, _, _, cx| {
                     if this.show_actions {
                         this.show_actions = false;
+                        this.actions_anchor = None;
                         cx.notify();
                     }
                 }),
@@ -147,6 +149,7 @@ impl Render for SlingLauncher {
                 this.filter = this.filter.next();
                 this.selected_idx = 0;
                 this.show_actions = false;
+                this.actions_anchor = None;
                 this.scroll_handle.scroll_to_item(0);
                 this.search_input.update(cx, |i, cx| i.focus(window, cx));
                 cx.notify();
@@ -158,6 +161,7 @@ impl Render for SlingLauncher {
                 this.filter = this.filter.prev();
                 this.selected_idx = 0;
                 this.show_actions = false;
+                this.actions_anchor = None;
                 this.scroll_handle.scroll_to_item(0);
                 this.search_input.update(cx, |i, cx| i.focus(window, cx));
                 cx.notify();
@@ -167,6 +171,7 @@ impl Render for SlingLauncher {
                     return;
                 }
                 this.show_actions = !this.show_actions;
+                this.actions_anchor = None;
                 this.action_idx = 0;
                 cx.notify();
             }))
@@ -224,6 +229,7 @@ impl Render for SlingLauncher {
                 }
                 if this.show_actions {
                     this.show_actions = false;
+                    this.actions_anchor = None;
                 } else if !this.query(cx).is_empty() {
                     this.search_input
                         .update(cx, |input, cx| input.set_value("", window, cx));
@@ -269,6 +275,9 @@ impl Render for SlingLauncher {
                     name,
                     &active_actions,
                     self.action_idx.min(active_actions.len() - 1),
+                    self.actions_anchor,
+                    viewport,
+                    rem_px,
                     &p,
                     cx,
                 ))

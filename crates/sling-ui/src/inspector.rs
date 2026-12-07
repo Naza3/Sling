@@ -1,6 +1,7 @@
 use gpui_kit::{
-    BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _, Window,
+    BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
+    ScrollHandle, SharedString, Size, StatefulInteractiveElement, Styled, TestSupportExt as _,
+    Window,
     assets::IconName,
     component::{Icon, StyledExt as _, h_flex, scroll::Scrollbar, v_flex},
     div, point,
@@ -327,10 +328,41 @@ fn inspector_btn(
         .child(div().text_size(s(11.0)).text_color(text).child(label))
 }
 
+/// Computes clamped `(left, top)` coordinates in logical pixels for a cursor-anchored
+/// right-click context menu so it opens directly at the pointer and flips left or upward
+/// whenever it would otherwise overflow the launcher viewport.
+pub fn compute_context_menu_origin(
+    cursor_x: f32,
+    cursor_y: f32,
+    menu_w: f32,
+    menu_h: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+    margin: f32,
+) -> (f32, f32) {
+    let x = if cursor_x + menu_w + margin <= viewport_w {
+        cursor_x
+    } else {
+        cursor_x - menu_w
+    };
+    let y = if cursor_y + menu_h + margin <= viewport_h {
+        cursor_y
+    } else {
+        cursor_y - menu_h
+    };
+    let max_x = (viewport_w - menu_w - margin).max(margin);
+    let max_y = (viewport_h - menu_h - margin).max(margin);
+    (x.clamp(margin, max_x), y.clamp(margin, max_y))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn render_actions_popover(
     item_name: SharedString,
     actions: &[ActionEntry],
     selected_idx: usize,
+    anchor: Option<Point<Pixels>>,
+    viewport: Size<Pixels>,
+    rem_px: f32,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
 ) -> impl IntoElement {
@@ -341,13 +373,31 @@ pub fn render_actions_popover(
         spread_radius: px(0.0),
         inset: false,
     };
+    let clamped_origin = anchor.map(|pos| {
+        let rem_scale = (rem_px / 16.0).clamp(0.5, 2.5);
+        let menu_w = 262.0 * rem_scale;
+        let menu_h = (48.0 + (actions.len() as f32) * 34.0) * rem_scale;
+        compute_context_menu_origin(
+            f32::from(pos.x),
+            f32::from(pos.y),
+            menu_w,
+            menu_h,
+            f32::from(viewport.width),
+            f32::from(viewport.height),
+            8.0,
+        )
+    });
 
     v_flex()
         .id("actions-popover")
         .test_support()
         .absolute()
-        .right(s(12.0))
-        .bottom(s(46.0))
+        .when_some(clamped_origin, |this, (left, top)| {
+            this.left(px(left)).top(px(top))
+        })
+        .when(clamped_origin.is_none(), |this| {
+            this.right(s(12.0)).bottom(s(46.0))
+        })
         .w(s(262.0))
         .occlude()
         .rounded(s(11.0))
@@ -432,4 +482,30 @@ pub fn render_actions_popover(
                 )
                 .child(kbd_cap(act.shortcut, p))
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_context_menu_origin;
+
+    #[test]
+    fn cursor_context_menu_follows_pointer_and_flips_inside_viewport() {
+        // Normal top-left click opens right at pointer.
+        let (x, y) = compute_context_menu_origin(180.0, 140.0, 262.0, 300.0, 820.0, 548.0, 8.0);
+        assert_eq!((x, y), (180.0, 140.0));
+
+        // Near bottom edge flips upward cleanly without clipping off the viewport.
+        let (x_bot, y_bot) =
+            compute_context_menu_origin(200.0, 500.0, 262.0, 300.0, 820.0, 548.0, 8.0);
+        assert_eq!(x_bot, 200.0);
+        assert_eq!(y_bot, 200.0);
+        assert!(y_bot + 300.0 <= 548.0);
+
+        // Near right edge flips left cleanly without overflowing viewport width.
+        let (x_right, y_right) =
+            compute_context_menu_origin(760.0, 120.0, 262.0, 300.0, 820.0, 548.0, 8.0);
+        assert_eq!(x_right, 498.0);
+        assert_eq!(y_right, 120.0);
+        assert!(x_right + 262.0 <= 820.0);
+    }
 }

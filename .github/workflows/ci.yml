@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-verify:
+    name: Windows Guardrails & Tests
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Sling guardrails (DAG, unsafe isolation, fmt, clippy)
+        shell: pwsh
+        run: pwsh -File scripts/check-guardrails.ps1
+
+      - name: Run full workspace test suite
+        shell: pwsh
+        run: cargo test --workspace --locked
+
+      - name: Verify debug binary build & embedded PE resources
+        shell: pwsh
+        run: |
+          cargo build --bin sling --locked
+          $exe = Resolve-Path "target/debug/sling.exe"
+          $vi = (Get-Item $exe).VersionInfo
+          Write-Host "ProductName=$($vi.ProductName) FileVersion=$($vi.FileVersion)"
+          if ($vi.ProductName -ne "Sling") {
+            throw "Expected embedded VERSIONINFO ProductName 'Sling', got '$($vi.ProductName)'"
+          }

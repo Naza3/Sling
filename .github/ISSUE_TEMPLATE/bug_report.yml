@@ -1,0 +1,49 @@
+name: Bug Report
+description: Report a bug, crash, rendering glitch, or unexpected Windows behavior in Sling
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Description
+      description: Clearly describe what went wrong and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Launch Sling with ...
+        2. Press Alt+Space and type ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Sling Version / Commit
+      placeholder: "e.g. v0.1.0 or commit SHA"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Windows Version
+      options:
+        - Windows 11 (24H2 / 23H2 / 22H2)
+        - Windows 10 (22H2 / 21H2 / 1909+)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: display
+    attributes:
+      label: Display Scale & Backdrop Settings
+      placeholder: "e.g. 150% DPI, Acrylic 76%, Compact mode, multi-monitor"
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots or Extra Context
+      description: Attach screenshots or relevant config details (redact any personal paths or keys).

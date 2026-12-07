@@ -1,0 +1,102 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows-x64:
+    name: Build & Publish Windows x64
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.tag }}"
+          } else {
+            "${{ github.ref_name }}"
+          }
+          if ([string]::IsNullOrWhiteSpace($tag)) { throw "Release tag is empty" }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Enforce guardrails & workspace tests before release
+        shell: pwsh
+        run: |
+          pwsh -File scripts/check-guardrails.ps1
+          cargo test --workspace --locked
+
+      - name: Build optimized Release binary
+        shell: pwsh
+        run: cargo build --release --bin sling --locked
+
+      - name: Verify PE resources & package Standard + Self-Portable archives
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $exe = Resolve-Path "target/release/sling.exe"
+          $vi = (Get-Item $exe).VersionInfo
+          Write-Host "Built $exe ($([math]::Round((Get-Item $exe).Length / 1MB, 2)) MB) Version=$($vi.FileVersion)"
+          if ($vi.ProductName -ne "Sling") {
+            throw "Embedded VERSIONINFO missing in release binary"
+          }
+
+          $dist = "dist"
+          $stdDir = Join-Path $dist "standard"
+          $portDir = Join-Path $dist "portable"
+          New-Item -ItemType Directory -Force -Path $stdDir, $portDir | Out-Null
+
+          $commonFiles = @($exe, "README.md", "README.zh-CN.md", "LICENSE-MIT", "LICENSE-APACHE")
+          foreach ($f in $commonFiles) {
+            Copy-Item $f $stdDir
+            Copy-Item $f $portDir
+          }
+          # Create empty marker file to activate Sling's 5A Self-Portable mode out of the box.
+          New-Item -ItemType File -Force -Path (Join-Path $portDir "portable") | Out-Null
+
+          $stdZip = Join-Path $dist "sling-$tag-windows-x64.zip"
+          $portZip = Join-Path $dist "sling-$tag-windows-x64-portable.zip"
+          Compress-Archive -Path "$stdDir/*" -DestinationPath $stdZip -Force
+          Compress-Archive -Path "$portDir/*" -DestinationPath $portZip -Force
+
+          $sums = @($stdZip, $portZip) | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 $_).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path $_ -Leaf)"
+          }
+          $sums | Set-Content -Path (Join-Path $dist "SHA256SUMS.txt") -Encoding ascii
+          Get-Content (Join-Path $dist "SHA256SUMS.txt")
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/sling-*-windows-x64.zip
+            dist/sling-*-windows-x64-portable.zip
+            dist/SHA256SUMS.txt

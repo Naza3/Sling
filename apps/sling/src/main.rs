@@ -19,7 +19,8 @@ use sling_win::{
     enumerate_drive_volumes, is_autostart_enabled, set_autostart_enabled, volume_serial_for_path,
 };
 
-const ICON_PREFETCH_BATCH_SIZE: usize = 12;
+const ICON_PREFETCH_BATCH_SIZE: usize = 16;
+const ICON_WORKER_THREADS: usize = 4;
 
 /// Zero-polling async event queue woken directly from Win32 / watcher OS threads.
 struct AsyncSignalQueue<T> {
@@ -377,8 +378,8 @@ fn spawn_icon_warmup(
     weak_view: gpui_kit::WeakEntity<SlingLauncher>,
     cx: &mut gpui_kit::AsyncApp,
 ) {
-    // Filter strictly in-memory on foreground task; all disk checks & extraction run off UI thread.
-    let entries: Vec<_> = snapshot
+    // Prioritize pinned & frequently-launched apps first so visible top-fold icons appear in <150ms.
+    let mut ranked: Vec<_> = snapshot
         .entries
         .iter()
         .filter(|app| {
@@ -386,11 +387,17 @@ fn spawn_icon_warmup(
                 && app.entry.source != sling_core::SourceKind::Command
                 && engine.memory_cached_icon_path(&app.entry).is_none()
         })
-        .map(|app| app.entry.clone())
         .collect();
-    if entries.is_empty() {
+    if ranked.is_empty() {
         return;
     }
+    ranked.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.launch_count.cmp(&a.launch_count))
+            .then_with(|| a.entry.name.cmp(&b.entry.name))
+    });
+    let entries: Vec<_> = ranked.into_iter().map(|app| app.entry.clone()).collect();
 
     cx.spawn(async move |cx| {
         for chunk in entries.chunks(ICON_PREFETCH_BATCH_SIZE) {
@@ -400,13 +407,26 @@ fn spawn_icon_warmup(
             let extracted_any = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut count = 0usize;
-                    for entry in &batch {
-                        if let Ok(Some(_)) = eng.ensure_icon_cached(entry, plat.as_ref()) {
-                            count += 1;
+                    let per_worker = batch.len().div_ceil(ICON_WORKER_THREADS).max(1);
+                    let extracted = std::sync::atomic::AtomicUsize::new(0);
+                    std::thread::scope(|scope| {
+                        for slice in batch.chunks(per_worker) {
+                            let eng_ref = &eng;
+                            let plat_ref = &plat;
+                            let extracted_ref = &extracted;
+                            scope.spawn(move || {
+                                for entry in slice {
+                                    if let Ok(Some(_)) =
+                                        eng_ref.ensure_icon_cached(entry, plat_ref.as_ref())
+                                    {
+                                        extracted_ref
+                                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    }
+                                }
+                            });
                         }
-                    }
-                    count > 0
+                    });
+                    extracted.load(std::sync::atomic::Ordering::Relaxed) > 0
                 })
                 .await;
             if extracted_any

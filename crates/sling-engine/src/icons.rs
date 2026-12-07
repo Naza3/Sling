@@ -19,7 +19,8 @@ pub fn compute_icon_key(target: &Path) -> IconKey {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0u64, |d| d.as_secs());
 
-    let mut payload = Vec::with_capacity(norm.len() + 9);
+    let mut payload = Vec::with_capacity(norm.len() + 13);
+    payload.extend_from_slice(b"v96|");
     payload.extend_from_slice(norm.as_bytes());
     payload.push(b'|');
     payload.extend_from_slice(&mtime_secs.to_le_bytes());

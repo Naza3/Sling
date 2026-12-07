@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sling_core::{SlingError, SlingResult};
 use windows::Win32::Foundation::SIZE;
@@ -9,13 +9,15 @@ use windows::Win32::Graphics::Gdi::{
     DeleteObject, GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ,
 };
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+    ExtractIconExW, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
+    SIIGBF_ICONONLY,
 };
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 use windows::core::HSTRING;
 
 use crate::start_menu::ComApartmentGuard;
 
-const DEFAULT_ICON_SIZE: i32 = 64;
+const DEFAULT_ICON_SIZE: i32 = 96;
 const MAX_ICON_DIMENSION: u32 = 1024;
 
 pub(crate) fn checked_rgba_buffer_len(width: u32, height: u32) -> Option<usize> {
@@ -51,8 +53,20 @@ impl Drop for HdcGuard {
     }
 }
 
-/// Extracts a 64x64 RGBA PNG icon for any Windows file (`.exe`, `.lnk`) or UWP
-/// (`shell:AppsFolder\<AUMID>`) via `IShellItemImageFactory`.
+struct HIconGuard(HICON);
+impl Drop for HIconGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: Owns the HICON returned by ExtractIconExW.
+            unsafe {
+                let _ = DestroyIcon(self.0);
+            }
+        }
+    }
+}
+
+/// Extracts a crisp 96x96 RGBA PNG original software icon for any Windows `.exe`, `.lnk`,
+/// `.ico`, or UWP (`shell:AppsFolder\<AUMID>`), with sidecar `.ico` and `ExtractIconExW` fallback.
 pub fn extract_icon_png(target: &Path) -> SlingResult<Option<Vec<u8>>> {
     let raw = target.to_string_lossy();
     if raw.is_empty() {
@@ -60,6 +74,32 @@ pub fn extract_icon_png(target: &Path) -> SlingResult<Option<Vec<u8>>> {
     }
 
     let _com = ComApartmentGuard::enter();
+
+    if let Some(png) = extract_via_shell_factory(target)? {
+        return Ok(Some(png));
+    }
+
+    if let Some(sidecar) = find_portable_sidecar_ico(target)
+        && let Some(png) = extract_via_shell_factory(&sidecar)?
+    {
+        return Ok(Some(png));
+    }
+
+    extract_via_pe_icon_fallback(target)
+}
+
+fn find_portable_sidecar_ico(target: &Path) -> Option<PathBuf> {
+    let parent = target.parent()?;
+    let stem = target.file_stem()?.to_str()?;
+    let candidates = [
+        parent.join("App").join("AppInfo").join("appicon.ico"),
+        parent.join("AppInfo").join("appicon.ico"),
+        parent.join(format!("{stem}.ico")),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn extract_via_shell_factory(target: &Path) -> SlingResult<Option<Vec<u8>>> {
     let wide = HSTRING::from(target.as_os_str());
 
     // SAFETY: Valid COM apartment and HSTRING; GDI resources are released via RAII guards.
@@ -82,10 +122,43 @@ pub fn extract_icon_png(target: &Path) -> SlingResult<Option<Vec<u8>>> {
             },
         };
         let hbm_guard = HBitmapGuard(hbm);
+        hbitmap_to_png(hbm_guard.0)
+    }
+}
 
+fn extract_via_pe_icon_fallback(target: &Path) -> SlingResult<Option<Vec<u8>>> {
+    if !target.is_file() {
+        return Ok(None);
+    }
+    let wide = HSTRING::from(target.as_os_str());
+    let mut large = [HICON::default(); 1];
+
+    // SAFETY: Valid HSTRING path and 1-element output slice; HICON and HBITMAPs are RAII-guarded.
+    unsafe {
+        let extracted = ExtractIconExW(&wide, 0, Some(large.as_mut_ptr()), None, 1);
+        if extracted == 0 || large[0].is_invalid() {
+            return Ok(None);
+        }
+        let icon_guard = HIconGuard(large[0]);
+        let mut info = ICONINFO::default();
+        if GetIconInfo(icon_guard.0, &mut info).is_err() {
+            return Ok(None);
+        }
+        let color_guard = HBitmapGuard(info.hbmColor);
+        let _mask_guard = HBitmapGuard(info.hbmMask);
+        if color_guard.0.is_invalid() {
+            return Ok(None);
+        }
+        hbitmap_to_png(color_guard.0)
+    }
+}
+
+unsafe fn hbitmap_to_png(hbm: HBITMAP) -> SlingResult<Option<Vec<u8>>> {
+    // SAFETY: Caller provides a valid HBITMAP owned by an RAII guard.
+    unsafe {
         let mut bmp = BITMAP::default();
         let got = GetObjectW(
-            HGDIOBJ(hbm_guard.0.0),
+            HGDIOBJ(hbm.0),
             size_of::<BITMAP>() as i32,
             Some((&mut bmp as *mut BITMAP).cast::<c_void>()),
         );
@@ -119,7 +192,7 @@ pub fn extract_icon_png(target: &Path) -> SlingResult<Option<Vec<u8>>> {
         let mut pixels = vec![0u8; buf_len];
         let lines = GetDIBits(
             dc.0,
-            hbm_guard.0,
+            hbm,
             0,
             height,
             Some(pixels.as_mut_ptr().cast::<c_void>()),

@@ -10,23 +10,27 @@ pub const BASE_WINDOW_WIDTH: f32 = 820.0;
 pub const BASE_WINDOW_HEIGHT: f32 = 548.0;
 /// Preset proportional UI scale steps exposed in Settings and `Ctrl+-` / `Ctrl+=`.
 pub const UI_SCALE_PRESETS: &[u16] = &[80, 90, 100, 110, 125, 150];
-/// Preset translucent shell opacity levels (percent).
-pub const OPACITY_PRESETS: &[u8] = &[55, 68, 76, 88, 100];
 
 /// Converts a 100%-scale design pixel size into proportional `Rems` so
-/// `Window::set_rem_size(px(16.0 * scale))` scales typography, spacing, icons,
-/// and radii crisply as pure GPU vectors.
+/// `Theme::global_mut(cx).font_size = px(font_size_px * scale)` scales typography,
+/// spacing, icons, and radii crisply as pure GPU vectors.
 #[inline]
 pub fn s(design_px: f32) -> Rems {
     rems(design_px / 16.0)
 }
 
 /// Maps Sling's `BackdropStyle` to GPUI's native `WindowBackgroundAppearance`.
+///
+/// On Windows 11, `Acrylic` uses `MicaBackdrop` so DirectX clears the swapchain alpha to
+/// `0.0` without engaging legacy Win10 `SetWindowCompositionAttribute` (which fights with
+/// `DWMWA_SYSTEMBACKDROP_TYPE` and causes drag lag). `NativeWindowHandle::apply_backdrop`
+/// then switches DWM to `DWMSBT_TRANSIENTWINDOW` + full-client glass margins (and falls
+/// back to `Blurred` on Windows 10).
 pub fn gpui_backdrop(style: BackdropStyle) -> WindowBackgroundAppearance {
     match style {
-        BackdropStyle::Acrylic | BackdropStyle::Blur => WindowBackgroundAppearance::Blurred,
-        BackdropStyle::Mica => WindowBackgroundAppearance::MicaBackdrop,
+        BackdropStyle::Acrylic | BackdropStyle::Mica => WindowBackgroundAppearance::MicaBackdrop,
         BackdropStyle::MicaAlt => WindowBackgroundAppearance::MicaAltBackdrop,
+        BackdropStyle::Blur => WindowBackgroundAppearance::Blurred,
         BackdropStyle::Solid => WindowBackgroundAppearance::Opaque,
     }
 }
@@ -176,10 +180,11 @@ impl Palette {
     }
 
     /// Computes a glass-aware palette whose background alpha tracks the selected
-    /// Windows backdrop material and user opacity while keeping text high-contrast.
+    /// Windows backdrop material and continuous user opacity (`10%–100%`) while keeping
+    /// borders, sub-surfaces, and typography crisp at low opacity.
     pub fn for_appearance(dark: bool, backdrop: BackdropStyle, opacity: f32) -> Self {
         let mut p = Self::for_mode(dark);
-        let clamped = opacity.clamp(0.45, 1.0);
+        let clamped = opacity.clamp(0.10, 1.0);
         match backdrop {
             BackdropStyle::Solid => {
                 p.shell_bg.a = 1.0;
@@ -189,16 +194,38 @@ impl Palette {
             }
             BackdropStyle::Mica | BackdropStyle::MicaAlt => {
                 // Mica/MicaAlt already paints a rich desktop tint; keep GPUI tint lighter
-                // so the system wallpaper texture remains clearly visible.
-                let mica_alpha = (clamped * 0.72).clamp(0.32, 0.90);
+                // so the system wallpaper texture remains clearly visible across 10%–100%.
+                let mica_alpha = (clamped * 0.78).clamp(0.08, 0.92);
                 p.shell_bg.a = mica_alpha;
-                p.inspector_bg.a = (mica_alpha * 0.55).clamp(0.24, 0.85);
-                p.footer_bg.a = (mica_alpha * 0.70).clamp(0.30, 0.90);
+                p.inspector_bg.a = (clamped * 0.42).clamp(0.05, 0.85);
+                p.footer_bg.a = (clamped * 0.58).clamp(0.06, 0.90);
+                p.sub_bar_bg.a = (clamped * 0.14).clamp(0.03, 0.22);
+                p.card_bg.a = if dark {
+                    (clamped * 0.12).clamp(0.05, 0.18)
+                } else {
+                    (clamped * 0.62).clamp(0.18, 0.80)
+                };
+                p.top_sheen_start.a = if dark {
+                    (clamped * 0.08).clamp(0.03, 0.10)
+                } else {
+                    (clamped * 0.48).clamp(0.12, 0.72)
+                };
             }
             BackdropStyle::Acrylic | BackdropStyle::Blur => {
                 p.shell_bg.a = clamped;
-                p.inspector_bg.a = (clamped * 0.58).clamp(0.28, 0.92);
-                p.footer_bg.a = (clamped * 0.74).clamp(0.35, 0.95);
+                p.inspector_bg.a = (clamped * 0.48).clamp(0.06, 0.92);
+                p.footer_bg.a = (clamped * 0.62).clamp(0.08, 0.95);
+                p.sub_bar_bg.a = (clamped * 0.14).clamp(0.03, 0.22);
+                p.card_bg.a = if dark {
+                    (clamped * 0.14).clamp(0.06, 0.20)
+                } else {
+                    (clamped * 0.65).clamp(0.20, 0.82)
+                };
+                p.top_sheen_start.a = if dark {
+                    (clamped * 0.08).clamp(0.03, 0.10)
+                } else {
+                    (clamped * 0.50).clamp(0.14, 0.72)
+                };
             }
         }
         p

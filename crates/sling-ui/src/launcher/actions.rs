@@ -195,6 +195,42 @@ impl SlingLauncher {
                 })
                 .detach();
             }
+            AppActionKind::UninstallOrTrash => {
+                let Some(indexed) = self.snapshot.entries.iter().find(|a| a.entry.id == item.id)
+                else {
+                    return;
+                };
+                let entry = indexed.entry.clone();
+                let portable_roots = self.engine.config().portable_roots;
+                let executor = Arc::clone(&self.executor);
+                let on_rescan = Arc::clone(&self.callbacks.on_rescan);
+                let is_portable = entry.source == sling_core::SourceKind::Portable;
+                self.native_dialog_open = true;
+
+                cx.spawn(async move |this, cx| {
+                    let outcome = cx
+                        .background_executor()
+                        .spawn(async move { executor.uninstall_or_trash(&entry, &portable_roots) })
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.native_dialog_open = false;
+                        match outcome {
+                            Ok(msg) => {
+                                view.status_toast = Some((msg.into(), true));
+                                if is_portable {
+                                    (on_rescan)();
+                                }
+                            }
+                            Err(err) => {
+                                view.status_toast =
+                                    Some((format!("卸载/删除失败: {err}").into(), false));
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
         }
 
         self.search_input
@@ -242,7 +278,9 @@ impl SlingLauncher {
             ThemeMode::Light
         };
         Theme::change(mode, Some(window), cx);
-        (self.callbacks.on_backdrop_change)(self.backdrop, self.dark_mode);
+        // `Theme::change` resets `Theme::font_size` back to 16px; immediately restore our scale & font size.
+        self.sync_rem_and_font_size(window, cx);
+        let _ = (self.callbacks.on_backdrop_change)(self.backdrop, self.dark_mode);
         let pref = if self.dark_mode {
             ThemePreference::Dark
         } else {

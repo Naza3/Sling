@@ -1,12 +1,39 @@
-use gpui_kit::{Context, Window, px, size};
-use sling_core::{BackdropStyle, ResidencyMode};
+use gpui_kit::{App, Context, Window, component::Theme, px, size};
+use sling_core::{BackdropStyle, ResidencyMode, SlingConfig};
 
 use super::SlingLauncher;
 use crate::theme::{BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH, UI_SCALE_PRESETS, gpui_backdrop};
 
+/// Synchronizes BOTH `gpui-component`'s global `Theme::font_size` (which `RootPlugin::prepare`
+/// re-applies as `rem_size` every single frame) AND the immediate `Window::set_rem_size`.
+pub(super) fn apply_theme_font_size(
+    font_size_px: u8,
+    ui_scale_percent: u16,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let clamped_font =
+        font_size_px.clamp(SlingConfig::MIN_FONT_SIZE_PX, SlingConfig::MAX_FONT_SIZE_PX);
+    let scale = f32::from(ui_scale_percent.clamp(
+        SlingConfig::MIN_SCALE_PERCENT,
+        SlingConfig::MAX_SCALE_PERCENT,
+    )) / 100.0;
+    let rem_px = px(f32::from(clamped_font) * scale);
+    Theme::global_mut(cx).font_size = rem_px;
+    window.set_rem_size(rem_px);
+}
+
 impl SlingLauncher {
     pub fn ui_scale_percent(&self) -> u16 {
         self.ui_scale_percent
+    }
+
+    pub fn font_size_px(&self) -> u8 {
+        self.font_size_px
+    }
+
+    pub fn always_on_top(&self) -> bool {
+        self.always_on_top
     }
 
     pub fn backdrop(&self) -> BackdropStyle {
@@ -19,6 +46,10 @@ impl SlingLauncher {
 
     pub fn residency_mode(&self) -> ResidencyMode {
         self.residency_mode
+    }
+
+    pub(super) fn sync_rem_and_font_size(&self, window: &mut Window, cx: &mut Context<Self>) {
+        apply_theme_font_size(self.font_size_px, self.ui_scale_percent, window, cx);
     }
 
     /// Hides the launcher window in resident modes (`Tray` / `BackgroundSilent`), or exits
@@ -44,7 +75,7 @@ impl SlingLauncher {
         }
         self.ui_scale_percent = clamped;
         let scale = f32::from(clamped) / 100.0;
-        window.set_rem_size(px(16.0 * scale));
+        self.sync_rem_and_font_size(window, cx);
         window.resize(size(
             px(BASE_WINDOW_WIDTH * scale),
             px(BASE_WINDOW_HEIGHT * scale),
@@ -52,6 +83,58 @@ impl SlingLauncher {
 
         self.persist_config_change(|cfg| cfg.ui_scale_percent = clamped, cx);
         self.status_toast = Some((format!("界面缩放已设为 {clamped}%").into(), true));
+        cx.notify();
+    }
+
+    /// Updates typography base size live (`12–22px`) during slider drag without disk flush spam.
+    pub(super) fn set_font_size_live(
+        &mut self,
+        px_val: u8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let clamped = px_val.clamp(SlingConfig::MIN_FONT_SIZE_PX, SlingConfig::MAX_FONT_SIZE_PX);
+        if self.font_size_px == clamped {
+            return;
+        }
+        self.font_size_px = clamped;
+        self.sync_rem_and_font_size(window, cx);
+        self.engine
+            .update_config_in_memory(|cfg| cfg.font_size_px = clamped);
+        cx.notify();
+    }
+
+    /// Updates typography base size (`12–22px`), syncs `Theme::font_size`, and persists to disk.
+    pub fn set_font_size_px(&mut self, px_val: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let clamped = px_val.clamp(SlingConfig::MIN_FONT_SIZE_PX, SlingConfig::MAX_FONT_SIZE_PX);
+        self.font_size_px = clamped;
+        if let Some(modal) = &self.settings_modal {
+            let slider = modal.font_size_slider.clone();
+            if (slider.read(cx).value().start().round() as u8) != clamped {
+                slider.update(cx, |st, cx| st.set_value(f32::from(clamped), window, cx));
+            }
+        }
+        self.sync_rem_and_font_size(window, cx);
+        self.persist_config_change(|cfg| cfg.font_size_px = clamped, cx);
+        self.status_toast = Some((format!("字体大小已设为 {clamped}px").into(), true));
+        cx.notify();
+    }
+
+    /// Toggles window always-on-top (`HWND_TOPMOST` / `HWND_NOTOPMOST`) live and persists.
+    pub fn toggle_always_on_top(&mut self, cx: &mut Context<Self>) {
+        let next = !self.always_on_top;
+        self.always_on_top = next;
+        (self.callbacks.on_always_on_top_change)(next);
+        self.persist_config_change(|cfg| cfg.always_on_top = next, cx);
+        self.status_toast = Some((
+            if next {
+                "已开启窗口始终置顶"
+            } else {
+                "已关闭窗口始终置顶"
+            }
+            .into(),
+            true,
+        ));
         cx.notify();
     }
 
@@ -86,15 +169,22 @@ impl SlingLauncher {
         }
         let prev = self.backdrop;
         self.backdrop = style;
-        // Clear any prior SetWindowCompositionAttribute Acrylic/Blur accent policy on Windows
-        // before applying Win11 DWM Mica/MicaAlt so the two materials never stack.
-        if matches!(prev, BackdropStyle::Acrylic | BackdropStyle::Blur)
-            && matches!(style, BackdropStyle::Mica | BackdropStyle::MicaAlt)
+        // Clear any prior SetWindowCompositionAttribute Blur accent policy on Windows
+        // before applying Win11 DWM Acrylic/Mica/MicaAlt so the two materials never conflict.
+        if prev == BackdropStyle::Blur
+            && matches!(
+                style,
+                BackdropStyle::Acrylic | BackdropStyle::Mica | BackdropStyle::MicaAlt
+            )
         {
             window.set_background_appearance(gpui_kit::WindowBackgroundAppearance::Opaque);
         }
         window.set_background_appearance(gpui_backdrop(style));
-        (self.callbacks.on_backdrop_change)(style, self.dark_mode);
+        let dwm_supported = (self.callbacks.on_backdrop_change)(style, self.dark_mode);
+        if style == BackdropStyle::Acrylic && !dwm_supported {
+            // Windows 10 (< 22621) fallback where DWMWA_SYSTEMBACKDROP_TYPE is unsupported.
+            window.set_background_appearance(gpui_kit::WindowBackgroundAppearance::Blurred);
+        }
 
         self.persist_config_change(|cfg| cfg.backdrop = style, cx);
         self.status_toast = Some((
@@ -104,12 +194,27 @@ impl SlingLauncher {
         cx.notify();
     }
 
-    /// Updates glass shell tint opacity (`45%–100%`) live and persists to config.
-    pub fn set_window_opacity_percent(&mut self, percent: u8, cx: &mut Context<Self>) {
-        let clamped = percent.clamp(45, 100);
+    /// Updates glass shell tint opacity (`10%–100%`) live during slider drag without disk flush spam.
+    pub(super) fn set_window_opacity_live(&mut self, percent: u8, cx: &mut Context<Self>) {
+        let clamped = percent.clamp(
+            SlingConfig::MIN_OPACITY_PERCENT,
+            SlingConfig::MAX_OPACITY_PERCENT,
+        );
         if self.window_opacity_percent == clamped {
             return;
         }
+        self.window_opacity_percent = clamped;
+        self.engine
+            .update_config_in_memory(|cfg| cfg.window_opacity_percent = clamped);
+        cx.notify();
+    }
+
+    /// Updates glass shell tint opacity (`10%–100%`) live and persists to config.
+    pub fn set_window_opacity_percent(&mut self, percent: u8, cx: &mut Context<Self>) {
+        let clamped = percent.clamp(
+            SlingConfig::MIN_OPACITY_PERCENT,
+            SlingConfig::MAX_OPACITY_PERCENT,
+        );
         self.window_opacity_percent = clamped;
         self.persist_config_change(|cfg| cfg.window_opacity_percent = clamped, cx);
         self.status_toast = Some((format!("背景不透明度已设为 {clamped}%").into(), true));

@@ -95,6 +95,7 @@ impl AppDiscoverer for FixtureDiscoverer {
 #[derive(Default)]
 struct RecordingExecutor {
     launched: Mutex<Vec<LaunchSpec>>,
+    uninstalled: Mutex<Vec<AppId>>,
 }
 
 impl AppExecutor for RecordingExecutor {
@@ -105,6 +106,15 @@ impl AppExecutor for RecordingExecutor {
 
     fn open_containing_folder(&self, _target: &Path) -> SlingResult<()> {
         Ok(())
+    }
+
+    fn uninstall_or_trash(
+        &self,
+        entry: &AppEntry,
+        _portable_roots: &[sling_core::PortableRoot],
+    ) -> SlingResult<String> {
+        self.uninstalled.lock().unwrap().push(entry.id.clone());
+        Ok(format!("已安全移除 {}", entry.name))
     }
 }
 
@@ -325,17 +335,23 @@ fn launch_portable_app_sets_working_directory_and_hides_window(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn ui_scale_backdrop_opacity_and_residency_persist_and_notify_host(cx: &mut TestAppContext) {
+fn ui_scale_font_size_topmost_backdrop_opacity_and_residency_persist(cx: &mut TestAppContext) {
     let (_tmp, engine) = setup_engine();
     let executor = Arc::new(RecordingExecutor::default());
     let last_backdrop = Arc::new(Mutex::new(None));
     let last_backdrop_w = Arc::clone(&last_backdrop);
+    let last_topmost = Arc::new(Mutex::new(None));
+    let last_topmost_w = Arc::clone(&last_topmost);
     let last_residency = Arc::new(Mutex::new(None));
     let last_residency_w = Arc::clone(&last_residency);
 
     let callbacks = LauncherCallbacks {
         on_backdrop_change: Arc::new(move |style, dark| {
             *last_backdrop_w.lock().unwrap() = Some((style, dark));
+            true
+        }),
+        on_always_on_top_change: Arc::new(move |enabled| {
+            *last_topmost_w.lock().unwrap() = Some(enabled);
         }),
         on_residency_change: Arc::new(move |mode| {
             *last_residency_w.lock().unwrap() = Some(mode);
@@ -348,6 +364,8 @@ fn ui_scale_backdrop_opacity_and_residency_persist_and_notify_host(cx: &mut Test
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(launcher.read(cx).ui_scale_percent(), 100);
+        assert_eq!(launcher.read(cx).font_size_px(), 16);
+        assert!(launcher.read(cx).always_on_top());
         assert_eq!(
             launcher.read(cx).backdrop(),
             sling_core::BackdropStyle::Acrylic
@@ -359,22 +377,38 @@ fn ui_scale_backdrop_opacity_and_residency_persist_and_notify_host(cx: &mut Test
         window.press("ctrl-0", cx);
         assert_eq!(launcher.read(cx).ui_scale_percent(), 100);
 
-        // Open Settings and click scale 125%, Mica backdrop, 68% opacity, BackgroundSilent residency.
+        // Open Settings: verify backdrop occluder exists, switch scale 125%, Mica, topmost off,
+        // continuous low opacity 18%, independent font size 20px, and BackgroundSilent residency.
         window.press("ctrl-,", cx);
+        assert!(window.try_find("settings-modal-backdrop").is_some());
         window.click("scale-125", cx);
         window.click("backdrop-mica", cx);
-        window.click("opacity-68", cx);
+        window.click("settings-toggle-topmost", cx);
         window.click("residency-silent", cx);
+        launcher.update(cx, |l, cx| {
+            l.set_window_opacity_percent(18, cx);
+            l.set_font_size_px(20, window, cx);
+        });
+        window.render_frame(cx);
+
         assert_eq!(launcher.read(cx).ui_scale_percent(), 125);
+        assert_eq!(launcher.read(cx).font_size_px(), 20);
+        assert!(!launcher.read(cx).always_on_top());
         assert_eq!(
             launcher.read(cx).backdrop(),
             sling_core::BackdropStyle::Mica
         );
-        assert_eq!(launcher.read(cx).window_opacity_percent(), 68);
+        assert_eq!(launcher.read(cx).window_opacity_percent(), 18);
         assert_eq!(
             launcher.read(cx).residency_mode(),
             sling_core::ResidencyMode::BackgroundSilent
         );
+        // Verify GPUI-Component Theme::font_size tracks font_size_px * scale (20 * 1.25 = 25px)
+        // and survives a Dark -> Light theme toggle without resetting to 16px.
+        assert_eq!(gpui_kit::component::Theme::global(cx).font_size, px(25.0));
+        window.press("ctrl-t", cx);
+        window.render_frame(cx);
+        assert_eq!(gpui_kit::component::Theme::global(cx).font_size, px(25.0));
     })
     .unwrap();
 
@@ -383,19 +417,78 @@ fn ui_scale_backdrop_opacity_and_residency_persist_and_notify_host(cx: &mut Test
     let cfg = sling_core::SlingConfig::load_or_default(&engine.paths().config_file)
         .expect("reload config.toml from disk");
     assert_eq!(cfg.ui_scale_percent, 125);
+    assert_eq!(cfg.font_size_px, 20);
+    assert!(!cfg.always_on_top);
     assert_eq!(cfg.backdrop, sling_core::BackdropStyle::Mica);
-    assert_eq!(cfg.window_opacity_percent, 68);
+    assert_eq!(cfg.window_opacity_percent, 18);
     assert_eq!(
         cfg.residency_mode,
         sling_core::ResidencyMode::BackgroundSilent
     );
     assert_eq!(
         *last_backdrop.lock().unwrap(),
-        Some((sling_core::BackdropStyle::Mica, true))
+        Some((sling_core::BackdropStyle::Mica, false))
     );
+    assert_eq!(*last_topmost.lock().unwrap(), Some(false));
     assert_eq!(
         *last_residency.lock().unwrap(),
         Some(sling_core::ResidencyMode::BackgroundSilent)
+    );
+}
+
+#[gpui_kit::test]
+fn context_menu_uninstall_and_scrollable_inspector_keep_footer_visible(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let rescanned = Arc::new(AtomicBool::new(false));
+    let rescanned_w = Arc::clone(&rescanned);
+
+    let callbacks = LauncherCallbacks {
+        on_rescan: Arc::new(move || rescanned_w.store(true, Ordering::Relaxed)),
+        ..LauncherCallbacks::default()
+    };
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        callbacks,
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // Inspector body scrolls independently while pinned launch button stays visible inside frame.
+        assert!(window.try_find("inspector-scroll").is_some());
+        let launch_btn = window
+            .try_find("insp-launch")
+            .expect("pinned inspector launch button must be visible");
+        assert!(
+            launch_btn.bounds().bottom() <= px(560.0),
+            "pinned inspector footer must never clip below window bottom"
+        );
+
+        // Right-click / context menu opens Actions popover for selected item and executes safe uninstall.
+        window.input("pot", cx);
+        launcher.update(cx, |l, cx| l.open_context_menu_for(0, cx));
+        window.render_frame(cx);
+        assert!(window.try_find("actions-popover").is_some());
+        launcher.update(cx, |l, cx| {
+            l.run_action_kind(sling_ui::AppActionKind::UninstallOrTrash, window, cx);
+        });
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+
+    let uninstalled = executor.uninstalled.lock().unwrap();
+    assert_eq!(uninstalled.len(), 1);
+    assert_eq!(
+        uninstalled[0].as_str(),
+        "portable::usb::potplayer/potplayermini64.exe"
+    );
+    assert!(
+        rescanned.load(Ordering::Relaxed),
+        "moving a portable app to Recycle Bin must trigger automatic index rescan"
     );
 }
 

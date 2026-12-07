@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt as _,
+    Context, InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _,
     assets::IconName,
     component::{Icon, StyledExt as _, h_flex, scroll::Scrollbar, v_flex},
     div,
@@ -174,6 +174,13 @@ pub fn render_category_grid(
                                         this.select_index(sel_ix, cx);
                                         this.run_action_kind(AppActionKind::Open, window, cx);
                                     }))
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.open_context_menu_for(sel_ix, cx);
+                                            cx.stop_propagation();
+                                        }),
+                                    )
                                     .child(
                                         h_flex()
                                             .w_full()

@@ -1,8 +1,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui_kit::{AppContext as _, Context, ExternalPaths, Window, component::input::InputState};
-use sling_core::AppId;
+use gpui_kit::{
+    AppContext as _, Context, ExternalPaths, Window,
+    component::{
+        input::InputState,
+        slider::{SliderEvent, SliderState},
+    },
+};
+use sling_core::{AppId, SlingConfig};
 
 use super::{SlingLauncher, format_root_summary};
 use crate::settings_modal::{SettingsModalState, SettingsTab};
@@ -53,6 +59,46 @@ impl SlingLauncher {
             st.set_masked(true, window, cx);
             st
         });
+        let opacity_slider = cx.new(|_| {
+            SliderState::new()
+                .min(f32::from(SlingConfig::MIN_OPACITY_PERCENT))
+                .max(f32::from(SlingConfig::MAX_OPACITY_PERCENT))
+                .step(1.0)
+                .default_value(f32::from(self.window_opacity_percent))
+        });
+        let font_size_slider = cx.new(|_| {
+            SliderState::new()
+                .min(f32::from(SlingConfig::MIN_FONT_SIZE_PX))
+                .max(f32::from(SlingConfig::MAX_FONT_SIZE_PX))
+                .step(1.0)
+                .default_value(f32::from(self.font_size_px))
+        });
+        let opacity_sub =
+            cx.subscribe(
+                &opacity_slider,
+                |this, _, event: &SliderEvent, cx| match event {
+                    SliderEvent::Change(val) => {
+                        this.set_window_opacity_live(val.start().round() as u8, cx);
+                    }
+                    SliderEvent::Release(val) => {
+                        this.set_window_opacity_percent(val.start().round() as u8, cx);
+                    }
+                },
+            );
+        let font_sub = cx.subscribe_in(
+            &font_size_slider,
+            window,
+            |this, _, event: &SliderEvent, window, cx| match event {
+                SliderEvent::Change(val) => {
+                    this.set_font_size_live(val.start().round() as u8, window, cx);
+                }
+                SliderEvent::Release(val) => {
+                    this.set_font_size_px(val.start().round() as u8, window, cx);
+                }
+            },
+        );
+        self.settings_subscriptions = vec![opacity_sub, font_sub];
+
         root_path_input.update(cx, |i, cx| i.focus(window, cx));
         self.settings_modal = Some(SettingsModalState {
             active_tab: SettingsTab::General,
@@ -62,6 +108,8 @@ impl SlingLauncher {
             ai_base_url_input,
             ai_model_input,
             ai_api_key_input,
+            opacity_slider,
+            font_size_slider,
         });
 
         let check_autostart = Arc::clone(&self.callbacks.is_autostart_enabled);
@@ -93,6 +141,7 @@ impl SlingLauncher {
 
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_modal = None;
+        self.settings_subscriptions.clear();
         self.search_input
             .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();

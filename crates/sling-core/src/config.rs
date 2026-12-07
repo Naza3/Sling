@@ -168,6 +168,7 @@ impl Default for SlingConfig {
 impl SlingConfig {
     pub const MIN_SCALE_PERCENT: u16 = 75;
     pub const MAX_SCALE_PERCENT: u16 = 150;
+    pub const DEFAULT_FONT_SIZE_PX: u8 = 16;
     pub const MIN_FONT_SIZE_PX: u8 = 12;
     pub const MAX_FONT_SIZE_PX: u8 = 22;
     pub const MIN_OPACITY_PERCENT: u8 = 10;

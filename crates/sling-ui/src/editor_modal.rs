@@ -41,10 +41,17 @@ pub fn render_metadata_editor(
         .id("metadata-modal-backdrop")
         .absolute()
         .inset_0()
+        .occlude()
         .flex()
         .items_center()
         .justify_center()
         .bg(rgba(0x00000068))
+        .on_scroll(|_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_, _, cx| {
+            cx.stop_propagation();
+        })
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, window, cx| {
@@ -56,6 +63,8 @@ pub fn render_metadata_editor(
             v_flex()
                 .id("metadata-modal-card")
                 .w(s(380.0))
+                .max_w(gpui_kit::relative(0.92))
+                .max_h(gpui_kit::relative(0.90))
                 .rounded(s(12.0))
                 .bg(p.popover_bg)
                 .border_1()

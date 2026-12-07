@@ -1,8 +1,8 @@
 use gpui_kit::{
-    BoxShadow, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt as _, Window,
+    BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _, Window,
     assets::IconName,
-    component::{Icon, StyledExt as _, h_flex, v_flex},
+    component::{Icon, StyledExt as _, h_flex, scroll::Scrollbar, v_flex},
     div, point,
     prelude::FluentBuilder as _,
     px, rgba,
@@ -18,12 +18,14 @@ use crate::{
 
 pub fn render_inspector(
     item: Option<&UiItem>,
+    scroll_handle: &ScrollHandle,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
 ) -> impl IntoElement {
     let Some(item) = item else {
         return v_flex()
             .w(s(252.0))
+            .max_w(gpui_kit::relative(0.38))
             .h_full()
             .flex_none()
             .bg(p.inspector_bg)
@@ -61,166 +63,192 @@ pub fn render_inspector(
 
     v_flex()
         .w(s(252.0))
+        .max_w(gpui_kit::relative(0.38))
         .h_full()
         .flex_none()
+        .overflow_hidden()
         .bg(p.inspector_bg)
         .border_l_1()
         .border_color(p.divider)
         .p(s(14.0))
-        .gap(s(12.0))
-        .justify_between()
+        .gap(s(10.0))
         .child(
-            v_flex()
-                .gap(s(12.0))
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
                 .child(
-                    h_flex()
+                    v_flex()
+                        .id("inspector-scroll")
+                        .test_support()
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(scroll_handle)
+                        .pr(s(4.0))
                         .gap(s(11.0))
-                        .items_center()
-                        .child(app_icon_view(
-                            item.icon_path.as_ref(),
-                            item.icon,
-                            item.gradient,
-                            s(42.0),
-                            s(20.0),
-                            s(11.0),
-                        ))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(s(4.0))
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .truncate()
-                                        .text_size(s(13.5))
-                                        .font_semibold()
-                                        .text_color(p.text_primary)
-                                        .child(item.name.clone()),
-                                )
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(s(6.0))
-                                        .child(source_badge(item.source, p))
-                                        .when(item.version != "—", |this| {
-                                            this.child(
-                                                div()
-                                                    .text_size(s(10.5))
-                                                    .text_color(p.text_muted)
-                                                    .child(format!("v{}", item.version)),
-                                            )
-                                        }),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(s(11.5))
-                        .line_height(s(17.0))
-                        .text_color(p.text_secondary)
-                        .child(item.description.clone()),
-                )
-                .child(div().h(px(1.0)).w_full().bg(p.divider))
-                .child(
-                    v_flex()
-                        .gap(s(9.0))
-                        .child(meta_row(
-                            "来源 / 分类",
-                            format!("{} · {}", item.source.label_zh(), item.category),
-                            false,
-                            p,
-                        ))
-                        .child(meta_row("主程序", item.executable.clone(), true, p))
-                        .child(meta_row(
-                            "工作目录 (CWD)",
-                            item.working_dir.clone(),
-                            true,
-                            p,
-                        ))
-                        .child(meta_row("别名", item.aliases_display.clone(), false, p)),
-                )
-                .when_some(pe_summary, |this, summary| {
-                    this.child(
-                        div()
-                            .p(s(8.0))
-                            .rounded(s(7.0))
-                            .bg(p.card_bg)
-                            .border_1()
-                            .border_color(p.card_border)
-                            .text_size(s(10.5))
-                            .line_height(s(15.0))
-                            .text_color(p.text_secondary)
-                            .child(summary),
-                    )
-                })
-                .child(
-                    v_flex()
-                        .gap(s(5.0))
-                        .p(s(9.0))
-                        .rounded(s(8.0))
-                        .bg(p.card_bg)
-                        .border_1()
-                        .border_color(p.card_border)
                         .child(
                             h_flex()
-                                .justify_between()
+                                .gap(s(11.0))
                                 .items_center()
+                                .child(app_icon_view(
+                                    item.icon_path.as_ref(),
+                                    item.icon,
+                                    item.gradient,
+                                    s(42.0),
+                                    s(20.0),
+                                    s(11.0),
+                                ))
                                 .child(
-                                    div()
-                                        .text_size(s(10.5))
-                                        .text_color(p.text_muted)
-                                        .child("Frecency 热度"),
-                                )
-                                .child(
-                                    div().text_size(s(10.5)).text_color(p.text_secondary).child(
-                                        format!("{} 次 · {}", item.launches, item.last_used),
-                                    ),
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(s(4.0))
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .truncate()
+                                                .text_size(s(13.5))
+                                                .font_semibold()
+                                                .text_color(p.text_primary)
+                                                .child(item.name.clone()),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap(s(6.0))
+                                                .child(source_badge(item.source, p))
+                                                .when(item.version != "—", |this| {
+                                                    this.child(
+                                                        div()
+                                                            .text_size(s(10.5))
+                                                            .text_color(p.text_muted)
+                                                            .child(format!("v{}", item.version)),
+                                                    )
+                                                }),
+                                        ),
                                 ),
                         )
                         .child(
                             div()
-                                .h(s(4.0))
-                                .w_full()
-                                .rounded_full()
-                                .bg(p.divider)
-                                .overflow_hidden()
+                                .text_size(s(11.5))
+                                .line_height(s(17.0))
+                                .text_color(p.text_secondary)
+                                .child(item.description.clone()),
+                        )
+                        .child(div().h(px(1.0)).w_full().bg(p.divider))
+                        .child(
+                            v_flex()
+                                .gap(s(9.0))
+                                .child(meta_row(
+                                    "来源 / 分类",
+                                    format!("{} · {}", item.source.label_zh(), item.category),
+                                    false,
+                                    p,
+                                ))
+                                .child(meta_row("主程序", item.executable.clone(), true, p))
+                                .child(meta_row(
+                                    "工作目录 (CWD)",
+                                    item.working_dir.clone(),
+                                    true,
+                                    p,
+                                ))
+                                .child(meta_row("别名", item.aliases_display.clone(), false, p)),
+                        )
+                        .when_some(pe_summary, |this, summary| {
+                            this.child(
+                                div()
+                                    .p(s(8.0))
+                                    .rounded(s(7.0))
+                                    .bg(p.card_bg)
+                                    .border_1()
+                                    .border_color(p.card_border)
+                                    .text_size(s(10.5))
+                                    .line_height(s(15.0))
+                                    .text_color(p.text_secondary)
+                                    .child(summary),
+                            )
+                        })
+                        .child(
+                            v_flex()
+                                .gap(s(5.0))
+                                .p(s(9.0))
+                                .rounded(s(8.0))
+                                .bg(p.card_bg)
+                                .border_1()
+                                .border_color(p.card_border)
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_size(s(10.5))
+                                                .text_color(p.text_muted)
+                                                .child("Frecency 热度"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(s(10.5))
+                                                .text_color(p.text_secondary)
+                                                .child(format!(
+                                                    "{} 次 · {}",
+                                                    item.launches, item.last_used
+                                                )),
+                                        ),
+                                )
                                 .child(
                                     div()
-                                        .h_full()
-                                        .w(gpui_kit::relative(usage_ratio))
+                                        .h(s(4.0))
+                                        .w_full()
                                         .rounded_full()
-                                        .bg(p.accent),
+                                        .bg(p.divider)
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(gpui_kit::relative(usage_ratio))
+                                                .rounded_full()
+                                                .bg(p.accent),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap(s(5.0))
+                                .when_some(item.arch_badge, |this, arch| {
+                                    this.child(flag_chip(arch, p))
+                                })
+                                .when_some(item.ai_source_label, |this, src| {
+                                    this.child(flag_chip(src, p))
+                                })
+                                .when(item.score.is_some(), |this| {
+                                    this.child(flag_chip("PE GUI 校验", p))
+                                })
+                                .when(item.usb_relative, |this| {
+                                    this.child(flag_chip("相对路径", p))
+                                })
+                                .when(item.source == SourceKind::Portable, |this| {
+                                    this.child(flag_chip("自动 CWD", p))
+                                })
+                                .children(
+                                    item.ai_keywords
+                                        .iter()
+                                        .take(4)
+                                        .map(|kw| flag_chip(format!("#{kw}"), p)),
                                 ),
                         ),
                 )
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap(s(5.0))
-                        .when_some(item.arch_badge, |this, arch| this.child(flag_chip(arch, p)))
-                        .when_some(item.ai_source_label, |this, src| {
-                            this.child(flag_chip(src, p))
-                        })
-                        .when(item.score.is_some(), |this| {
-                            this.child(flag_chip("PE GUI 校验", p))
-                        })
-                        .when(item.usb_relative, |this| {
-                            this.child(flag_chip("相对路径", p))
-                        })
-                        .when(item.source == SourceKind::Portable, |this| {
-                            this.child(flag_chip("自动 CWD", p))
-                        })
-                        .children(
-                            item.ai_keywords
-                                .iter()
-                                .take(4)
-                                .map(|kw| flag_chip(format!("#{kw}"), p)),
-                        ),
-                ),
+                .child(Scrollbar::vertical(scroll_handle)),
         )
         .child(
             h_flex()
+                .flex_none()
+                .pt(s(8.0))
+                .border_t_1()
+                .border_color(p.divider)
                 .gap(s(6.0))
                 .child(inspector_btn(
                     "insp-launch",
@@ -282,6 +310,7 @@ fn inspector_btn(
 
     h_flex()
         .id(id)
+        .test_support()
         .flex_1()
         .items_center()
         .justify_center()
@@ -320,6 +349,7 @@ pub fn render_actions_popover(
         .right(s(12.0))
         .bottom(s(46.0))
         .w(s(262.0))
+        .occlude()
         .rounded(s(11.0))
         .bg(p.popover_bg)
         .border_1()
@@ -327,7 +357,13 @@ pub fn render_actions_popover(
         .shadow(vec![shadow])
         .p(s(6.0))
         .gap(s(2.0))
-        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+        .on_scroll(|_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_, _, cx| {
             cx.stop_propagation();
         })
         .child(

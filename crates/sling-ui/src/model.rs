@@ -254,6 +254,7 @@ pub enum AppActionKind {
     TogglePin,
     EditMetadata,
     HideFromIndex,
+    UninstallOrTrash,
 }
 
 #[derive(Clone, Debug)]
@@ -324,6 +325,17 @@ pub fn actions_for(item: &UiItem) -> Vec<ActionEntry> {
             label: "从索引中隐藏".to_string(),
             shortcut: "Ctrl+H",
             icon: IconName::EyeOff,
+            destructive: true,
+        });
+        let uninstall_label = match item.source {
+            SourceKind::Portable => "移至回收站（删除软件）".to_string(),
+            _ => "卸载此应用".to_string(),
+        };
+        actions.push(ActionEntry {
+            kind: AppActionKind::UninstallOrTrash,
+            label: uninstall_label,
+            shortcut: "Del",
+            icon: IconName::Trash,
             destructive: true,
         });
     }

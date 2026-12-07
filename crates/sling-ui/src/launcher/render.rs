@@ -100,6 +100,15 @@ impl Render for SlingLauncher {
                     }
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    if this.show_actions {
+                        this.show_actions = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &SelectUp, _, cx| {
                 this.move_selection(-1, cx);
             }))
@@ -241,7 +250,12 @@ impl Render for SlingLauncher {
                     .overflow_hidden()
                     .child(main_body)
                     .when(self.show_inspector, |this| {
-                        this.child(render_inspector(active_item.as_ref(), &p, cx))
+                        this.child(render_inspector(
+                            active_item.as_ref(),
+                            &self.inspector_scroll_handle,
+                            &p,
+                            cx,
+                        ))
                     }),
             )
             .child(footer)
@@ -279,6 +293,8 @@ impl Render for SlingLauncher {
                     autostart_on: self.autostart_enabled,
                     dark_mode: self.dark_mode,
                     ui_scale_percent: self.ui_scale_percent,
+                    font_size_px: self.font_size_px,
+                    always_on_top: self.always_on_top,
                     backdrop: self.backdrop,
                     window_opacity_percent: self.window_opacity_percent,
                     residency_mode: self.residency_mode,

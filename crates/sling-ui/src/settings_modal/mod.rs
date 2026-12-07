@@ -9,6 +9,7 @@ use gpui_kit::{
     component::{
         Icon, Sizable as _, StyledExt as _, h_flex,
         input::{Input, InputState},
+        slider::SliderState,
         v_flex,
     },
     div, point, px, rgba,
@@ -41,6 +42,8 @@ pub struct SettingsModalState {
     pub ai_base_url_input: Entity<InputState>,
     pub ai_model_input: Entity<InputState>,
     pub ai_api_key_input: Entity<InputState>,
+    pub opacity_slider: Entity<SliderState>,
+    pub font_size_slider: Entity<SliderState>,
 }
 
 pub struct SettingsModalProps<'a> {
@@ -51,6 +54,8 @@ pub struct SettingsModalProps<'a> {
     pub autostart_on: bool,
     pub dark_mode: bool,
     pub ui_scale_percent: u16,
+    pub font_size_px: u8,
+    pub always_on_top: bool,
     pub backdrop: BackdropStyle,
     pub window_opacity_percent: u8,
     pub residency_mode: ResidencyMode,
@@ -83,12 +88,20 @@ pub fn render_settings_modal(
 
     div()
         .id("settings-modal-backdrop")
+        .test_support()
         .absolute()
         .inset_0()
+        .occlude()
         .flex()
         .items_center()
         .justify_center()
         .bg(rgba(0x00000072))
+        .on_scroll(|_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_, _, cx| {
+            cx.stop_propagation();
+        })
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, window, cx| {
@@ -101,7 +114,9 @@ pub fn render_settings_modal(
                 .id("settings-modal-card")
                 .test_support()
                 .w(s(560.0))
+                .max_w(gpui_kit::relative(0.94))
                 .h(s(504.0))
+                .max_h(gpui_kit::relative(0.94))
                 .rounded(s(12.0))
                 .bg(p.popover_bg)
                 .border_1()
@@ -176,7 +191,10 @@ pub fn render_settings_modal(
                                 .gap(s(10.0))
                                 .pr(s(4.0))
                                 .child(render_appearance_section(
+                                    state,
                                     props.ui_scale_percent,
+                                    props.font_size_px,
+                                    props.always_on_top,
                                     props.backdrop,
                                     props.window_opacity_percent,
                                     props.residency_mode,

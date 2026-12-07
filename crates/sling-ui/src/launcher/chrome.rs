@@ -275,6 +275,9 @@ impl SlingLauncher {
                 None => h_flex()
                     .items_center()
                     .gap(s(6.0))
+                    .min_w_0()
+                    .flex_1()
+                    .mr(s(12.0))
                     .child(
                         Icon::new(IconName::Rocket)
                             .size(s(12.5))
@@ -282,6 +285,7 @@ impl SlingLauncher {
                     )
                     .child(
                         div()
+                            .truncate()
                             .text_size(s(11.0))
                             .text_color(p.text_muted)
                             .child(footer_status),

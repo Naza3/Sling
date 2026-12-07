@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 
 use gpui_kit::{
-    AppContext as _, WindowBounds, WindowKind, WindowOptions,
+    AppContext as _, Styled as _, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowOptions,
     component::{Theme, ThemeMode},
     px, size,
 };
@@ -192,6 +193,7 @@ fn main() {
             let native_hwnd_slot = Arc::new(Mutex::new(None::<NativeWindowHandle>));
             let hide_slot = Arc::clone(&native_hwnd_slot);
             let backdrop_slot = Arc::clone(&native_hwnd_slot);
+            let topmost_slot = Arc::clone(&native_hwnd_slot);
             let host_for_hk = shell_host_for_app.clone();
             let host_for_residency = shell_host_for_app.clone();
             let watcher_for_cb = watcher_for_app.clone();
@@ -221,7 +223,15 @@ fn main() {
                     if let Ok(guard) = backdrop_slot.lock()
                         && let Some(hwnd) = *guard
                     {
-                        let _ = hwnd.apply_backdrop(style, dark);
+                        return hwnd.apply_backdrop(style, dark);
+                    }
+                    true
+                }),
+                on_always_on_top_change: Arc::new(move |enabled| {
+                    if let Ok(guard) = topmost_slot.lock()
+                        && let Some(hwnd) = *guard
+                    {
+                        hwnd.set_always_on_top(enabled);
                     }
                 }),
                 on_residency_change: Arc::new(move |mode| {
@@ -265,26 +275,45 @@ fn main() {
                 ThemeMode::Light
             };
 
-            let Ok((window_handle, view)) = gpui_kit::open_window(options, cx, |window, cx| {
+            let initial_font_px = boot_cfg.font_size_px_clamped();
+            let initial_always_on_top = boot_cfg.always_on_top;
+
+            let mut built_view = None;
+            let Ok(window_handle) = cx.open_window(options, |window, cx| {
                 Theme::change(initial_theme, Some(window), cx);
+                Theme::global_mut(cx).font_size = px(initial_font_px * init_scale);
                 if let Ok(raw_handle) = HasWindowHandle::window_handle(window)
                     && let Some(native) = NativeWindowHandle::from_window_handle(raw_handle)
                 {
                     native.apply_rounded_corners();
-                    let _ = native.apply_backdrop(initial_backdrop, initial_dark);
-                    native.set_always_on_top(boot_cfg.always_on_top);
+                    let dwm_ok = native.apply_backdrop(initial_backdrop, initial_dark);
+                    if initial_backdrop == sling_core::BackdropStyle::Acrylic && !dwm_ok {
+                        window.set_background_appearance(WindowBackgroundAppearance::Blurred);
+                    }
+                    native.set_always_on_top(initial_always_on_top);
                     if !start_hidden {
-                        native.position_on_cursor_monitor(boot_cfg.always_on_top);
+                        native.position_on_cursor_monitor(initial_always_on_top);
                     }
                     if let Ok(mut guard) = hwnd_capture.lock() {
                         *guard = Some(native);
                     }
                 }
-                cx.new(|cx| {
+                let view = cx.new(|cx| {
                     SlingLauncher::new(engine_for_view, executor_for_view, callbacks, window, cx)
+                });
+                built_view = Some(view.clone());
+                // Clear `gpui-component`'s opaque RootPlugin background so Windows 11 DWM
+                // Acrylic / Mica / Blur frosted glass shines cleanly through the client area.
+                cx.new(|cx| {
+                    gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
                 })
             }) else {
                 eprintln!("failed to open Sling window");
+                cx.quit();
+                return;
+            };
+            let window_handle: gpui_kit::AnyWindowHandle = window_handle.into();
+            let Some(view) = built_view else {
                 cx.quit();
                 return;
             };

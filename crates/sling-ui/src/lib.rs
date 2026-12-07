@@ -12,4 +12,5 @@ mod widgets;
 
 pub use assets::SlingAssets;
 pub use launcher::{LauncherCallbacks, SlingLauncher, bind_keys};
+pub use model::AppActionKind;
 pub use theme::{BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH, gpui_backdrop};

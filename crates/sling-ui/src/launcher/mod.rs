@@ -15,10 +15,10 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, KeyBinding, ScrollHandle,
     SharedString, Subscription, Window, actions,
     component::input::{InputEvent, InputState},
-    px,
 };
 use sling_core::{
-    AppExecutor, AppId, BackdropStyle, JsonHttpClient, ResidencyMode, ThemePreference, ViewMode,
+    AppExecutor, AppId, BackdropStyle, JsonHttpClient, ResidencyMode, SlingConfig, ThemePreference,
+    ViewMode,
 };
 use sling_engine::{IndexSnapshot, SlingEngine};
 
@@ -93,8 +93,11 @@ pub type VolumeSerialResolver = Arc<dyn Fn(&Path) -> Option<String> + Send + Syn
 /// Dynamic directory watcher hook injected by `apps/sling`.
 pub type WatchDirCallback = Arc<dyn Fn(&Path) + Send + Sync>;
 
-/// Backdrop material sync callback (`(backdrop_style, dark_mode)`) injected by `apps/sling`.
-pub type BackdropChangeCallback = Arc<dyn Fn(BackdropStyle, bool) + Send + Sync>;
+/// Backdrop material sync callback (`(backdrop_style, dark_mode) -> dwm_supported`) injected by `apps/sling`.
+pub type BackdropChangeCallback = Arc<dyn Fn(BackdropStyle, bool) -> bool + Send + Sync>;
+
+/// Always-on-top z-order sync callback injected by `apps/sling`.
+pub type AlwaysOnTopChangeCallback = Arc<dyn Fn(bool) + Send + Sync>;
 
 /// Residency mode switch callback injected by `apps/sling`.
 pub type ResidencyChangeCallback = Arc<dyn Fn(ResidencyMode) + Send + Sync>;
@@ -111,6 +114,7 @@ pub struct LauncherCallbacks {
     pub on_hide: Arc<dyn Fn() + Send + Sync>,
     pub on_hotkey_change: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     pub on_backdrop_change: BackdropChangeCallback,
+    pub on_always_on_top_change: AlwaysOnTopChangeCallback,
     pub on_residency_change: ResidencyChangeCallback,
     pub is_autostart_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
     pub set_autostart_enabled: Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
@@ -128,7 +132,8 @@ impl Default for LauncherCallbacks {
             on_rescan: Arc::new(|| {}),
             on_hide: Arc::new(|| {}),
             on_hotkey_change: Arc::new(|_| true),
-            on_backdrop_change: Arc::new(|_, _| {}),
+            on_backdrop_change: Arc::new(|_, _| true),
+            on_always_on_top_change: Arc::new(|_| {}),
             on_residency_change: Arc::new(|_| {}),
             is_autostart_enabled: Arc::new(|| false),
             set_autostart_enabled: Arc::new(|_| Ok(())),
@@ -156,11 +161,13 @@ pub struct SlingLauncher {
     search_input: Entity<InputState>,
     scroll_handle: ScrollHandle,
     grid_scroll_handle: ScrollHandle,
+    inspector_scroll_handle: ScrollHandle,
     engine: Arc<SlingEngine>,
     executor: Arc<dyn AppExecutor>,
     snapshot: Arc<IndexSnapshot>,
     callbacks: LauncherCallbacks,
     is_scanning: bool,
+    native_dialog_open: bool,
     portable_root_label: SharedString,
     items: Vec<UiItem>,
     id_to_idx: HashMap<AppId, usize>,
@@ -174,6 +181,8 @@ pub struct SlingLauncher {
     settings_modal: Option<SettingsModalState>,
     dark_mode: bool,
     ui_scale_percent: u16,
+    font_size_px: u8,
+    always_on_top: bool,
     backdrop: BackdropStyle,
     window_opacity_percent: u8,
     residency_mode: ResidencyMode,
@@ -181,6 +190,7 @@ pub struct SlingLauncher {
     has_ai_key: bool,
     ai_running: bool,
     status_toast: Option<(SharedString, bool)>,
+    settings_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -194,8 +204,15 @@ impl SlingLauncher {
     ) -> Self {
         let snapshot = engine.snapshot();
         let cfg = engine.config();
-        let ui_scale_percent = cfg.ui_scale_percent.clamp(75, 150);
-        window.set_rem_size(px(16.0 * (f32::from(ui_scale_percent) / 100.0)));
+        let ui_scale_percent = cfg.ui_scale_percent.clamp(
+            SlingConfig::MIN_SCALE_PERCENT,
+            SlingConfig::MAX_SCALE_PERCENT,
+        );
+        let font_size_px = cfg
+            .font_size_px
+            .clamp(SlingConfig::MIN_FONT_SIZE_PX, SlingConfig::MAX_FONT_SIZE_PX);
+        let always_on_top = cfg.always_on_top;
+        appearance_ops::apply_theme_font_size(font_size_px, ui_scale_percent, window, cx);
 
         let search_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -224,6 +241,7 @@ impl SlingLauncher {
             if !window.is_window_active()
                 && this.metadata_editor.is_none()
                 && this.settings_modal.is_none()
+                && !this.native_dialog_open
             {
                 this.show_actions = false;
                 this.dismiss_or_quit(cx);
@@ -238,11 +256,13 @@ impl SlingLauncher {
             search_input,
             scroll_handle: ScrollHandle::new(),
             grid_scroll_handle: ScrollHandle::new(),
+            inspector_scroll_handle: ScrollHandle::new(),
             engine,
             executor,
             snapshot,
             callbacks,
             is_scanning: true,
+            native_dialog_open: false,
             portable_root_label,
             items,
             id_to_idx,
@@ -256,13 +276,19 @@ impl SlingLauncher {
             settings_modal: None,
             dark_mode: cfg.theme != ThemePreference::Light,
             ui_scale_percent,
+            font_size_px,
+            always_on_top,
             backdrop: cfg.backdrop,
-            window_opacity_percent: cfg.window_opacity_percent.clamp(45, 100),
+            window_opacity_percent: cfg.window_opacity_percent.clamp(
+                SlingConfig::MIN_OPACITY_PERCENT,
+                SlingConfig::MAX_OPACITY_PERCENT,
+            ),
             residency_mode: cfg.residency_mode,
             autostart_enabled: cfg.launch_at_startup,
             has_ai_key: false,
             ai_running: false,
             status_toast: None,
+            settings_subscriptions: Vec::new(),
             _subscriptions: vec![sub, blur_sub],
         }
     }
@@ -270,6 +296,7 @@ impl SlingLauncher {
     pub fn prepare_for_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_actions = false;
         self.settings_modal = None;
+        self.settings_subscriptions.clear();
         self.metadata_editor = None;
         self.status_toast = None;
         self.selected_idx = 0;
@@ -329,6 +356,14 @@ impl SlingLauncher {
             self.selected_idx = idx;
             cx.notify();
         }
+    }
+
+    /// Selects a list item or grid card and opens the context actions menu directly (right-click).
+    pub fn open_context_menu_for(&mut self, selectable_idx: usize, cx: &mut Context<Self>) {
+        self.selected_idx = selectable_idx;
+        self.show_actions = true;
+        self.action_idx = 0;
+        cx.notify();
     }
 
     pub fn apply_snapshot(&mut self, snapshot: Arc<IndexSnapshot>, cx: &mut Context<Self>) {

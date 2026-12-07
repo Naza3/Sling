@@ -43,8 +43,8 @@
 - **`sling-engine`**: Single source of truth and async coordinator.
   - **Read Path (Lock-Free UI)**: Publishes immutable `Arc<IndexSnapshot>` (merged discovered entries + user overrides + prebuilt search structures). UI never touches SQLite or filesystem.
   - **Write Path (Background)**: SQLite WAL persistence, debounced `notify` (`ReadDirectoryChangesW`, 300ms coalesce) incremental rescans, and bounded worker pool for async icon decoding/caching.
-- **`sling-ui`**: `gpui-kit` presentation layer. Dual-mode state machine (`SearchList` ⇄ `CategoryGrid`), Linear × Raycast Obsidian/Light themes, `v_virtual_list`, collapsible Inspector drawer, `Ctrl+K` Actions popover, Settings modal, and drag-and-drop onboarding. Uses `gpui_kit::assets::icon_assets!` (~35 UI icons) + disk-cached PNG/WebP app icons.
-- **`apps/sling`**: Thin entry point (~150 LOC) wiring `StoragePaths`, single-instance activation, `sling-engine`, `sling-win` tray/hotkey loop, and pre-warmed hidden `sling-ui` window.
+- **`sling-ui`**: `gpui-kit` presentation layer. Dual-mode state machine (`SearchList` ⇄ `CategoryGrid`), Linear × Raycast Obsidian/Light themes, bounded scrollable result list (`MAX_RENDERED_ITEMS = 80`), collapsible Inspector drawer, `Ctrl+K` Actions popover, Settings modal, and drag-and-drop onboarding. Uses `gpui_kit::assets::icon_assets!` (~41 UI icons) + pure-memory UI lookup backed by disk-cached PNG app icons.
+- **`apps/sling`**: Thin entry point wiring `StoragePaths`, single-instance activation, `sling-engine`, `sling-win` tray/hotkey loop, zero-polling event-driven `AsyncSignalQueue`/`AsyncFlag` dispatch, and pre-warmed hidden `sling-ui` window.
 
 ---
 
@@ -136,7 +136,7 @@ Every candidate `.exe` receives an explainable `ScoreBreakdown` (surfaced in Ins
 ## 6. Key Architecture Decision Records (ADRs)
 - **ADR-01 Single-Process Native GPU (`Rust + gpui-kit`)**: Eliminates dual-process IPC lag and double memory footprint (lesson from Wox v2.5 migration off Flutter).
 - **ADR-02 Immutable `Arc<IndexSnapshot>`**: Guarantees sub-2ms keystroke latency and eliminates UI thread contention with background indexing/SQLite writes.
-- **ADR-03 Selective `icon_assets!`**: Embeds only ~35 Lucide chrome icons instead of the entire icon set to stay within the `< 15MB` binary & `< 35MB` idle RAM budget.
+- **ADR-03 Selective `icon_assets!`**: Embeds only ~41 Lucide chrome icons instead of the entire icon set to keep binary size (`~26.6 MB` static Release binary bundling GPUI/DirectX/ICU4X/SQLite3) and background idle private footprint (`~37 MB`) lean.
 - **ADR-04 Trait-Isolated `sling-win`**: Keeps all Win32/COM/WinRT unsafe code in one crate so core crates compile in < 2s and run 100% offline tests.
 - **ADR-05 Hidden Top-Level Win32 Shell Host (`WinShellHost`)**: Runs `RegisterHotKey` (with live rebinding), `Shell_NotifyIconW` tray menu, and `RegisterWindowMessageW` single-instance wake reception on a dedicated hidden `WS_OVERLAPPED` Win32 message loop (top-level rather than `HWND_MESSAGE` so `HWND_BROADCAST` delivers cleanly), bridging UI actions through `LauncherCallbacks` without coupling `sling-ui` to `sling-win`.
 - **ADR-06 Pluggable `ResultProvider` & USB Volume Rebinding**: Built-in micro-tools (`CalculatorProvider`, `SystemCommandProvider` routing `sling://cmd/*` to Win32 APIs) implement `ResultProvider`; portable root paths are resolved purely in `sling-portable::resolve_root_path` against `VolumeMount` snapshots queried via Win32 `GetVolumeInformationW`.

@@ -26,8 +26,7 @@ Sling is a lightweight, high-performance Windows-first app & portable-package la
 - **No Junk Files**: Never commit `/target/`, `*.log`, local `data/` caches, or temporary debug artifacts.
 
 ## Verification Checklist (Every Milestone / PR)
-- `cargo fmt --all -- --check`
-- `cargo clippy --workspace --all-targets -- -D warnings`
+- `pwsh -File scripts/check-guardrails.ps1` (enforces DAG, `unsafe` isolation, file modularity, `fmt`, and `clippy -D warnings` with `undocumented_unsafe_blocks = "deny"`)
 - `cargo test --workspace`
 - Update both English and Chinese docs (`docs/ROADMAP.md` & `docs/ROADMAP.zh-CN.md`), and record significant design changes in `docs/ARCHITECTURE.md` & `docs/ARCHITECTURE.zh-CN.md`.
 
@@ -35,4 +34,5 @@ Sling is a lightweight, high-performance Windows-first app & portable-package la
 - `docs/REQUIREMENTS.md` / `docs/REQUIREMENTS.zh-CN.md` — Locked directions & prioritized feature backlog
 - `docs/ARCHITECTURE.md` / `docs/ARCHITECTURE.zh-CN.md` — Workspace layout, data flow, PE heuristic, DB schema & ADRs
 - `docs/ROADMAP.md` / `docs/ROADMAP.zh-CN.md` — Phased milestones (M0–M4) and acceptance criteria
+- `docs/REVIEW.md` / `docs/REVIEW.zh-CN.md` — 5-tier code review protocol, release gate & hardening audit log
 - `AGENTS.zh-CN.md` — Chinese mirror of this guide

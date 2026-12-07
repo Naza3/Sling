@@ -58,6 +58,9 @@ windows = { version = "0.62", features = [
 winreg = "0.56"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

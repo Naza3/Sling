@@ -1,0 +1,47 @@
+# Sling 代码审查规范与质量门禁
+
+> English version: [REVIEW.md](./REVIEW.md)
+
+Sling 定位为 AI 长期持续开发的 Windows 原生启动器。为在高频迭代中守住 Win32 `unsafe` 内存安全、并发与 UI 非阻塞、对抗性二进制解析以及 GPUI 交互一致性，每个重要里程碑或发布前均执行本 **五层风险加权 Review 协议**。
+
+---
+
+## 1. 五层风险加权审查金字塔
+
+| 层级 | 审查域 | 核心检查项 | 优先级 |
+| :--- | :--- | :--- | :---: |
+| **L0 · 机器确定性门禁** | 全工作区（`scripts/check-guardrails.ps1`） | 严格单向 Workspace DAG、`unsafe` 隔离（仅限 `sling-win`）、`[workspace.lints]`（`undocumented_unsafe_blocks = "deny"`）、单文件行数红线（`<= 450` 软线 / `<= 600` 硬线）、`cargo fmt`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。 | 常驻自动 |
+| **L1 · Win32 `unsafe` 与系统安全** | `crates/sling-win/**`、`apps/sling/src/main.rs` | 逐处 `SAFETY:` 不变量证明、指针/宽字符缓冲区生命周期、COM/GDI RAII 释放、多屏负坐标与高 DPI 边界、`TaskbarCreated` 托盘重建、热键冲突自动回滚、高危系统命令原生确认。 | **P0** |
+| **L2 · 并发、UI 非阻塞与 SQLite** | `crates/sling-engine/**`、UI↔Engine 边界 | 严禁 GPUI 渲染与事件线程同步磁盘/SQLite/Win32 I/O（护栏 #3）、锁内单调快照发布、发现源故障隔离、`AppId` 去重、SQLite `WAL` + `busy_timeout` + `user_version`、零轮询事件驱动异步循环。 | **P0 / P1** |
+| **L3 · 纯核心、对抗输入与检索** | `crates/sling-core/**`、`sling-portable/**`、`sling-search/**` | `.sling.toml` / `appinfo.ini` / `manifest.json` 路径穿越与符号链接逃逸防护、畸形 PE 边界与 `checked_add` / `VS_VERSION_INFO` `wValueLength` 校验、U 盘卷标优先匹配、Unicode 归一化一致性、有界防溢出计算器、损坏 `config.toml` 自动备份恢复。 | **P1** |
+| **L4 · UX 一致性、模块化与规范对齐** | `crates/sling-ui/**`、`docs/**` | `CategoryGrid` 视觉与键盘导航一致、UI 标注快捷键与实际绑定一致、偏好持久化、弹窗焦点隔离、文件模块化达标、中英文文档同步。 | **P1 / P2** |
+
+---
+
+## 2. 五阶段 AI 审查闭环
+
+1. **机械预检**：先执行 `pwsh -File scripts/check-guardrails.ps1` 建立 L0 客观指标基线。
+2. **分域并行审计**：将 `Win32/unsafe`、`并发/引擎`、`核心/PE/检索`、`UI/规范漂移` 四域独立审查，避免上下文稀释与作者自审盲区。
+3. **证据驱动分级**：每条发现必须给出精确 `文件:行号 + 根因 + 触发场景 + 最小修复`，严格归类为 `P0`（发布阻塞）/ `P1`（必改缺陷/护栏违规）/ `P2`（重构与漂移）/ `P3`（微调建议）。
+4. **测试先行原子修复**：所有 `P0`/`P1` 均先补齐单元或无头 UI 回归测试，再按 scope 原子提交（`fix(win)`、`fix(portable)`、`fix(engine)`、`fix(search)`、`fix(ui)`），结构重构独立为 `refactor(ui)`。
+5. **门禁固化**：把暴露出的共性缺陷沉淀为 `[workspace.lints]` 与 `scripts/check-guardrails.ps1` 永久门禁。
+
+---
+
+## 3. 发布准出红线（Release Gate）
+
+- `P0 = 0`，全部 `P1` 已修复并具备对应回归测试。
+- `pwsh -File scripts/check-guardrails.ps1` 退出码为 `0`。
+- `cargo test --workspace` 全量通过（含 `gpui-kit` 无头 UI 集成测试）。
+- Release 二进制实机冒烟通过（`--background` + 单实例唤醒 + 干净退出）。
+
+---
+
+## 4. 首轮 M0–M4 深度硬化审计成果
+
+首轮全仓库审查共检出并闭环修复 **7 项 P0 阻塞、13 项 P1 高危缺陷、6 项 P2 重构与门禁项、3 项 P3 体验微调**（共 7 个原子提交），自动化测试套件由 **48 项扩充至 61 项全绿**（`core` 9、`engine` 7、`portable` 14、`search` 12、`win` 14、`ui` 1 单元 + 4 无头 UI 集成测试）：
+
+- **Win32 与系统安全（`e73b90d`、`562191e`）**：修复 `show_and_focus` 漏 `SWP_NOMOVE` 导致窗口重置 `(0, 0)`、修复高 DPI 小屏 `clamp` Panic、修复图标位图尺寸乘法溢出隐患、清空回收站改用 Windows 原生确认弹窗、支持 `TaskbarCreated` 重启资源管理器后托盘自恢复、实现热键冲突同步回滚与动态 Tooltip、`GetDriveTypeW` 过滤离线网络盘、保留 `.lnk` 启动参数、完善 `CommandLineToArgvW` 反斜杠转义并补齐全部 `SAFETY` 注释。
+- **便携发现与 PE 解析（`ab6eac0`）**：封堵 `.sling.toml`/`appinfo.ini`/`manifest.json` 路径穿越与符号链接逃逸、修正 U 盘卷标重定位优先级、加固 PE `OptionalHeader` / `checked_add` 边界与 `VS_VERSION_INFO` `wValueLength` 校验（消除空 `ProductName` 误读下一字段）。
+- **核心、引擎与检索（`7a85125`、`d85d029`）**：实现损坏 `config.toml` 自动备份恢复、`AppId` 跨源去重 + `INSERT OR REPLACE`、锁内单调快照发布消除 ABA 竞态、单发现源容错隔离、纯内存 UI 图标查询零系统调用、图标临时文件并发防踩踏、`DirectoryWatcher` 尾沿防抖与动态新增目录监听、SQLite `busy_timeout`/`user_version`/有界 `query_memory`，以及支持运算符优先级与括号的防溢出计算器。
+- **UI、应用主循环与模块化（`288c956`、`7ddcfbc`）**：清除 UI 线程所有同步磁盘/注册表/配置 I/O、用零轮询 `AsyncSignalQueue`/`AsyncFlag` 替换 50Hz/250ms 后台轮询、统一 `CategoryGrid` 视觉与键盘方向导航、补齐 `Ctrl+Shift+Enter` 管理员启动、持久化主题/检视面板/视图模式/开机自启配置、黑名单改为可滚动视图，并将 1,943 行 `launcher.rs` 拆解为 `crates/sling-ui/src/launcher/` 下 7 个精简子模块。

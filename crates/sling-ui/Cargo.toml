@@ -12,3 +12,6 @@ sling-engine.workspace = true
 [dev-dependencies]
 gpui-kit = { version = "0.12", features = ["test-support"] }
 tempfile.workspace = true
+
+[lints]
+workspace = true

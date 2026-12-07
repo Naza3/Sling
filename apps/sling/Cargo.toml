@@ -12,3 +12,6 @@ sling-core.workspace = true
 sling-engine.workspace = true
 sling-ui.workspace = true
 sling-win.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,47 @@
+# Sling Code Review Protocol & Quality Gate
+
+> 中文版：[REVIEW.zh-CN.md](./REVIEW.zh-CN.md)
+
+Sling is designed for long-term AI-driven continuous development. To prevent silent regressions across Win32 `unsafe` code, background concurrency, adversarial binary parsing, and GPUI UX fidelity, every major milestone or release follows this **5-Tier Risk-Weighted Review Protocol**.
+
+---
+
+## 1. Five-Tier Risk-Weighted Review Pyramid
+
+| Tier | Scope | Verification Focus | Priority |
+| :--- | :--- | :--- | :---: |
+| **L0 · Automated Deterministic Gate** | Full workspace (`scripts/check-guardrails.ps1`) | Strict Workspace DAG, `unsafe` isolation (`sling-win` only), `[workspace.lints]` (`undocumented_unsafe_blocks = "deny"`), file modularity budget (`<= 450` soft / `<= 600` hard), `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. | Always-on |
+| **L1 · Win32 `unsafe` & OS Safety** | `crates/sling-win/**`, `apps/sling/src/main.rs` | `SAFETY:` invariants, pointer/buffer lifetimes, COM/GDI RAII cleanup, multi-monitor negative coordinates & high-DPI bounds, `TaskbarCreated` tray recovery, hotkey rollback on conflict, destructive system command confirmation. | **P0** |
+| **L2 · Concurrency, UI Non-Blocking & SQLite** | `crates/sling-engine/**`, UI↔Engine boundary | Zero synchronous disk/SQLite/Win32 I/O on GPUI render/event thread (Guardrail #3), monotonic snapshot publication under lock, discoverer fault isolation, `AppId` deduplication, SQLite `WAL` + `busy_timeout` + `user_version`, zero-polling event-driven async loops. | **P0 / P1** |
+| **L3 · Pure Core, Adversarial Input & Search** | `crates/sling-core/**`, `sling-portable/**`, `sling-search/**` | Path traversal & symlink escape defense in `.sling.toml` / `appinfo.ini` / `manifest.json`, malformed PE bounds / `checked_add` / `VS_VERSION_INFO` `wValueLength`, USB volume serial priority, Unicode normalization consistency, bounded overflow-safe calculator, corrupt `config.toml` recovery. | **P1** |
+| **L4 · UX Fidelity, Modularity & Spec Alignment** | `crates/sling-ui/**`, `docs/**` | Visual vs keyboard navigation order in `CategoryGrid`, advertised vs bound shortcuts, preference persistence, modal focus isolation, modularity compliance, bilingual doc alignment. | **P1 / P2** |
+
+---
+
+## 2. Five-Phase AI Review Loop
+
+1. **Mechanical Pre-Flight**: Run `pwsh -File scripts/check-guardrails.ps1` to establish objective L0 metrics before spending reasoning budget.
+2. **Domain-Isolated Audit**: Audit the 4 domains (`Win32/unsafe`, `Concurrency/Engine`, `Core/PE/Search`, `UI/Spec`) independently so context dilution and author blind spots are eliminated.
+3. **Evidence-Backed Triage**: Every finding must cite `file:line`, root cause, concrete trigger, and minimal fix, ranked strictly as `P0` (release blocker), `P1` (must-fix defect/guardrail violation), `P2` (modular refactor/drift), or `P3` (polish).
+4. **Test-First Atomic Hardening**: Write a regression unit or headless GPUI test for every `P0`/`P1` finding, commit atomically per scope (`fix(win)`, `fix(portable)`, `fix(engine)`, `fix(search)`, `fix(ui)`), and isolate structural refactors (`refactor(ui)`).
+5. **Guardrail Institutionalization**: Promote recurring defect classes into permanent lints (`[workspace.lints]`) and `scripts/check-guardrails.ps1`.
+
+---
+
+## 3. Release Gate Criteria
+
+- `P0 = 0`, all `P1` items resolved with regression tests.
+- `pwsh -File scripts/check-guardrails.ps1` exits `0`.
+- `cargo test --workspace` green (including headless `gpui-kit` UI integration tests).
+- Release binary smoke test passes (`--background` + single-instance wake + clean exit).
+
+---
+
+## 4. Completed M0–M4 Hardening Audit Summary
+
+The initial full-repository review across M0–M4 identified and resolved **7 P0 blockers, 13 P1 defects, 6 P2 refactors/guardrails, and 3 P3 polish items** across 7 atomic commits, expanding the automated test suite from **48 → 61 passing tests** (`core` 9, `engine` 7, `portable` 14, `search` 12, `win` 14, `ui` 1 unit + 4 headless UI integration tests):
+
+- **Win32 & Safety (`e73b90d`, `562191e`)**: Fixed `SWP_NOMOVE` window-reset bug, high-DPI `clamp` panic, GDI icon buffer overflow guard, native Recycle Bin confirmation dialog, `TaskbarCreated` tray recovery, synchronous hotkey rebinding with rollback, `GetDriveTypeW` fixed/removable filtering, `.lnk` argument preservation, `CommandLineToArgvW` backslash escaping, and 100% documented `unsafe` blocks.
+- **Portable & PE (`ab6eac0`)**: Blocked metadata path traversal/symlink escapes, prioritized USB volume serial matching, hardened PE `OptionalHeader` / `checked_add` bounds and `VS_VERSION_INFO` `wValueLength` parsing.
+- **Core, Engine & Search (`7a85125`, `d85d029`)**: Added corrupt `config.toml` backup/recovery, `AppId` deduplication + `INSERT OR REPLACE`, serialized `store` + `snapshot` publication, discoverer fault isolation, pure-memory UI icon cache lookup, unique icon temp paths, trailing-edge `DirectoryWatcher` with dynamic `watch_dir`, SQLite `busy_timeout` + `user_version` + bounded `query_memory`, and a bounded multi-operator overflow-safe calculator.
+- **UI, App & Modularity (`288c956`, `7ddcfbc`)**: Offloaded all UI-thread disk/registry/config I/O, replaced perpetual 50 Hz / 250 ms polling loops with zero-polling `AsyncSignalQueue`/`AsyncFlag`, aligned `CategoryGrid` visual and keyboard navigation (`Left`/`Right`/`Up`/`Down`), bound `Ctrl+Shift+Enter` (`RunAsAdmin`), persisted theme/inspector/view/autostart preferences, made blacklist scrollable, and split the 1,943-line `launcher.rs` monolith into 7 focused submodules under `crates/sling-ui/src/launcher/`.

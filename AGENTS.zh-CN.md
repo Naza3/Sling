@@ -28,8 +28,7 @@ Sling 是一款基于 **Rust + gpui-kit (GPUI)**、采用 Linear × Raycast 现�
 - **纯净仓库**：严禁提交 `/target/`、`*.log`、本地 `data/` 缓存或临时调试文件。
 
 ## 每次里程碑 / 提交必查清单
-- `cargo fmt --all -- --check`
-- `cargo clippy --workspace --all-targets -- -D warnings`
+- `pwsh -File scripts/check-guardrails.ps1`（一键校验单向 DAG、`unsafe` 隔离、单文件行数红线、`cargo fmt` 与开启 `undocumented_unsafe_blocks = "deny"` 的 `clippy -D warnings`）
 - `cargo test --workspace`
 - 同步更新中英文双份文档（`docs/ROADMAP.md` & `docs/ROADMAP.zh-CN.md`，重大设计变更同步记录至 `docs/ARCHITECTURE*.md`）。
 
@@ -37,3 +36,4 @@ Sling 是一款基于 **Rust + gpui-kit (GPUI)**、采用 Linear × Raycast 现�
 - 需求基线：[docs/REQUIREMENTS.zh-CN.md](./docs/REQUIREMENTS.zh-CN.md) / [docs/REQUIREMENTS.md](./docs/REQUIREMENTS.md)
 - 架构设计：[docs/ARCHITECTURE.zh-CN.md](./docs/ARCHITECTURE.zh-CN.md) / [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)
 - 研发路线：[docs/ROADMAP.zh-CN.md](./docs/ROADMAP.zh-CN.md) / [docs/ROADMAP.md](./docs/ROADMAP.md)
+- 审查规范：[docs/REVIEW.zh-CN.md](./docs/REVIEW.zh-CN.md) / [docs/REVIEW.md](./docs/REVIEW.md)

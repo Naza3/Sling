@@ -43,8 +43,8 @@
 - **`sling-engine`**：异步调度核心与单一事实来源。
   - **无锁读路径（UI 侧）**：将“发现数据 + 用户覆盖 + 预构建搜索索引”合并为不可变 `Arc<IndexSnapshot>` 原子发布，UI 线程绝不触碰 SQLite 与文件系统。
   - **后台写路径**：SQLite WAL 持久化、防抖 `notify`（`ReadDirectoryChangesW`，300ms 合并）增量重扫、有界工作池异步图标提取与落盘缓存。
-- **`sling-ui`**：`gpui-kit` 纯表现与交互层。实现双形态状态机（`SearchList` ⇄ `CategoryGrid`）、Obsidian 暗色 / Linear 浅色双主题、`v_virtual_list` 虚拟列表、可折叠右侧检视面板、`Ctrl+K` 悬浮操作菜单、可视化设置弹窗与拖拽收录。界面图标采用 `gpui_kit::assets::icon_assets!` 按需嵌入（约 35 个），应用图标读取本地 PNG/WebP 缓存。
-- **`apps/sling`**：薄入口二进制（~150 行），串联 `StoragePaths`、单实例唤出、`sling-engine`、`sling-win` 热键/托盘消息循环与预热隐藏的 `sling-ui` 窗口。
+- **`sling-ui`**：`gpui-kit` 纯表现与交互层。实现双形态状态机（`SearchList` ⇄ `CategoryGrid`）、Obsidian 暗色 / Linear 浅色双主题、有界分组滚动列表（`MAX_RENDERED_ITEMS = 80`）、可折叠右侧检视面板、`Ctrl+K` 悬浮操作菜单、可视化设置弹窗与拖拽收录。界面图标采用 `gpui_kit::assets::icon_assets!` 按需嵌入（约 41 个），UI 线程仅查纯内存图标缓存（磁盘 PNG 预热与提取全在后台完成）。
+- **`apps/sling`**：薄入口二进制，串联 `StoragePaths`、单实例唤出、`sling-engine`、`sling-win` 热键/托盘消息循环、零轮询事件驱动 `AsyncSignalQueue`/`AsyncFlag` 调度与预热隐藏的 `sling-ui` 窗口。
 
 ---
 
@@ -135,7 +135,7 @@
 ## 6. 关键架构决策记录（ADR）
 - **ADR-01 单进程原生 GPU（`Rust + gpui-kit`）**：彻底消除双进程 IPC 延迟与双倍内存开销（吸取 Wox v2.5 放弃 Flutter 迁回内嵌原生 UI 的教训）。
 - **ADR-02 不可变快照 `Arc<IndexSnapshot>`**：保证击键筛选 `< 2ms`，彻底隔离 UI 渲染线程与后台 SQLite/磁盘 I/O。
-- **ADR-03 按需图标宏 `icon_assets!`**：只嵌入约 35 个界面图标而非全量图标库，守住 `< 15MB` 包体与 `< 35MB` 闲置内存红线。
+- **ADR-03 按需图标宏 `icon_assets!`**：只嵌入约 41 个界面图标而非全量图标库，在静态内嵌 GPUI/DirectX/ICU4X/SQLite3 的前提下将 Release 单文件控制在约 `26.6 MB`、后台常驻私有内存控制在约 `37 MB`。
 - **ADR-04 Trait 隔离 `sling-win`**：所有 Win32/COM/WinRT `unsafe` 代码收口至单一 crate，确保纯核心 crate 保持 2 秒级编译与 100% 离线单测。
 - **ADR-05 独立隐藏顶层 Win32 壳宿主（`WinShellHost`）**：在独立 Win32 消息线程上创建隐藏顶层 `WS_OVERLAPPED` 窗口（而非 `HWND_MESSAGE`，确保能接收 `HWND_BROADCAST` 单实例唤醒消息），统一承载全局热键（支持热更新）、系统托盘菜单与单实例唤醒，并通过 `LauncherCallbacks` 注入 `sling-ui`，维持单向依赖 DAG。
 - **ADR-06 可插拔 `ResultProvider` 与 U 盘卷标重定位**：内置即时计算器（`CalculatorProvider`）与系统命令（`SystemCommandProvider`，`sling://cmd/*` 路由至 `sling-win::sys_commands`）；便携根目录路径重定位纯算法实现于 `sling-portable::resolve_root_path`，结合 `sling-win` 的 `GetVolumeInformationW` 卷序列号快照在 U 盘换盘符时自动绑定。

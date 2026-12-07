@@ -39,9 +39,14 @@
 ## Release 实测验收基线（M0–M4 全里程碑达成）
 | 验收项 | 实测结果 |
 | --- | --- |
-| 格式与静态检查 | `cargo fmt --all -- --check` 与 `cargo clippy --workspace --all-targets -- -D warnings` 零告警通过 |
-| 自动化测试套件 | **48 项全通过 / 0 失败**（`core` 8、`portable` 10、`search` 10、`win` 10、`engine` 6、`ui` 1 单元 + 3 无头 UI 集成测试） |
+| 格式与静态检查 | `pwsh -File scripts/check-guardrails.ps1` 全绿（含 `undocumented_unsafe_blocks = "deny"` 与 `clippy -D warnings`） |
+| 自动化测试套件 | **61 项全通过 / 0 失败**（`core` 9、`portable` 14、`search` 12、`win` 14、`engine` 7、`ui` 1 单元 + 4 无头 UI 集成测试） |
 | 2,000 条检索延迟（`--release`） | **< 1 ms**（`searches_two_thousand_documents_quickly` 耗时 `0.00s`） |
 | 单实例与 `--background` 实机冒烟 | 通过（首实例后台常驻，二次启动唤醒已有窗口并以退出码 `0` 结束） |
 | Release 单文件体积（`sling.exe`） | **26.63 MB**（启用 `lto = "thin"`、`strip = "symbols"`、`codegen-units = 1` 与按需 `icon_assets!`，内嵌 GPUI/DirectX/SQLite 无外置依赖） |
 | 后台常驻内存（`--background`） | **37.41 MB** 私有内存（全量扫描并预热 GPU 窗口后工作集 `71 MB`，含系统共享 Win32/D3D11 DLL） |
+
+## Milestone 5 — 多架构去重、毛玻璃缩放、常驻形态与隐私优先 AI（`[进行中]` · `V2.0`）
+- [ ] **M5.1 — 多架构 PE 收敛与原生图标并发提速**：解析 PE COFF `Machine`（`x86`/`x64`/`ARM64`），剔除不兼容架构并将同便携包 32/64 位兄弟自动收敛为本机对应架构；升级 96×96 原始软件图标（`.ico` Sidecar + PE 降级提取 + 4 线程首屏优先并发池）。
+- [ ] **M5.2 — 矢量比例缩放、Win11 Acrylic 毛玻璃与三档常驻切换**：基于 GPUI `rem` 实现 `75%–150%` 无损等比缩放（`Ctrl+=`/`-`/`0`）；默认启用 Win11 Acrylic 毛玻璃（`76%` 透明度）并支持 Mica/MicaAlt/Blur/Solid 与透明度实时调节；支持 `系统托盘常驻 / 极简无托盘常驻 / 按需退出` 热切换。
+- [ ] **M5.3 — 隐私优先 AI 自动分类、功能简介与按功能搜索**：内置零联网常用软件离线功能词库 + OpenAI 兼容 HTTP 富化引擎（通吃本地 `Ollama`/`LM Studio` 与云端 API），严格执行路径/PII 脱敏、本地回环锁、系统加密存储密钥、`user_overrides > ai_enrichment > discovered_apps` 分层，以及 `< 2ms` 纯内存按功能+拼音搜索。*（可选无工具 CLI/ACP 适配器规划至后续 M6 迭代。）*

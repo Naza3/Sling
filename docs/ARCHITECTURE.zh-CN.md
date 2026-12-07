@@ -139,3 +139,6 @@
 - **ADR-04 Trait 隔离 `sling-win`**：所有 Win32/COM/WinRT `unsafe` 代码收口至单一 crate，确保纯核心 crate 保持 2 秒级编译与 100% 离线单测。
 - **ADR-05 独立隐藏顶层 Win32 壳宿主（`WinShellHost`）**：在独立 Win32 消息线程上创建隐藏顶层 `WS_OVERLAPPED` 窗口（而非 `HWND_MESSAGE`，确保能接收 `HWND_BROADCAST` 单实例唤醒消息），统一承载全局热键（支持热更新）、系统托盘菜单与单实例唤醒，并通过 `LauncherCallbacks` 注入 `sling-ui`，维持单向依赖 DAG。
 - **ADR-06 可插拔 `ResultProvider` 与 U 盘卷标重定位**：内置即时计算器（`CalculatorProvider`）与系统命令（`SystemCommandProvider`，`sling://cmd/*` 路由至 `sling-win::sys_commands`）；便携根目录路径重定位纯算法实现于 `sling-portable::resolve_root_path`，结合 `sling-win` 的 `GetVolumeInformationW` 卷序列号快照在 U 盘换盘符时自动绑定。
+- **ADR-07 多架构 PE 识别与宿主最优收敛**：`sling-portable` 解析 COFF `Machine`（`X86`/`X64`/`Arm64`），硬过滤宿主不可运行架构，并在同应用目录下按规范名称/子目录折叠多架构兄弟程序（64 位优先，保留纯 32 位独苗与 Sysinternals 等多工具套装）。
+- **ADR-08 用户会话三档常驻形态（不采用 Session 0 系统服务）**：由于 Windows 服务受 Session 0 隔离限制无法直接渲染 GPUI、注册用户热键或创建托盘且破坏 5A U 盘便携性，Sling 保持零轮询单进程并提供 `系统托盘常驻 / 极简无托盘常驻 / 按需退出` 三档实时切换。
+- **ADR-09 隐私优先“离线词库 + OpenAI 兼容 API”AI 富化**：AI 结果独立存表 `ai_enrichment`（合并优先级 `user_overrides > ai_enrichment > discovered_apps`）。内置零联网常见软件词库；可选 HTTP 富化通吃本地 `Ollama`/`LM Studio` 与云端模型，仅发脱敏四元组 `(idx, name, exe, pe_desc)`，支持本机回环强锁与 Windows DPAPI 密钥加密，预索引功能关键词+拼音保障 `< 2ms` 纯内存按功能搜索。

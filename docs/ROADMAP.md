@@ -39,9 +39,14 @@ Each milestone is independently buildable, testable (`cargo test --workspace`), 
 ## Verified Release Audit (M0–M4 Complete)
 | Check | Result |
 | --- | --- |
-| Formatting & Lints | `cargo fmt --all -- --check` & `cargo clippy --workspace --all-targets -- -D warnings` clean |
-| Automated Test Suite | **48 passed / 0 failed** (`core` 8, `portable` 10, `search` 10, `win` 10, `engine` 6, `ui` 1 unit + 3 headless UI integration tests) |
+| Formatting & Lints | `pwsh -File scripts/check-guardrails.ps1` clean (`undocumented_unsafe_blocks = "deny"`, `clippy -D warnings`) |
+| Automated Test Suite | **61 passed / 0 failed** (`core` 9, `portable` 14, `search` 12, `win` 14, `engine` 7, `ui` 1 unit + 4 headless UI integration tests) |
 | 2,000-Item Search Latency (`--release`) | **< 1 ms** (`searches_two_thousand_documents_quickly` finished in `0.00s`) |
 | Single-Instance & `--background` Smoke | Passed (`P1_ALIVE=True`, second instance wakes existing window and exits `0`) |
 | Release Binary (`sling.exe`) | **26.63 MB** (`lto = "thin"`, `strip = "symbols"`, `codegen-units = 1`, single static exe with GPUI/DirectX/SQLite/selective `icon_assets!`) |
 | Background Idle Footprint (`--background`) | **37.41 MB** private bytes (`71 MB` working set incl. shared Win32/D3D11 DLLs after full discovery) |
+
+## Milestone 5 — Smart Multi-Arch, Glass Scaling, Residency & Privacy-First AI (`[In Progress]` · `V2.0`)
+- [ ] **M5.1 — Multi-Arch PE Deduplication & High-Fidelity Original Icons**: Parse COFF `Machine` (`x86`/`x64`/`ARM64`), filter incompatible architectures and collapse multi-arch siblings (e.g. 32-bit vs 64-bit) to host-native binary; upgrade to 96×96 original icons with `.ico`/PE fallback and 4-worker priority warm-up pool.
+- [ ] **M5.2 — Proportional Scaling, Win11 Acrylic Glass & Residency Modes**: Vector `rem` scaling (`75%–150%` + `Ctrl+=`/`-`/`0`), Win11 Acrylic default frosted glass (`76%` opacity) + Mica/MicaAlt/Blur/Solid & live opacity slider, and live residency switching (`Tray` / `BackgroundSilent` / `OnDemand`).
+- [ ] **M5.3 — Privacy-First AI Classification, Summaries & Functional Search**: Built-in zero-network common-app catalog + OpenAI-compatible HTTP enricher (local `Ollama`/`LM Studio` & cloud APIs) with strict path/PII redaction, loopback-only lock, OS-encrypted secret storage, `user_overrides > ai_enrichment > discovered_apps` priority, and `< 2ms` in-memory functional + Pinyin search. *(Optional tool-less CLI/ACP adapter deferred to M6.)*

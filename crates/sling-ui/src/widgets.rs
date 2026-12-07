@@ -1,23 +1,23 @@
 use std::path::PathBuf;
 
 use gpui_kit::{
-    AnyElement, Div, Hsla, IntoElement as _, ParentElement, Pixels, SharedString, Styled,
+    AnyElement, Div, Hsla, IntoElement as _, ParentElement, Rems, SharedString, Styled,
     assets::IconName,
     component::{Icon, StyledExt as _, h_flex, v_flex},
     div, img,
     prelude::FluentBuilder as _,
-    px, rgba,
+    rgba,
 };
 use sling_core::SourceKind;
 
-use crate::theme::{Palette, icon_gradient};
+use crate::theme::{Palette, icon_gradient, s};
 
 pub fn app_squircle(
     icon: IconName,
     gradient: (u32, u32),
-    box_size: Pixels,
-    icon_size: Pixels,
-    radius: Pixels,
+    box_size: Rems,
+    icon_size: Rems,
+    radius: Rems,
 ) -> Div {
     div()
         .flex()
@@ -38,9 +38,9 @@ pub fn app_icon_view(
     icon_path: Option<&PathBuf>,
     fallback_icon: IconName,
     gradient: (u32, u32),
-    box_size: Pixels,
-    icon_size: Pixels,
-    radius: Pixels,
+    box_size: Rems,
+    icon_size: Rems,
+    radius: Rems,
 ) -> AnyElement {
     if let Some(path) = icon_path {
         div()
@@ -68,16 +68,13 @@ pub fn highlighted_label(
     if matched_indices.is_empty() {
         return div()
             .truncate()
-            .text_size(px(13.0))
+            .text_size(s(13.0))
             .font_medium()
             .text_color(base_color)
             .child(text.to_string());
     }
 
-    let mut row = h_flex()
-        .items_center()
-        .overflow_hidden()
-        .text_size(px(13.0));
+    let mut row = h_flex().items_center().overflow_hidden().text_size(s(13.0));
 
     let mut run = String::new();
     let mut run_is_hit = false;
@@ -115,19 +112,19 @@ pub fn source_badge(kind: SourceKind, p: &Palette) -> Div {
     let c = p.source_badge(kind);
     h_flex()
         .items_center()
-        .gap(px(5.0))
-        .px(px(7.0))
-        .py(px(2.0))
-        .rounded(px(999.0))
+        .gap(s(5.0))
+        .px(s(7.0))
+        .py(s(2.0))
+        .rounded_full()
         .bg(c.bg)
         .border_1()
         .border_color(c.border)
         .flex_none()
-        .child(div().size(px(5.0)).rounded_full().bg(c.dot))
+        .child(div().size(s(5.0)).rounded_full().bg(c.dot))
         .child(
             div()
-                .text_size(px(10.5))
-                .line_height(px(13.0))
+                .text_size(s(10.5))
+                .line_height(s(13.0))
                 .text_color(c.text)
                 .child(kind.label()),
         )
@@ -135,14 +132,14 @@ pub fn source_badge(kind: SourceKind, p: &Palette) -> Div {
 
 pub fn kbd_cap(label: impl Into<SharedString>, p: &Palette) -> Div {
     div()
-        .px(px(5.5))
-        .py(px(1.5))
-        .rounded(px(5.0))
+        .px(s(5.5))
+        .py(s(1.5))
+        .rounded(s(5.0))
         .bg(p.kbd_bg)
         .border_1()
         .border_color(p.kbd_border)
-        .text_size(px(10.5))
-        .line_height(px(13.0))
+        .text_size(s(10.5))
+        .line_height(s(13.0))
         .text_color(p.kbd_text)
         .child(label.into())
 }
@@ -150,11 +147,11 @@ pub fn kbd_cap(label: impl Into<SharedString>, p: &Palette) -> Div {
 pub fn footer_hint(key: &'static str, label: &'static str, p: &Palette) -> Div {
     h_flex()
         .items_center()
-        .gap(px(5.0))
+        .gap(s(5.0))
         .child(kbd_cap(key, p))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(s(11.0))
                 .text_color(p.text_muted)
                 .child(label),
         )
@@ -167,11 +164,11 @@ pub fn meta_row(
     p: &Palette,
 ) -> Div {
     v_flex()
-        .gap(px(2.0))
+        .gap(s(2.0))
         .w_full()
         .child(
             div()
-                .text_size(px(10.5))
+                .text_size(s(10.5))
                 .text_color(p.text_muted)
                 .child(label),
         )
@@ -180,22 +177,22 @@ pub fn meta_row(
                 .w_full()
                 .overflow_hidden()
                 .truncate()
-                .text_size(px(11.5))
+                .text_size(s(11.5))
                 .text_color(p.text_secondary)
                 .when(mono, |this| this.font_family("Cascadia Mono"))
                 .child(value.into()),
         )
 }
 
-pub fn flag_chip(text: &'static str, p: &Palette) -> Div {
+pub fn flag_chip(text: impl Into<SharedString>, p: &Palette) -> Div {
     div()
-        .px(px(6.0))
-        .py(px(2.0))
-        .rounded(px(5.0))
+        .px(s(6.0))
+        .py(s(2.0))
+        .rounded(s(5.0))
         .bg(p.card_bg)
         .border_1()
         .border_color(p.card_border)
-        .text_size(px(10.0))
+        .text_size(s(10.0))
         .text_color(p.text_secondary)
-        .child(text)
+        .child(text.into())
 }

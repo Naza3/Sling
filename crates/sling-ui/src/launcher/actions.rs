@@ -67,7 +67,6 @@ impl SlingLauncher {
                 let q = self.query(cx);
                 let name = item.name.clone();
                 let wd = item.working_dir.clone();
-                let on_hide = Arc::clone(&self.callbacks.on_hide);
 
                 cx.spawn(async move |this, cx| {
                     let outcome = cx
@@ -88,7 +87,7 @@ impl SlingLauncher {
                             };
                             view.status_toast = Some((msg.into(), true));
                             view.apply_snapshot(snap, cx);
-                            (on_hide)();
+                            view.dismiss_or_quit(cx);
                         }
                         Err(err) => {
                             view.status_toast = Some((format!("执行失败: {err}").into(), false));
@@ -241,17 +240,13 @@ impl SlingLauncher {
             ThemeMode::Light
         };
         Theme::change(mode, Some(window), cx);
+        (self.callbacks.on_backdrop_change)(self.backdrop, self.dark_mode);
         let pref = if self.dark_mode {
             ThemePreference::Dark
         } else {
             ThemePreference::Light
         };
-        let engine = Arc::clone(&self.engine);
-        cx.background_executor()
-            .spawn(async move {
-                let _ = engine.update_config(|cfg| cfg.theme = pref);
-            })
-            .detach();
+        self.persist_config_change(|cfg| cfg.theme = pref, cx);
         self.status_toast = Some((
             if self.dark_mode {
                 "已切换为 Obsidian 暗色主题"

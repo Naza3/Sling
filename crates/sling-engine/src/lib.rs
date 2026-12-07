@@ -78,6 +78,7 @@ impl IndexSnapshot {
 pub struct SlingEngine {
     paths: StoragePaths,
     config: RwLock<SlingConfig>,
+    config_io_lock: Mutex<()>,
     store: Mutex<store::Store>,
     icons: IconCache,
     search: SearchEngine,
@@ -109,6 +110,7 @@ impl SlingEngine {
         Ok(Self {
             paths,
             config: RwLock::new(config),
+            config_io_lock: Mutex::new(()),
             store: Mutex::new(store),
             icons,
             search: SearchEngine::new(),
@@ -125,20 +127,41 @@ impl SlingEngine {
     }
 
     pub fn save_config(&self, config: SlingConfig) -> SlingResult<()> {
-        let mut guard = self.config.write();
+        let _io = self.config_io_lock.lock();
         config.save(&self.paths.config_file)?;
-        *guard = config;
+        *self.config.write() = config;
         Ok(())
     }
 
-    /// Atomically mutates and persists `config.toml` under the write lock (no TOCTOU lost updates).
+    /// Atomically mutates and persists `config.toml` under serialized I/O lock (no TOCTOU lost updates).
     pub fn update_config(&self, mutate: impl FnOnce(&mut SlingConfig)) -> SlingResult<SlingConfig> {
-        let mut guard = self.config.write();
-        let mut next = guard.clone();
-        mutate(&mut next);
-        next.save(&self.paths.config_file)?;
-        *guard = next.clone();
+        let _io = self.config_io_lock.lock();
+        let next = {
+            let mut guard = self.config.write();
+            let mut candidate = guard.clone();
+            mutate(&mut candidate);
+            candidate.save(&self.paths.config_file)?;
+            *guard = candidate.clone();
+            candidate
+        };
         Ok(next)
+    }
+
+    /// Applies an ordered in-memory config mutation (zero disk I/O, UI-thread safe).
+    /// Call `flush_config()` on a background thread afterward to persist the latest state.
+    pub fn update_config_in_memory(&self, mutate: impl FnOnce(&mut SlingConfig)) -> SlingConfig {
+        let mut guard = self.config.write();
+        mutate(&mut guard);
+        guard.clone()
+    }
+
+    /// Persists the latest in-memory `SlingConfig` snapshot to `config.toml` under a
+    /// serialized I/O lock so concurrent background flushes never clobber newer updates
+    /// or race on Windows atomic temp-file replacement.
+    pub fn flush_config(&self) -> SlingResult<()> {
+        let _io = self.config_io_lock.lock();
+        let latest = self.config.read().clone();
+        latest.save(&self.paths.config_file)
     }
 
     /// Registers a portable root directory (from Settings modal or Drag & Drop) and saves `config.toml`.

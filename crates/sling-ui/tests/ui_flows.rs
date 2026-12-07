@@ -307,3 +307,78 @@ fn launch_portable_app_sets_working_directory_and_hides_window(cx: &mut TestAppC
         "launcher should auto-hide after successful app launch"
     );
 }
+
+#[gpui_kit::test]
+fn ui_scale_backdrop_opacity_and_residency_persist_and_notify_host(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let last_backdrop = Arc::new(Mutex::new(None));
+    let last_backdrop_w = Arc::clone(&last_backdrop);
+    let last_residency = Arc::new(Mutex::new(None));
+    let last_residency_w = Arc::clone(&last_residency);
+
+    let callbacks = LauncherCallbacks {
+        on_backdrop_change: Arc::new(move |style, dark| {
+            *last_backdrop_w.lock().unwrap() = Some((style, dark));
+        }),
+        on_residency_change: Arc::new(move |mode| {
+            *last_residency_w.lock().unwrap() = Some(mode);
+        }),
+        ..LauncherCallbacks::default()
+    };
+
+    let (handle, launcher) = open_launcher(cx, Arc::clone(&engine), executor, callbacks);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(launcher.read(cx).ui_scale_percent(), 100);
+        assert_eq!(
+            launcher.read(cx).backdrop(),
+            sling_core::BackdropStyle::Acrylic
+        );
+
+        // Ctrl+= steps zoom 100% -> 110%, Ctrl+0 resets -> 100%.
+        window.press("ctrl-=", cx);
+        assert_eq!(launcher.read(cx).ui_scale_percent(), 110);
+        window.press("ctrl-0", cx);
+        assert_eq!(launcher.read(cx).ui_scale_percent(), 100);
+
+        // Open Settings and click scale 125%, Mica backdrop, 68% opacity, BackgroundSilent residency.
+        window.press("ctrl-,", cx);
+        window.click("scale-125", cx);
+        window.click("backdrop-mica", cx);
+        window.click("opacity-68", cx);
+        window.click("residency-silent", cx);
+        assert_eq!(launcher.read(cx).ui_scale_percent(), 125);
+        assert_eq!(
+            launcher.read(cx).backdrop(),
+            sling_core::BackdropStyle::Mica
+        );
+        assert_eq!(launcher.read(cx).window_opacity_percent(), 68);
+        assert_eq!(
+            launcher.read(cx).residency_mode(),
+            sling_core::ResidencyMode::BackgroundSilent
+        );
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+
+    let cfg = sling_core::SlingConfig::load_or_default(&engine.paths().config_file)
+        .expect("reload config.toml from disk");
+    assert_eq!(cfg.ui_scale_percent, 125);
+    assert_eq!(cfg.backdrop, sling_core::BackdropStyle::Mica);
+    assert_eq!(cfg.window_opacity_percent, 68);
+    assert_eq!(
+        cfg.residency_mode,
+        sling_core::ResidencyMode::BackgroundSilent
+    );
+    assert_eq!(
+        *last_backdrop.lock().unwrap(),
+        Some((sling_core::BackdropStyle::Mica, true))
+    );
+    assert_eq!(
+        *last_residency.lock().unwrap(),
+        Some(sling_core::ResidencyMode::BackgroundSilent)
+    );
+}

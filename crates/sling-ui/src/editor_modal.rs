@@ -11,7 +11,11 @@ use gpui_kit::{
 };
 use sling_core::AppId;
 
-use crate::{launcher::SlingLauncher, theme::Palette, widgets::kbd_cap};
+use crate::{
+    launcher::SlingLauncher,
+    theme::{Palette, s},
+    widgets::kbd_cap,
+};
 
 pub struct MetadataEditorState {
     pub app_id: AppId,
@@ -51,14 +55,14 @@ pub fn render_metadata_editor(
         .child(
             v_flex()
                 .id("metadata-modal-card")
-                .w(px(380.0))
-                .rounded(px(12.0))
+                .w(s(380.0))
+                .rounded(s(12.0))
                 .bg(p.popover_bg)
                 .border_1()
                 .border_color(p.popover_border)
                 .shadow(vec![shadow])
-                .p(px(16.0))
-                .gap(px(12.0))
+                .p(s(16.0))
+                .gap(s(12.0))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
@@ -69,15 +73,15 @@ pub fn render_metadata_editor(
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(s(8.0))
                                 .child(
                                     Icon::new(IconName::Tag)
-                                        .size(px(14.0))
+                                        .size(s(14.0))
                                         .text_color(p.accent_text),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(13.0))
+                                        .text_size(s(13.0))
                                         .font_semibold()
                                         .text_color(p.text_primary)
                                         .child(format!("编辑元数据 · {}", editor.app_name)),
@@ -88,18 +92,18 @@ pub fn render_metadata_editor(
                 .child(div().h(px(1.0)).w_full().bg(p.divider))
                 .child(
                     v_flex()
-                        .gap(px(5.0))
+                        .gap(s(5.0))
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(s(11.0))
                                 .text_color(p.text_secondary)
                                 .child("自定义别名（英文逗号分隔，如 pot, 播放器）"),
                         )
                         .child(
                             div()
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .rounded(px(7.0))
+                                .px(s(8.0))
+                                .py(s(4.0))
+                                .rounded(s(7.0))
                                 .bg(p.card_bg)
                                 .border_1()
                                 .border_color(p.card_border)
@@ -115,18 +119,18 @@ pub fn render_metadata_editor(
                 )
                 .child(
                     v_flex()
-                        .gap(px(5.0))
+                        .gap(s(5.0))
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(s(11.0))
                                 .text_color(p.text_secondary)
                                 .child("自定义分类（用于 Ctrl+G 便携网格分组）"),
                         )
                         .child(
                             div()
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .rounded(px(7.0))
+                                .px(s(8.0))
+                                .py(s(4.0))
+                                .rounded(s(7.0))
                                 .bg(p.card_bg)
                                 .border_1()
                                 .border_color(p.card_border)
@@ -143,21 +147,21 @@ pub fn render_metadata_editor(
                 .child(
                     h_flex()
                         .justify_end()
-                        .gap(px(8.0))
-                        .pt(px(4.0))
+                        .gap(s(8.0))
+                        .pt(s(4.0))
                         .child(
                             div()
                                 .id("meta-cancel-btn")
-                                .px(px(12.0))
-                                .py(px(5.0))
-                                .rounded(px(7.0))
+                                .px(s(12.0))
+                                .py(s(5.0))
+                                .rounded(s(7.0))
                                 .bg(p.card_bg)
                                 .border_1()
                                 .border_color(p.card_border)
                                 .cursor_pointer()
-                                .text_size(px(11.5))
+                                .text_size(s(11.5))
                                 .text_color(p.text_secondary)
-                                .hover(|s| s.bg(p.pill_hover_bg))
+                                .hover(|st| st.bg(p.pill_hover_bg))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.close_metadata_editor(window, cx);
                                 }))
@@ -166,17 +170,17 @@ pub fn render_metadata_editor(
                         .child(
                             div()
                                 .id("meta-save-btn")
-                                .px(px(14.0))
-                                .py(px(5.0))
-                                .rounded(px(7.0))
+                                .px(s(14.0))
+                                .py(s(5.0))
+                                .rounded(s(7.0))
                                 .bg(p.accent_soft)
                                 .border_1()
                                 .border_color(p.accent_border)
                                 .cursor_pointer()
-                                .text_size(px(11.5))
+                                .text_size(s(11.5))
                                 .font_medium()
                                 .text_color(p.accent_text)
-                                .hover(|s| s.bg(p.accent_border))
+                                .hover(|st| st.bg(p.accent_border))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.save_metadata_editor(window, cx);
                                 }))

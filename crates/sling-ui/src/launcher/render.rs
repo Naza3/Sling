@@ -11,7 +11,7 @@ use super::{
     ConfirmItem, CopyPathAction, EditMetadata, EscapeAction, HideAppAction, NextFilter,
     OpenFolderAction, OpenSettings, PrevFilter, QuitApp, RunAsAdminAction, SelectDown, SelectLeft,
     SelectRight, SelectUp, SlingLauncher, ToggleActions, ToggleGrid, ToggleInspector, TogglePin,
-    ToggleTheme,
+    ToggleTheme, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::{
     editor_modal::render_metadata_editor,
@@ -24,7 +24,11 @@ use crate::{
 
 impl Render for SlingLauncher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::for_mode(self.dark_mode);
+        let p = Palette::for_appearance(
+            self.dark_mode,
+            self.backdrop,
+            f32::from(self.window_opacity_percent) / 100.0,
+        );
         let query = self.query(cx);
         let calc_result = eval_quick_calc(&query);
 
@@ -191,6 +195,15 @@ impl Render for SlingLauncher {
             .on_action(cx.listener(|this, _: &ToggleTheme, window, cx| {
                 this.toggle_theme(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+                this.zoom_by_step(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                this.zoom_by_step(-1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, window, cx| {
+                this.set_ui_scale_percent(100, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &EscapeAction, window, cx| {
                 if this.settings_modal.is_some() {
                     this.close_settings(window, cx);
@@ -211,7 +224,7 @@ impl Render for SlingLauncher {
                     this.selected_idx = 0;
                 } else {
                     this.status_toast = None;
-                    (this.callbacks.on_hide)();
+                    this.dismiss_or_quit(cx);
                 }
                 cx.notify();
             }))
@@ -265,6 +278,10 @@ impl Render for SlingLauncher {
                     hidden_items: &hidden_items,
                     autostart_on: self.autostart_enabled,
                     dark_mode: self.dark_mode,
+                    ui_scale_percent: self.ui_scale_percent,
+                    backdrop: self.backdrop,
+                    window_opacity_percent: self.window_opacity_percent,
+                    residency_mode: self.residency_mode,
                 };
                 this.child(render_settings_modal(modal, &props, &p, cx))
             })

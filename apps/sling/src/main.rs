@@ -6,14 +6,17 @@ use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 
 use gpui_kit::{
-    AppContext as _, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+    AppContext as _, WindowBounds, WindowKind, WindowOptions,
     component::{Theme, ThemeMode},
     px, size,
 };
 use raw_window_handle::HasWindowHandle;
-use sling_core::{AppExecutor, StorageMode, StoragePaths, ThemePreference};
+use sling_core::{AppExecutor, ResidencyMode, StorageMode, StoragePaths, ThemePreference};
 use sling_engine::{EngineVolumeMount, IndexSnapshot, SlingEngine};
-use sling_ui::{LauncherCallbacks, SlingAssets, SlingLauncher};
+use sling_ui::{
+    BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH, LauncherCallbacks, SlingAssets, SlingLauncher,
+    gpui_backdrop,
+};
 use sling_win::{
     NativeWindowHandle, ShellCommand, SingleInstanceGuard, WinShellHost, WindowsPlatform,
     enumerate_drive_volumes, is_autostart_enabled, set_autostart_enabled, volume_serial_for_path,
@@ -161,11 +164,16 @@ fn main() {
             gpui_kit::init(cx);
             sling_ui::bind_keys(cx);
 
-            let window_size = size(px(820.0), px(548.0));
+            let boot_cfg = engine_for_app.config();
+            let init_scale = boot_cfg.ui_scale();
+            let window_size = size(
+                px(BASE_WINDOW_WIDTH * init_scale),
+                px(BASE_WINDOW_HEIGHT * init_scale),
+            );
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, window_size, cx)),
                 titlebar: None,
-                window_background: WindowBackgroundAppearance::Blurred,
+                window_background: gpui_backdrop(boot_cfg.backdrop),
                 kind: WindowKind::Normal,
                 is_movable: true,
                 is_resizable: false,
@@ -178,7 +186,9 @@ fn main() {
             let trigger_signal = Arc::clone(&rescan_for_app);
             let native_hwnd_slot = Arc::new(Mutex::new(None::<NativeWindowHandle>));
             let hide_slot = Arc::clone(&native_hwnd_slot);
+            let backdrop_slot = Arc::clone(&native_hwnd_slot);
             let host_for_hk = shell_host_for_app.clone();
+            let host_for_residency = shell_host_for_app.clone();
             let watcher_for_cb = watcher_for_app.clone();
 
             let callbacks = LauncherCallbacks {
@@ -197,6 +207,18 @@ fn main() {
                         .as_ref()
                         .is_some_and(|host| host.update_hotkey(spec))
                 }),
+                on_backdrop_change: Arc::new(move |style, dark| {
+                    if let Ok(guard) = backdrop_slot.lock()
+                        && let Some(hwnd) = *guard
+                    {
+                        hwnd.apply_backdrop(style, dark);
+                    }
+                }),
+                on_residency_change: Arc::new(move |mode| {
+                    if let Some(host) = host_for_residency.as_ref() {
+                        host.set_tray_visible(mode.shows_tray());
+                    }
+                }),
                 is_autostart_enabled: Arc::new(is_autostart_enabled),
                 set_autostart_enabled: Arc::new(|enabled| {
                     set_autostart_enabled(enabled).map_err(|e| e.to_string())
@@ -212,9 +234,12 @@ fn main() {
             let engine_for_view = Arc::clone(&engine_for_app);
             let executor_for_view: Arc<dyn AppExecutor> = platform_for_app.clone();
             let hwnd_capture = Arc::clone(&native_hwnd_slot);
-            let initial_theme = match engine_for_app.config().theme {
-                ThemePreference::Light => ThemeMode::Light,
-                ThemePreference::Dark | ThemePreference::System => ThemeMode::Dark,
+            let initial_dark = boot_cfg.theme != ThemePreference::Light;
+            let initial_backdrop = boot_cfg.backdrop;
+            let initial_theme = if initial_dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
             };
 
             let Ok((window_handle, view)) = gpui_kit::open_window(options, cx, |window, cx| {
@@ -223,6 +248,7 @@ fn main() {
                     && let Some(native) = NativeWindowHandle::from_window_handle(raw_handle)
                 {
                     native.apply_rounded_corners();
+                    native.apply_backdrop(initial_backdrop, initial_dark);
                     if !start_hidden {
                         native.position_on_cursor_monitor();
                     }
@@ -254,6 +280,12 @@ fn main() {
                         ShellCommand::ToggleWindow => {
                             if let Some(hwnd) = native {
                                 if hwnd.is_visible() {
+                                    if engine_from_shell.config().residency_mode
+                                        == ResidencyMode::OnDemand
+                                    {
+                                        cx.update(|cx| cx.quit());
+                                        return;
+                                    }
                                     hwnd.hide();
                                 } else {
                                     show_launcher_window(hwnd, window_handle, &weak_view_shell, cx);

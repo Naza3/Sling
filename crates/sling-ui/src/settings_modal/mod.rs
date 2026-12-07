@@ -1,0 +1,331 @@
+mod appearance;
+mod roots;
+
+use gpui_kit::{
+    BoxShadow, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, TestSupportExt as _,
+    assets::IconName,
+    component::{
+        Icon, Sizable as _, StyledExt as _, h_flex,
+        input::{Input, InputState},
+        v_flex,
+    },
+    div, point, px, rgba,
+};
+use sling_core::{AppId, BackdropStyle, ResidencyMode, SlingConfig, StorageMode};
+
+use self::{
+    appearance::render_appearance_section,
+    roots::{render_hidden_items_section, render_portable_roots_section},
+};
+use crate::{
+    launcher::SlingLauncher,
+    theme::{Palette, s},
+    widgets::kbd_cap,
+};
+
+pub struct SettingsModalState {
+    pub root_path_input: Entity<InputState>,
+    pub root_label_input: Entity<InputState>,
+    pub hotkey_input: Entity<InputState>,
+}
+
+pub struct SettingsModalProps<'a> {
+    pub config: &'a SlingConfig,
+    pub storage_mode: StorageMode,
+    pub storage_root: &'a str,
+    pub hidden_items: &'a [(AppId, String)],
+    pub autostart_on: bool,
+    pub dark_mode: bool,
+    pub ui_scale_percent: u16,
+    pub backdrop: BackdropStyle,
+    pub window_opacity_percent: u8,
+    pub residency_mode: ResidencyMode,
+}
+
+pub fn render_settings_modal(
+    state: &SettingsModalState,
+    props: &SettingsModalProps<'_>,
+    p: &Palette,
+    cx: &mut Context<SlingLauncher>,
+) -> impl IntoElement {
+    let config = props.config;
+    let autostart_on = props.autostart_on;
+    let dark_mode = props.dark_mode;
+    let storage_root = props.storage_root;
+    let hidden_items = props.hidden_items;
+    let shadow = BoxShadow {
+        color: rgba(0x00000095).into(),
+        offset: point(px(0.0), px(18.0)),
+        blur_radius: px(40.0),
+        spread_radius: px(0.0),
+        inset: false,
+    };
+    let mode_label = match props.storage_mode {
+        StorageMode::Portable => "自身便携模式 (Portable · data/)",
+        StorageMode::Standard => "标准安装模式 (Standard · %LOCALAPPDATA%)",
+    };
+
+    div()
+        .id("settings-modal-backdrop")
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(0x00000072))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, window, cx| {
+                this.close_settings(window, cx);
+                cx.stop_propagation();
+            }),
+        )
+        .child(
+            v_flex()
+                .id("settings-modal-card")
+                .test_support()
+                .w(s(560.0))
+                .h(s(504.0))
+                .rounded(s(12.0))
+                .bg(p.popover_bg)
+                .border_1()
+                .border_color(p.popover_border)
+                .shadow(vec![shadow])
+                .p(s(14.0))
+                .gap(s(9.0))
+                .overflow_hidden()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .flex_none()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(s(8.0))
+                                .child(
+                                    Icon::new(IconName::Settings)
+                                        .size(s(15.0))
+                                        .text_color(p.accent_text),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(s(13.5))
+                                        .font_semibold()
+                                        .text_color(p.text_primary)
+                                        .child("Sling 偏好设置"),
+                                ),
+                        )
+                        .child(kbd_cap("Esc", p)),
+                )
+                .child(div().h(px(1.0)).w_full().flex_none().bg(p.divider))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(
+                            v_flex()
+                                .id("settings-scroll-body")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .gap(s(10.0))
+                                .pr(s(4.0))
+                                .child(render_appearance_section(
+                                    props.ui_scale_percent,
+                                    props.backdrop,
+                                    props.window_opacity_percent,
+                                    props.residency_mode,
+                                    p,
+                                    cx,
+                                ))
+                                .child(div().h(px(1.0)).w_full().bg(p.divider))
+                                .child(render_portable_roots_section(state, config, p, cx))
+                                .child(div().h(px(1.0)).w_full().bg(p.divider))
+                                .child(render_hidden_items_section(hidden_items, p, cx)),
+                        ),
+                )
+                .child(div().h(px(1.0)).w_full().flex_none().bg(p.divider))
+                .child(render_hotkey_and_toggles_row(
+                    state,
+                    autostart_on,
+                    dark_mode,
+                    p,
+                    cx,
+                ))
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .px(s(9.0))
+                        .py(s(6.0))
+                        .rounded(s(7.0))
+                        .bg(p.card_bg)
+                        .border_1()
+                        .border_color(p.card_border)
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .text_size(s(10.5))
+                                        .font_medium()
+                                        .text_color(p.text_secondary)
+                                        .child(mode_label),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(s(10.0))
+                                        .text_color(p.text_muted)
+                                        .child(storage_root.to_string()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("settings-close-btn")
+                                .test_support()
+                                .px(s(11.0))
+                                .py(s(4.5))
+                                .rounded(s(6.0))
+                                .bg(p.kbd_bg)
+                                .border_1()
+                                .border_color(p.kbd_border)
+                                .cursor_pointer()
+                                .text_size(s(11.0))
+                                .text_color(p.text_primary)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_settings(window, cx);
+                                }))
+                                .child("完成"),
+                        ),
+                ),
+        )
+}
+
+fn render_hotkey_and_toggles_row(
+    state: &SettingsModalState,
+    autostart_on: bool,
+    dark_mode: bool,
+    p: &Palette,
+    cx: &mut Context<SlingLauncher>,
+) -> impl IntoElement {
+    h_flex()
+        .flex_none()
+        .gap(s(10.0))
+        .items_center()
+        .justify_between()
+        .child(
+            h_flex()
+                .gap(s(6.0))
+                .items_center()
+                .child(
+                    div()
+                        .text_size(s(11.5))
+                        .text_color(p.text_secondary)
+                        .child("全局热键"),
+                )
+                .child(
+                    div()
+                        .w(s(120.0))
+                        .px(s(8.0))
+                        .py(s(3.0))
+                        .rounded(s(6.0))
+                        .bg(p.card_bg)
+                        .border_1()
+                        .border_color(p.card_border)
+                        .child(
+                            Input::new(&state.hotkey_input)
+                                .appearance(false)
+                                .bordered(false)
+                                .focus_bordered(false)
+                                .small()
+                                .p_0(),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("settings-apply-hotkey")
+                        .px(s(9.0))
+                        .py(s(4.0))
+                        .rounded(s(6.0))
+                        .bg(p.accent_soft)
+                        .border_1()
+                        .border_color(p.accent_border)
+                        .cursor_pointer()
+                        .text_size(s(11.0))
+                        .text_color(p.accent_text)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.apply_hotkey_from_settings(cx);
+                        }))
+                        .child("应用"),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap(s(6.0))
+                .child(
+                    div()
+                        .id("settings-toggle-theme")
+                        .px(s(9.0))
+                        .py(s(4.5))
+                        .rounded(s(6.0))
+                        .bg(p.card_bg)
+                        .border_1()
+                        .border_color(p.card_border)
+                        .cursor_pointer()
+                        .text_size(s(11.0))
+                        .text_color(p.text_secondary)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_theme_public(window, cx);
+                        }))
+                        .child(if dark_mode {
+                            "暗色主题"
+                        } else {
+                            "浅色主题"
+                        }),
+                )
+                .child(
+                    div()
+                        .id("settings-toggle-autostart")
+                        .test_support()
+                        .px(s(9.0))
+                        .py(s(4.5))
+                        .rounded(s(6.0))
+                        .bg(if autostart_on {
+                            p.success_bg
+                        } else {
+                            p.card_bg
+                        })
+                        .border_1()
+                        .border_color(if autostart_on {
+                            p.success
+                        } else {
+                            p.card_border
+                        })
+                        .cursor_pointer()
+                        .text_size(s(11.0))
+                        .text_color(if autostart_on {
+                            p.success
+                        } else {
+                            p.text_secondary
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_autostart(cx);
+                        }))
+                        .child(if autostart_on {
+                            "开机自启: 开"
+                        } else {
+                            "开机自启: 关"
+                        }),
+                ),
+        )
+}

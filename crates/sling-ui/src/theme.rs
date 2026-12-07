@@ -1,5 +1,35 @@
-use gpui_kit::{Background, Hsla, linear_color_stop, linear_gradient, rgba};
-use sling_core::SourceKind;
+use gpui_kit::{
+    Background, Hsla, Rems, WindowBackgroundAppearance, linear_color_stop, linear_gradient, rems,
+    rgba,
+};
+use sling_core::{BackdropStyle, SourceKind};
+
+/// Base launcher width at 100% UI scale (logical pixels).
+pub const BASE_WINDOW_WIDTH: f32 = 820.0;
+/// Base launcher height at 100% UI scale (logical pixels).
+pub const BASE_WINDOW_HEIGHT: f32 = 548.0;
+/// Preset proportional UI scale steps exposed in Settings and `Ctrl+-` / `Ctrl+=`.
+pub const UI_SCALE_PRESETS: &[u16] = &[80, 90, 100, 110, 125, 150];
+/// Preset translucent shell opacity levels (percent).
+pub const OPACITY_PRESETS: &[u8] = &[55, 68, 76, 88, 100];
+
+/// Converts a 100%-scale design pixel size into proportional `Rems` so
+/// `Window::set_rem_size(px(16.0 * scale))` scales typography, spacing, icons,
+/// and radii crisply as pure GPU vectors.
+#[inline]
+pub fn s(design_px: f32) -> Rems {
+    rems(design_px / 16.0)
+}
+
+/// Maps Sling's `BackdropStyle` to GPUI's native `WindowBackgroundAppearance`.
+pub fn gpui_backdrop(style: BackdropStyle) -> WindowBackgroundAppearance {
+    match style {
+        BackdropStyle::Acrylic | BackdropStyle::Blur => WindowBackgroundAppearance::Blurred,
+        BackdropStyle::Mica => WindowBackgroundAppearance::MicaBackdrop,
+        BackdropStyle::MicaAlt => WindowBackgroundAppearance::MicaAltBackdrop,
+        BackdropStyle::Solid => WindowBackgroundAppearance::Opaque,
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct BadgeColors {
@@ -57,42 +87,42 @@ impl Palette {
         Self {
             is_dark: true,
             shell_bg: rgba(0x0D0F14EB).into(),
-            shell_border: rgba(0xFFFFFF1C).into(),
-            top_sheen_start: rgba(0xFFFFFF0B).into(),
+            shell_border: rgba(0xFFFFFF24).into(),
+            top_sheen_start: rgba(0xFFFFFF0D).into(),
             top_sheen_end: rgba(0xFFFFFF00).into(),
-            divider: rgba(0xFFFFFF10).into(),
-            sub_bar_bg: rgba(0xFFFFFF04).into(),
+            divider: rgba(0xFFFFFF12).into(),
+            sub_bar_bg: rgba(0xFFFFFF05).into(),
             inspector_bg: rgba(0x090A0E6B).into(),
             footer_bg: rgba(0x090A0E85).into(),
             popover_bg: rgba(0x141720FA).into(),
-            popover_border: rgba(0xFFFFFF22).into(),
+            popover_border: rgba(0xFFFFFF26).into(),
 
             text_primary: rgba(0xF3F4F6FF).into(),
             text_secondary: rgba(0xA1A7B5FF).into(),
-            text_muted: rgba(0x6D7485FF).into(),
-            text_faint: rgba(0x4C5262FF).into(),
+            text_muted: rgba(0x757D8FFF).into(),
+            text_faint: rgba(0x52596AFF).into(),
 
             accent: rgba(0x6E7BF2FF).into(),
-            accent_soft: rgba(0x6E7BF222).into(),
-            accent_border: rgba(0x6E7BF24D).into(),
+            accent_soft: rgba(0x6E7BF224).into(),
+            accent_border: rgba(0x6E7BF252).into(),
             accent_text: rgba(0x9BA6FFFF).into(),
 
-            row_selected_bg: rgba(0xFFFFFF0F).into(),
-            row_selected_border: rgba(0xFFFFFF17).into(),
-            row_hover_bg: rgba(0xFFFFFF07).into(),
+            row_selected_bg: rgba(0xFFFFFF12).into(),
+            row_selected_border: rgba(0xFFFFFF1C).into(),
+            row_hover_bg: rgba(0xFFFFFF09).into(),
 
-            pill_active_bg: rgba(0xFFFFFF13).into(),
-            pill_active_border: rgba(0xFFFFFF1D).into(),
-            pill_hover_bg: rgba(0xFFFFFF09).into(),
+            pill_active_bg: rgba(0xFFFFFF16).into(),
+            pill_active_border: rgba(0xFFFFFF22).into(),
+            pill_hover_bg: rgba(0xFFFFFF0B).into(),
 
-            kbd_bg: rgba(0xFFFFFF0D).into(),
-            kbd_border: rgba(0xFFFFFF1D).into(),
+            kbd_bg: rgba(0xFFFFFF0F).into(),
+            kbd_border: rgba(0xFFFFFF20).into(),
             kbd_text: rgba(0xB4BAC8FF).into(),
 
-            card_bg: rgba(0xFFFFFF07).into(),
-            card_border: rgba(0xFFFFFF12).into(),
+            card_bg: rgba(0xFFFFFF0A).into(),
+            card_border: rgba(0xFFFFFF15).into(),
             success: rgba(0x34D399FF).into(),
-            success_bg: rgba(0x10B98122).into(),
+            success_bg: rgba(0x10B98124).into(),
             danger: rgba(0xF87171FF).into(),
         }
     }
@@ -101,15 +131,15 @@ impl Palette {
         Self {
             is_dark: false,
             shell_bg: rgba(0xFAFAFCF2).into(),
-            shell_border: rgba(0x0F172A1C).into(),
+            shell_border: rgba(0x0F172A1E).into(),
             top_sheen_start: rgba(0xFFFFFFCC).into(),
             top_sheen_end: rgba(0xFFFFFF00).into(),
-            divider: rgba(0x0F172A12).into(),
-            sub_bar_bg: rgba(0x0F172A06).into(),
+            divider: rgba(0x0F172A14).into(),
+            sub_bar_bg: rgba(0x0F172A07).into(),
             inspector_bg: rgba(0xF1F3F7A8).into(),
             footer_bg: rgba(0xF3F5F9CC).into(),
             popover_bg: rgba(0xFFFFFFFA).into(),
-            popover_border: rgba(0x0F172A1F).into(),
+            popover_border: rgba(0x0F172A22).into(),
 
             text_primary: rgba(0x111827FF).into(),
             text_secondary: rgba(0x4B5563FF).into(),
@@ -118,31 +148,60 @@ impl Palette {
 
             accent: rgba(0x5E6AD2FF).into(),
             accent_soft: rgba(0x5E6AD21A).into(),
-            accent_border: rgba(0x5E6AD240).into(),
+            accent_border: rgba(0x5E6AD244).into(),
             accent_text: rgba(0x4F46E5FF).into(),
 
-            row_selected_bg: rgba(0x5E6AD214).into(),
-            row_selected_border: rgba(0x5E6AD233).into(),
-            row_hover_bg: rgba(0x0F172A08).into(),
+            row_selected_bg: rgba(0x5E6AD216).into(),
+            row_selected_border: rgba(0x5E6AD238).into(),
+            row_hover_bg: rgba(0x0F172A0A).into(),
 
             pill_active_bg: rgba(0xFFFFFFFF).into(),
-            pill_active_border: rgba(0x0F172A1A).into(),
-            pill_hover_bg: rgba(0x0F172A0A).into(),
+            pill_active_border: rgba(0x0F172A1D).into(),
+            pill_hover_bg: rgba(0x0F172A0C).into(),
 
             kbd_bg: rgba(0xFFFFFFFF).into(),
-            kbd_border: rgba(0x0F172A1E).into(),
+            kbd_border: rgba(0x0F172A20).into(),
             kbd_text: rgba(0x4B5563FF).into(),
 
-            card_bg: rgba(0xFFFFFFFF).into(),
-            card_border: rgba(0x0F172A12).into(),
+            card_bg: rgba(0xFFFFFFCC).into(),
+            card_border: rgba(0x0F172A14).into(),
             success: rgba(0x059669FF).into(),
-            success_bg: rgba(0x10B9811A).into(),
+            success_bg: rgba(0x10B9811C).into(),
             danger: rgba(0xDC2626FF).into(),
         }
     }
 
     pub fn for_mode(dark: bool) -> Self {
         if dark { Self::dark() } else { Self::light() }
+    }
+
+    /// Computes a glass-aware palette whose background alpha tracks the selected
+    /// Windows backdrop material and user opacity while keeping text high-contrast.
+    pub fn for_appearance(dark: bool, backdrop: BackdropStyle, opacity: f32) -> Self {
+        let mut p = Self::for_mode(dark);
+        let clamped = opacity.clamp(0.45, 1.0);
+        match backdrop {
+            BackdropStyle::Solid => {
+                p.shell_bg.a = 1.0;
+                p.inspector_bg.a = 1.0;
+                p.footer_bg.a = 1.0;
+                p.popover_bg.a = 1.0;
+            }
+            BackdropStyle::Mica | BackdropStyle::MicaAlt => {
+                // Mica/MicaAlt already paints a rich desktop tint; keep GPUI tint lighter
+                // so the system wallpaper texture remains clearly visible.
+                let mica_alpha = (clamped * 0.72).clamp(0.32, 0.90);
+                p.shell_bg.a = mica_alpha;
+                p.inspector_bg.a = (mica_alpha * 0.55).clamp(0.24, 0.85);
+                p.footer_bg.a = (mica_alpha * 0.70).clamp(0.30, 0.90);
+            }
+            BackdropStyle::Acrylic | BackdropStyle::Blur => {
+                p.shell_bg.a = clamped;
+                p.inspector_bg.a = (clamped * 0.58).clamp(0.28, 0.92);
+                p.footer_bg.a = (clamped * 0.74).clamp(0.35, 0.95);
+            }
+        }
+        p
     }
 
     pub fn source_badge(&self, kind: SourceKind) -> BadgeColors {

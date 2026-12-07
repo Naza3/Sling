@@ -5,14 +5,13 @@ use gpui_kit::{
     component::{Icon, Sizable as _, h_flex, input::Input},
     div,
     prelude::FluentBuilder as _,
-    px,
 };
 use sling_core::ViewMode;
 
 use super::SlingLauncher;
 use crate::{
     model::FilterTab,
-    theme::Palette,
+    theme::{Palette, s},
     widgets::{footer_hint, kbd_cap},
 };
 
@@ -25,11 +24,11 @@ impl SlingLauncher {
     ) -> impl IntoElement + use<> {
         h_flex()
             .id("drag-header")
-            .h(px(56.0))
+            .h(s(56.0))
             .w_full()
             .flex_none()
-            .px(px(16.0))
-            .gap(px(10.0))
+            .px(s(16.0))
+            .gap(s(10.0))
             .items_center()
             .bg(p.top_sheen())
             .border_b_1()
@@ -42,8 +41,8 @@ impl SlingLauncher {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(26.0))
-                    .rounded(px(7.0))
+                    .size(s(26.0))
+                    .rounded(s(7.0))
                     .bg(p.accent_soft)
                     .border_1()
                     .border_color(p.accent_border)
@@ -53,7 +52,7 @@ impl SlingLauncher {
                         } else {
                             IconName::Search
                         })
-                        .size(px(14.0))
+                        .size(s(14.0))
                         .text_color(p.accent_text),
                     ),
             )
@@ -78,7 +77,7 @@ impl SlingLauncher {
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(s(4.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -131,8 +130,8 @@ impl SlingLauncher {
                         IconName::X,
                         false,
                         p,
-                        cx.listener(|this, _, _, _| {
-                            (this.callbacks.on_hide)();
+                        cx.listener(|this, _, _, cx| {
+                            this.dismiss_or_quit(cx);
                         }),
                     )),
             )
@@ -144,10 +143,10 @@ impl SlingLauncher {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         h_flex()
-            .h(px(38.0))
+            .h(s(38.0))
             .w_full()
             .flex_none()
-            .px(px(14.0))
+            .px(s(14.0))
             .items_center()
             .justify_between()
             .bg(p.sub_bar_bg)
@@ -156,25 +155,25 @@ impl SlingLauncher {
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(s(4.0))
                     .children(FilterTab::ALL.into_iter().map(|tab| {
                         let active = self.filter == tab;
                         let count = self.count_for(tab);
                         let hover_bg = p.pill_hover_bg;
                         h_flex()
                             .id(("tab", tab as usize))
-                            .h(px(24.0))
-                            .px(px(9.0))
-                            .rounded(px(6.0))
+                            .h(s(24.0))
+                            .px(s(9.0))
+                            .rounded(s(6.0))
                             .items_center()
-                            .gap(px(5.0))
+                            .gap(s(5.0))
                             .cursor_pointer()
                             .when(active, |this| {
                                 this.bg(p.pill_active_bg)
                                     .border_1()
                                     .border_color(p.pill_active_border)
                             })
-                            .when(!active, |this| this.hover(move |s| s.bg(hover_bg)))
+                            .when(!active, |this| this.hover(move |st| st.bg(hover_bg)))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.filter = tab;
                                 this.selected_idx = 0;
@@ -184,13 +183,13 @@ impl SlingLauncher {
                             }))
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(s(11.5))
                                     .text_color(if active { p.text_primary } else { p.text_muted })
                                     .child(tab.label()),
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(s(10.0))
                                     .text_color(if active { p.accent_text } else { p.text_faint })
                                     .child(count.to_string()),
                             )
@@ -200,19 +199,15 @@ impl SlingLauncher {
                 h_flex()
                     .id("portable-summary-trigger")
                     .items_center()
-                    .gap(px(5.0))
+                    .gap(s(5.0))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_settings(window, cx);
                     }))
-                    .child(
-                        Icon::new(IconName::Usb)
-                            .size(px(11.5))
-                            .text_color(p.success),
-                    )
+                    .child(Icon::new(IconName::Usb).size(s(11.5)).text_color(p.success))
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(s(10.5))
                             .text_color(p.text_muted)
                             .child(self.portable_root_label.clone()),
                     ),
@@ -236,10 +231,10 @@ impl SlingLauncher {
         };
 
         h_flex()
-            .h(px(38.0))
+            .h(s(38.0))
             .w_full()
             .flex_none()
-            .px(px(14.0))
+            .px(s(14.0))
             .items_center()
             .justify_between()
             .bg(p.footer_bg)
@@ -248,13 +243,13 @@ impl SlingLauncher {
             .child(match &self.status_toast {
                 Some((msg, is_ok)) => h_flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(s(6.0))
                     .min_w_0()
                     .flex_1()
-                    .mr(px(12.0))
-                    .px(px(7.0))
-                    .py(px(2.5))
-                    .rounded(px(6.0))
+                    .mr(s(12.0))
+                    .px(s(7.0))
+                    .py(s(2.5))
+                    .rounded(s(6.0))
                     .when(*is_ok, |this| this.bg(p.success_bg))
                     .when(!*is_ok, |this| this.bg(p.accent_soft))
                     .child(
@@ -263,7 +258,7 @@ impl SlingLauncher {
                         } else {
                             IconName::Sparkles
                         })
-                        .size(px(12.5))
+                        .size(s(12.5))
                         .text_color(if *is_ok {
                             p.success
                         } else {
@@ -273,21 +268,21 @@ impl SlingLauncher {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(11.0))
+                            .text_size(s(11.0))
                             .text_color(if *is_ok { p.success } else { p.text_secondary })
                             .child(msg.clone()),
                     ),
                 None => h_flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(s(6.0))
                     .child(
                         Icon::new(IconName::Rocket)
-                            .size(px(12.5))
+                            .size(s(12.5))
                             .text_color(p.accent_text),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(s(11.0))
                             .text_color(p.text_muted)
                             .child(footer_status),
                     ),
@@ -295,7 +290,7 @@ impl SlingLauncher {
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(s(10.0))
                     .flex_none()
                     .child(footer_hint("↑↓", "选择", p))
                     .child(footer_hint("Tab", "筛选", p))
@@ -313,13 +308,13 @@ impl SlingLauncher {
                         h_flex()
                             .id("footer-actions-btn")
                             .items_center()
-                            .gap(px(5.0))
-                            .px(px(7.0))
-                            .py(px(3.0))
-                            .rounded(px(6.0))
+                            .gap(s(5.0))
+                            .px(s(7.0))
+                            .py(s(3.0))
+                            .rounded(s(6.0))
                             .cursor_pointer()
                             .when(self.show_actions, |this| this.bg(p.accent_soft))
-                            .hover(move |s| s.bg(p.pill_hover_bg))
+                            .hover(move |st| st.bg(p.pill_hover_bg))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_actions = !this.show_actions;
                                 this.action_idx = 0;
@@ -327,7 +322,7 @@ impl SlingLauncher {
                             }))
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(s(11.0))
                                     .text_color(if self.show_actions {
                                         p.accent_text
                                     } else {
@@ -355,17 +350,17 @@ impl SlingLauncher {
             .flex()
             .items_center()
             .justify_center()
-            .size(px(26.0))
-            .rounded(px(6.0))
+            .size(s(26.0))
+            .rounded(s(6.0))
             .cursor_pointer()
             .when(active, |this| {
                 this.bg(p.accent_soft)
                     .border_1()
                     .border_color(p.accent_border)
             })
-            .when(!active, |this| this.hover(move |s| s.bg(hover_bg)))
+            .when(!active, |this| this.hover(move |st| st.bg(hover_bg)))
             .on_click(on_click)
-            .child(Icon::new(icon).size(px(14.0)).text_color(if active {
+            .child(Icon::new(icon).size(s(14.0)).text_color(if active {
                 p.accent_text
             } else {
                 p.text_muted

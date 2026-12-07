@@ -12,7 +12,7 @@ use sling_core::SourceKind;
 use crate::{
     launcher::SlingLauncher,
     model::{ActionEntry, AppActionKind, UiItem},
-    theme::Palette,
+    theme::{Palette, s},
     widgets::{app_icon_view, flag_chip, kbd_cap, meta_row, source_badge},
 };
 
@@ -23,7 +23,7 @@ pub fn render_inspector(
 ) -> impl IntoElement {
     let Some(item) = item else {
         return v_flex()
-            .w(px(252.0))
+            .w(s(252.0))
             .h_full()
             .flex_none()
             .bg(p.inspector_bg)
@@ -31,16 +31,16 @@ pub fn render_inspector(
             .border_color(p.divider)
             .items_center()
             .justify_center()
-            .p(px(20.0))
-            .gap(px(8.0))
+            .p(s(20.0))
+            .gap(s(8.0))
             .child(
                 Icon::new(IconName::Sparkles)
-                    .size(px(22.0))
+                    .size(s(22.0))
                     .text_color(p.text_faint),
             )
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(s(12.0))
                     .text_color(p.text_muted)
                     .child("选择条目查看详情"),
             );
@@ -48,52 +48,52 @@ pub fn render_inspector(
 
     let usage_ratio = ((item.launches as f32) / 50.0).clamp(0.08, 1.0);
     let pinned = item.pinned;
-    let pe_summary = item.score.as_ref().map(|s| {
+    let pe_summary = item.score.as_ref().map(|sc| {
         format!(
             "PE 启发式得分 {} (GUI {:+} · 图标 {:+} · 命名 {:+} · 层级 {:+})",
-            s.total(),
-            s.pe_gui_points,
-            s.icon_points,
-            s.name_affinity_points,
-            s.depth_points
+            sc.total(),
+            sc.pe_gui_points,
+            sc.icon_points,
+            sc.name_affinity_points,
+            sc.depth_points
         )
     });
 
     v_flex()
-        .w(px(252.0))
+        .w(s(252.0))
         .h_full()
         .flex_none()
         .bg(p.inspector_bg)
         .border_l_1()
         .border_color(p.divider)
-        .p(px(14.0))
-        .gap(px(12.0))
+        .p(s(14.0))
+        .gap(s(12.0))
         .justify_between()
         .child(
             v_flex()
-                .gap(px(12.0))
+                .gap(s(12.0))
                 .child(
                     h_flex()
-                        .gap(px(11.0))
+                        .gap(s(11.0))
                         .items_center()
                         .child(app_icon_view(
                             item.icon_path.as_ref(),
                             item.icon,
                             item.gradient,
-                            px(42.0),
-                            px(20.0),
-                            px(11.0),
+                            s(42.0),
+                            s(20.0),
+                            s(11.0),
                         ))
                         .child(
                             v_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .gap(px(4.0))
+                                .gap(s(4.0))
                                 .child(
                                     div()
                                         .w_full()
                                         .truncate()
-                                        .text_size(px(13.5))
+                                        .text_size(s(13.5))
                                         .font_semibold()
                                         .text_color(p.text_primary)
                                         .child(item.name.clone()),
@@ -101,12 +101,12 @@ pub fn render_inspector(
                                 .child(
                                     h_flex()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(s(6.0))
                                         .child(source_badge(item.source, p))
                                         .when(item.version != "—", |this| {
                                             this.child(
                                                 div()
-                                                    .text_size(px(10.5))
+                                                    .text_size(s(10.5))
                                                     .text_color(p.text_muted)
                                                     .child(format!("v{}", item.version)),
                                             )
@@ -116,15 +116,15 @@ pub fn render_inspector(
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
-                        .line_height(px(17.0))
+                        .text_size(s(11.5))
+                        .line_height(s(17.0))
                         .text_color(p.text_secondary)
                         .child(item.description.clone()),
                 )
                 .child(div().h(px(1.0)).w_full().bg(p.divider))
                 .child(
                     v_flex()
-                        .gap(px(9.0))
+                        .gap(s(9.0))
                         .child(meta_row(
                             "来源 / 分类",
                             format!("{} · {}", item.source.label_zh(), item.category),
@@ -143,22 +143,22 @@ pub fn render_inspector(
                 .when_some(pe_summary, |this, summary| {
                     this.child(
                         div()
-                            .p(px(8.0))
-                            .rounded(px(7.0))
+                            .p(s(8.0))
+                            .rounded(s(7.0))
                             .bg(p.card_bg)
                             .border_1()
                             .border_color(p.card_border)
-                            .text_size(px(10.5))
-                            .line_height(px(15.0))
+                            .text_size(s(10.5))
+                            .line_height(s(15.0))
                             .text_color(p.text_secondary)
                             .child(summary),
                     )
                 })
                 .child(
                     v_flex()
-                        .gap(px(5.0))
-                        .p(px(9.0))
-                        .rounded(px(8.0))
+                        .gap(s(5.0))
+                        .p(s(9.0))
+                        .rounded(s(8.0))
                         .bg(p.card_bg)
                         .border_1()
                         .border_color(p.card_border)
@@ -168,23 +168,19 @@ pub fn render_inspector(
                                 .items_center()
                                 .child(
                                     div()
-                                        .text_size(px(10.5))
+                                        .text_size(s(10.5))
                                         .text_color(p.text_muted)
                                         .child("Frecency 热度"),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(p.text_secondary)
-                                        .child(format!(
-                                            "{} 次 · {}",
-                                            item.launches, item.last_used
-                                        )),
+                                    div().text_size(s(10.5)).text_color(p.text_secondary).child(
+                                        format!("{} 次 · {}", item.launches, item.last_used),
+                                    ),
                                 ),
                         )
                         .child(
                             div()
-                                .h(px(4.0))
+                                .h(s(4.0))
                                 .w_full()
                                 .rounded_full()
                                 .bg(p.divider)
@@ -201,7 +197,7 @@ pub fn render_inspector(
                 .child(
                     h_flex()
                         .flex_wrap()
-                        .gap(px(5.0))
+                        .gap(s(5.0))
                         .when(item.score.is_some(), |this| {
                             this.child(flag_chip("PE GUI 校验", p))
                         })
@@ -215,7 +211,7 @@ pub fn render_inspector(
         )
         .child(
             h_flex()
-                .gap(px(6.0))
+                .gap(s(6.0))
                 .child(inspector_btn(
                     "insp-launch",
                     IconName::Play,
@@ -279,17 +275,17 @@ fn inspector_btn(
         .flex_1()
         .items_center()
         .justify_center()
-        .gap(px(5.0))
-        .h(px(28.0))
-        .rounded(px(7.0))
+        .gap(s(5.0))
+        .h(s(28.0))
+        .rounded(s(7.0))
         .bg(bg)
         .border_1()
         .border_color(border)
         .cursor_pointer()
-        .hover(move |s| s.bg(hover))
+        .hover(move |st| st.bg(hover))
         .on_click(on_click)
-        .child(Icon::new(icon).size(px(12.0)).text_color(text))
-        .child(div().text_size(px(11.0)).text_color(text).child(label))
+        .child(Icon::new(icon).size(s(12.0)).text_color(text))
+        .child(div().text_size(s(11.0)).text_color(text).child(label))
 }
 
 pub fn render_actions_popover(
@@ -311,28 +307,28 @@ pub fn render_actions_popover(
         .id("actions-popover")
         .test_support()
         .absolute()
-        .right(px(12.0))
-        .bottom(px(46.0))
-        .w(px(262.0))
-        .rounded(px(11.0))
+        .right(s(12.0))
+        .bottom(s(46.0))
+        .w(s(262.0))
+        .rounded(s(11.0))
         .bg(p.popover_bg)
         .border_1()
         .border_color(p.popover_border)
         .shadow(vec![shadow])
-        .p(px(6.0))
-        .gap(px(2.0))
+        .p(s(6.0))
+        .gap(s(2.0))
         .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
         .child(
             h_flex()
-                .px(px(8.0))
-                .py(px(5.0))
+                .px(s(8.0))
+                .py(s(5.0))
                 .justify_between()
                 .items_center()
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(s(10.5))
                         .font_semibold()
                         .text_color(p.text_muted)
                         .truncate()
@@ -340,7 +336,7 @@ pub fn render_actions_popover(
                 )
                 .child(kbd_cap("Esc", p)),
         )
-        .child(div().h(px(1.0)).w_full().bg(p.divider).my(px(2.0)))
+        .child(div().h(px(1.0)).w_full().bg(p.divider).my(s(2.0)))
         .children(actions.iter().enumerate().map(|(ix, act)| {
             let active = ix == selected_idx;
             let kind = act.kind;
@@ -356,9 +352,9 @@ pub fn render_actions_popover(
             h_flex()
                 .id(("act-row", ix))
                 .w_full()
-                .h(px(32.0))
-                .px(px(8.0))
-                .rounded(px(7.0))
+                .h(s(32.0))
+                .px(s(8.0))
+                .rounded(s(7.0))
                 .items_center()
                 .justify_between()
                 .cursor_pointer()
@@ -367,7 +363,7 @@ pub fn render_actions_popover(
                         .border_1()
                         .border_color(p.row_selected_border)
                 })
-                .when(!active, |this| this.hover(move |s| s.bg(hover_bg)))
+                .when(!active, |this| this.hover(move |st| st.bg(hover_bg)))
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     if *hovered {
                         this.set_action_index(ix, cx);
@@ -379,11 +375,11 @@ pub fn render_actions_popover(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .child(Icon::new(act.icon).size(px(13.5)).text_color(fg))
+                        .gap(s(8.0))
+                        .child(Icon::new(act.icon).size(s(13.5)).text_color(fg))
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(s(12.0))
                                 .text_color(fg)
                                 .child(act.label.clone()),
                         ),

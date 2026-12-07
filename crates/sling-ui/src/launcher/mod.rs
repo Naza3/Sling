@@ -1,4 +1,5 @@
 mod actions;
+mod appearance_ops;
 mod chrome;
 mod list_view;
 mod query;
@@ -13,8 +14,9 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, KeyBinding, ScrollHandle,
     SharedString, Subscription, Window, actions,
     component::input::{InputEvent, InputState},
+    px,
 };
-use sling_core::{AppExecutor, AppId, ThemePreference, ViewMode};
+use sling_core::{AppExecutor, AppId, BackdropStyle, ResidencyMode, ThemePreference, ViewMode};
 use sling_engine::{IndexSnapshot, SlingEngine};
 
 use crate::{
@@ -43,6 +45,9 @@ actions!(
         OpenSettings,
         TogglePin,
         ToggleTheme,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
         EditMetadata,
         OpenFolderAction,
         HideAppAction,
@@ -68,6 +73,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-g", ToggleGrid, Some("SlingLauncher")),
         KeyBinding::new("ctrl-,", OpenSettings, Some("SlingLauncher")),
         KeyBinding::new("ctrl-t", ToggleTheme, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-=", ZoomIn, Some("SlingLauncher")),
+        KeyBinding::new("ctrl--", ZoomOut, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-0", ZoomReset, Some("SlingLauncher")),
         KeyBinding::new("tab", NextFilter, Some("SlingLauncher")),
         KeyBinding::new("shift-tab", PrevFilter, Some("SlingLauncher")),
         KeyBinding::new("enter", ConfirmItem, Some("SlingLauncher")),
@@ -82,11 +90,19 @@ pub type VolumeSerialResolver = Arc<dyn Fn(&Path) -> Option<String> + Send + Syn
 /// Dynamic directory watcher hook injected by `apps/sling`.
 pub type WatchDirCallback = Arc<dyn Fn(&Path) + Send + Sync>;
 
+/// Backdrop material sync callback (`(backdrop_style, dark_mode)`) injected by `apps/sling`.
+pub type BackdropChangeCallback = Arc<dyn Fn(BackdropStyle, bool) + Send + Sync>;
+
+/// Residency mode switch callback injected by `apps/sling`.
+pub type ResidencyChangeCallback = Arc<dyn Fn(ResidencyMode) + Send + Sync>;
+
 /// Host callbacks injected by `apps/sling` (keeps `sling-ui` decoupled from `sling-win`).
 pub struct LauncherCallbacks {
     pub on_rescan: Arc<dyn Fn() + Send + Sync>,
     pub on_hide: Arc<dyn Fn() + Send + Sync>,
     pub on_hotkey_change: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub on_backdrop_change: BackdropChangeCallback,
+    pub on_residency_change: ResidencyChangeCallback,
     pub is_autostart_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
     pub set_autostart_enabled: Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
     pub resolve_volume_serial: VolumeSerialResolver,
@@ -99,6 +115,8 @@ impl Default for LauncherCallbacks {
             on_rescan: Arc::new(|| {}),
             on_hide: Arc::new(|| {}),
             on_hotkey_change: Arc::new(|_| true),
+            on_backdrop_change: Arc::new(|_, _| {}),
+            on_residency_change: Arc::new(|_| {}),
             is_autostart_enabled: Arc::new(|| false),
             set_autostart_enabled: Arc::new(|_| Ok(())),
             resolve_volume_serial: Arc::new(|_| None),
@@ -138,6 +156,10 @@ pub struct SlingLauncher {
     metadata_editor: Option<MetadataEditorState>,
     settings_modal: Option<SettingsModalState>,
     dark_mode: bool,
+    ui_scale_percent: u16,
+    backdrop: BackdropStyle,
+    window_opacity_percent: u8,
+    residency_mode: ResidencyMode,
     autostart_enabled: bool,
     status_toast: Option<(SharedString, bool)>,
     _subscriptions: Vec<Subscription>,
@@ -151,6 +173,11 @@ impl SlingLauncher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let snapshot = engine.snapshot();
+        let cfg = engine.config();
+        let ui_scale_percent = cfg.ui_scale_percent.clamp(75, 150);
+        window.set_rem_size(px(16.0 * (f32::from(ui_scale_percent) / 100.0)));
+
         let search_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("搜索程序、拼音首字母 (如 wyy / suoping)、别名或算式 (128 * 4)...")
@@ -174,18 +201,16 @@ impl SlingLauncher {
             },
         );
 
-        let blur_sub = cx.observe_window_activation(window, |this, window, _cx| {
+        let blur_sub = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active()
                 && this.metadata_editor.is_none()
                 && this.settings_modal.is_none()
             {
                 this.show_actions = false;
-                (this.callbacks.on_hide)();
+                this.dismiss_or_quit(cx);
             }
         });
 
-        let snapshot = engine.snapshot();
-        let cfg = engine.config();
         let portable_root_label = format_root_summary(&cfg);
         let (items, id_to_idx) = project_items(&snapshot, &engine);
 
@@ -211,6 +236,10 @@ impl SlingLauncher {
             metadata_editor: None,
             settings_modal: None,
             dark_mode: cfg.theme != ThemePreference::Light,
+            ui_scale_percent,
+            backdrop: cfg.backdrop,
+            window_opacity_percent: cfg.window_opacity_percent.clamp(45, 100),
+            residency_mode: cfg.residency_mode,
             autostart_enabled: cfg.launch_at_startup,
             status_toast: None,
             _subscriptions: vec![sub, blur_sub],
@@ -241,6 +270,20 @@ impl SlingLauncher {
         self.view_mode
     }
 
+    pub(super) fn persist_config_change(
+        &self,
+        mutate: impl FnOnce(&mut sling_core::SlingConfig),
+        cx: &mut Context<Self>,
+    ) {
+        self.engine.update_config_in_memory(mutate);
+        let engine = Arc::clone(&self.engine);
+        cx.background_executor()
+            .spawn(async move {
+                let _ = engine.flush_config();
+            })
+            .detach();
+    }
+
     pub fn toggle_view_mode(&mut self, cx: &mut Context<Self>) {
         self.view_mode = match self.view_mode {
             ViewMode::SearchList => ViewMode::CategoryGrid,
@@ -249,24 +292,14 @@ impl SlingLauncher {
         self.show_actions = false;
         self.selected_idx = 0;
         let next_view = self.view_mode;
-        let engine = Arc::clone(&self.engine);
-        cx.background_executor()
-            .spawn(async move {
-                let _ = engine.update_config(|cfg| cfg.default_view = next_view);
-            })
-            .detach();
+        self.persist_config_change(|cfg| cfg.default_view = next_view, cx);
         cx.notify();
     }
 
     pub fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
         self.show_inspector = !self.show_inspector;
         let show = self.show_inspector;
-        let engine = Arc::clone(&self.engine);
-        cx.background_executor()
-            .spawn(async move {
-                let _ = engine.update_config(|cfg| cfg.show_inspector = show);
-            })
-            .detach();
+        self.persist_config_change(|cfg| cfg.show_inspector = show, cx);
         cx.notify();
     }
 

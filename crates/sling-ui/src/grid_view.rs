@@ -7,13 +7,12 @@ use gpui_kit::{
     component::{Icon, StyledExt as _, h_flex, scroll::Scrollbar, v_flex},
     div,
     prelude::FluentBuilder as _,
-    px,
 };
 
 use crate::{
     launcher::SlingLauncher,
     model::{AppActionKind, UiItem},
-    theme::Palette,
+    theme::{Palette, s},
     widgets::app_icon_view,
 };
 
@@ -81,29 +80,29 @@ pub fn render_category_grid(
                 .size_full()
                 .overflow_y_scroll()
                 .track_scroll(scroll_handle)
-                .px(px(14.0))
-                .py(px(12.0))
-                .gap(px(14.0))
+                .px(s(14.0))
+                .py(s(12.0))
+                .gap(s(14.0))
                 .when(sections.is_empty(), |this| {
                     this.child(
                         v_flex()
-                            .py(px(54.0))
+                            .py(s(54.0))
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(s(8.0))
                             .child(
                                 Icon::new(IconName::LayoutGrid)
-                                    .size(px(24.0))
+                                    .size(s(24.0))
                                     .text_color(p.text_faint),
                             )
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(s(13.0))
                                     .text_color(p.text_secondary)
                                     .child("当前筛选下暂无分类卡片"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(s(11.0))
                                     .text_color(p.text_muted)
                                     .child("可将便携软件目录直接拖拽到窗口中收录"),
                             ),
@@ -113,31 +112,31 @@ pub fn render_category_grid(
                     let count = cards.len();
 
                     v_flex()
-                        .gap(px(8.0))
+                        .gap(s(8.0))
                         .w_full()
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(s(6.0))
                                 .child(
                                     div()
-                                        .text_size(px(10.5))
+                                        .text_size(s(10.5))
                                         .font_semibold()
                                         .text_color(p.text_muted)
                                         .child(title),
                                 )
                                 .child(
                                     div()
-                                        .px(px(5.0))
-                                        .py(px(1.0))
-                                        .rounded(px(999.0))
+                                        .px(s(5.0))
+                                        .py(s(1.0))
+                                        .rounded_full()
                                         .bg(p.card_bg)
-                                        .text_size(px(9.5))
+                                        .text_size(s(9.5))
                                         .text_color(p.text_faint)
                                         .child(count.to_string()),
                                 ),
                         )
-                        .child(h_flex().flex_wrap().gap(px(8.0)).w_full().children(
+                        .child(h_flex().flex_wrap().gap(s(8.0)).w_full().children(
                             cards.into_iter().map(|(item_idx, sel_ix)| {
                                 let item = &items[item_idx];
                                 let selected = sel_ix == selected_idx;
@@ -147,10 +146,10 @@ pub fn render_category_grid(
                                 v_flex()
                                     .id(SharedString::from(format!("grid-{}", item.id.as_str())))
                                     .test_support()
-                                    .w(px(118.0))
-                                    .h(px(84.0))
-                                    .p(px(9.0))
-                                    .rounded(px(10.0))
+                                    .w(s(118.0))
+                                    .h(s(84.0))
+                                    .p(s(9.0))
+                                    .rounded(s(10.0))
                                     .items_center()
                                     .justify_between()
                                     .cursor_pointer()
@@ -165,7 +164,7 @@ pub fn render_category_grid(
                                     } else {
                                         p.card_border
                                     })
-                                    .when(!selected, |this| this.hover(move |s| s.bg(hover_bg)))
+                                    .when(!selected, |this| this.hover(move |st| st.bg(hover_bg)))
                                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                                         if *hovered {
                                             this.select_index(sel_ix, cx);
@@ -180,32 +179,29 @@ pub fn render_category_grid(
                                             .w_full()
                                             .justify_between()
                                             .items_start()
-                                            .child(div().size(px(6.0)).rounded_full().bg(badge.dot))
+                                            .child(div().size(s(6.0)).rounded_full().bg(badge.dot))
                                             .child(app_icon_view(
                                                 item.icon_path.as_ref(),
                                                 item.icon,
                                                 item.gradient,
-                                                px(34.0),
-                                                px(17.0),
-                                                px(9.0),
+                                                s(34.0),
+                                                s(17.0),
+                                                s(9.0),
                                             ))
-                                            .child(div().size(px(10.0)).when(
-                                                item.pinned,
-                                                |this| {
-                                                    this.child(
-                                                        Icon::new(IconName::Pin)
-                                                            .size(px(10.0))
-                                                            .text_color(p.accent_text),
-                                                    )
-                                                },
-                                            )),
+                                            .child(div().size(s(10.0)).when(item.pinned, |this| {
+                                                this.child(
+                                                    Icon::new(IconName::Pin)
+                                                        .size(s(10.0))
+                                                        .text_color(p.accent_text),
+                                                )
+                                            })),
                                     )
                                     .child(
                                         div()
                                             .w_full()
                                             .text_center()
                                             .truncate()
-                                            .text_size(px(11.0))
+                                            .text_size(s(11.0))
                                             .font_medium()
                                             .text_color(if selected {
                                                 p.text_primary
@@ -219,21 +215,21 @@ pub fn render_category_grid(
                 }))
                 .child(
                     h_flex()
-                        .mt(px(4.0))
-                        .px(px(10.0))
-                        .py(px(7.0))
-                        .rounded(px(8.0))
+                        .mt(s(4.0))
+                        .px(s(10.0))
+                        .py(s(7.0))
+                        .rounded(s(8.0))
                         .bg(p.card_bg)
                         .border_1()
                         .border_color(p.card_border)
                         .items_center()
-                        .gap(px(7.0))
+                        .gap(s(7.0))
                         .child(
                             Icon::new(IconName::FolderPlus)
-                                .size(px(13.0))
+                                .size(s(13.0))
                                 .text_color(p.accent_text),
                         )
-                        .child(div().text_size(px(11.0)).text_color(p.text_muted).child(
+                        .child(div().text_size(s(11.0)).text_color(p.text_muted).child(
                             "提示：直接将便携软件目录或 .exe 拖入窗口，即可一键收录并自动扫描",
                         )),
                 ),

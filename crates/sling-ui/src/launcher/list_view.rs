@@ -5,13 +5,12 @@ use gpui_kit::{
     component::{Icon, StyledExt as _, h_flex, scroll::Scrollbar, v_flex},
     div,
     prelude::FluentBuilder as _,
-    px,
 };
 
 use super::{ListRow, SlingLauncher};
 use crate::{
     model::AppActionKind,
-    theme::Palette,
+    theme::{Palette, s},
     widgets::{app_icon_view, app_squircle, highlighted_label, kbd_cap, source_badge},
 };
 
@@ -38,36 +37,33 @@ impl SlingLauncher {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
-                    .px(px(8.0))
-                    .py(px(8.0))
-                    .gap(px(2.0))
+                    .px(s(8.0))
+                    .py(s(8.0))
+                    .gap(s(2.0))
                     .when_some(calc_result.clone(), |this, ans| {
                         this.child(self.render_calc_card(query, &ans, p, cx))
                     })
                     .when(rows.is_empty() && calc_result.is_none(), |this| {
                         this.child(
                             v_flex()
-                                .py(px(54.0))
+                                .py(s(54.0))
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(s(8.0))
                                 .child(
                                     Icon::new(IconName::Search)
-                                        .size(px(24.0))
+                                        .size(s(24.0))
                                         .text_color(p.text_faint),
                                 )
+                                .child(div().text_size(s(13.0)).text_color(p.text_secondary).child(
+                                    if self.is_scanning {
+                                        "正在后台扫描本机程序与便携目录..."
+                                    } else {
+                                        "未找到匹配的程序或便携包"
+                                    },
+                                ))
                                 .child(
                                     div()
-                                        .text_size(px(13.0))
-                                        .text_color(p.text_secondary)
-                                        .child(if self.is_scanning {
-                                            "正在后台扫描本机程序与便携目录..."
-                                        } else {
-                                            "未找到匹配的程序或便携包"
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
+                                        .text_size(s(11.0))
                                         .text_color(p.text_muted)
                                         .child("支持模糊匹配与中文拼音首字母，按 Esc 清空"),
                                 ),
@@ -77,10 +73,10 @@ impl SlingLauncher {
                         match row {
                             ListRow::Heading(title) => div()
                                 .id(("heading", row_ix))
-                                .px(px(10.0))
-                                .pt(px(if row_ix == 0 { 2.0 } else { 10.0 }))
-                                .pb(px(4.0))
-                                .text_size(px(10.0))
+                                .px(s(10.0))
+                                .pt(s(if row_ix == 0 { 2.0 } else { 10.0 }))
+                                .pb(s(4.0))
+                                .text_size(s(10.0))
                                 .font_semibold()
                                 .text_color(p.text_muted)
                                 .child(title)
@@ -104,10 +100,10 @@ impl SlingLauncher {
                                     .test_support()
                                     .relative()
                                     .w_full()
-                                    .h(px(46.0))
-                                    .px(px(10.0))
-                                    .gap(px(10.0))
-                                    .rounded(px(8.0))
+                                    .h(s(46.0))
+                                    .px(s(10.0))
+                                    .gap(s(10.0))
+                                    .rounded(s(8.0))
                                     .items_center()
                                     .cursor_pointer()
                                     .border_1()
@@ -117,7 +113,7 @@ impl SlingLauncher {
                                         gpui_kit::transparent_black()
                                     })
                                     .when(selected, |this| this.bg(p.row_selected_bg))
-                                    .when(!selected, |this| this.hover(move |s| s.bg(hover_bg)))
+                                    .when(!selected, |this| this.hover(move |st| st.bg(hover_bg)))
                                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                                         if *hovered && this.selected_idx != selectable_idx {
                                             this.selected_idx = selectable_idx;
@@ -132,11 +128,11 @@ impl SlingLauncher {
                                         this.child(
                                             div()
                                                 .absolute()
-                                                .left(px(0.0))
-                                                .top(px(10.0))
-                                                .bottom(px(10.0))
-                                                .w(px(2.5))
-                                                .rounded_r(px(3.0))
+                                                .left(s(0.0))
+                                                .top(s(10.0))
+                                                .bottom(s(10.0))
+                                                .w(s(2.5))
+                                                .rounded_r(s(3.0))
                                                 .bg(p.accent),
                                         )
                                     })
@@ -144,19 +140,19 @@ impl SlingLauncher {
                                         item.icon_path.as_ref(),
                                         item.icon,
                                         item.gradient,
-                                        px(30.0),
-                                        px(15.0),
-                                        px(8.0),
+                                        s(30.0),
+                                        s(15.0),
+                                        s(8.0),
                                     ))
                                     .child(
                                         v_flex()
                                             .flex_1()
                                             .min_w_0()
-                                            .gap(px(1.5))
+                                            .gap(s(1.5))
                                             .child(
                                                 h_flex()
                                                     .items_center()
-                                                    .gap(px(6.0))
+                                                    .gap(s(6.0))
                                                     .min_w_0()
                                                     .child(highlighted_label(
                                                         &item.name,
@@ -167,7 +163,7 @@ impl SlingLauncher {
                                                     .when(item.pinned, |this| {
                                                         this.child(
                                                             Icon::new(IconName::Pin)
-                                                                .size(px(10.5))
+                                                                .size(s(10.5))
                                                                 .text_color(p.accent_text),
                                                         )
                                                     }),
@@ -176,7 +172,7 @@ impl SlingLauncher {
                                                 div()
                                                     .w_full()
                                                     .truncate()
-                                                    .text_size(px(11.0))
+                                                    .text_size(s(11.0))
                                                     .text_color(p.text_muted)
                                                     .child(item.subtitle.clone()),
                                             ),
@@ -203,10 +199,10 @@ impl SlingLauncher {
             .id("calc-card")
             .test_support()
             .w_full()
-            .mb(px(6.0))
-            .px(px(12.0))
-            .py(px(10.0))
-            .rounded(px(10.0))
+            .mb(s(6.0))
+            .px(s(12.0))
+            .py(s(10.0))
+            .rounded(s(10.0))
             .bg(p.accent_soft)
             .border_1()
             .border_color(p.accent_border)
@@ -221,25 +217,25 @@ impl SlingLauncher {
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(s(10.0))
                     .child(app_squircle(
                         IconName::Calculator,
                         (0x6366F1FF, 0x8B5CF6FF),
-                        px(32.0),
-                        px(16.0),
-                        px(8.0),
+                        s(32.0),
+                        s(16.0),
+                        s(8.0),
                     ))
                     .child(
                         v_flex()
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(s(10.5))
                                     .text_color(p.accent_text)
                                     .child(format!("即时计算 · {expr}")),
                             )
                             .child(
                                 div()
-                                    .text_size(px(18.0))
+                                    .text_size(s(18.0))
                                     .font_semibold()
                                     .text_color(p.text_primary)
                                     .child(format!("= {ans}")),

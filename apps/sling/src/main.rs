@@ -5,7 +5,7 @@ mod runtime;
 use std::sync::{Arc, Mutex};
 
 use gpui_kit::{
-    AppContext as _, Styled as _, WindowBounds, WindowKind, WindowOptions,
+    AppContext as _, Styled as _, TitlebarOptions, WindowBounds, WindowKind, WindowOptions,
     component::{Theme, ThemeMode},
     px, size,
 };
@@ -21,8 +21,8 @@ use sling_ui::{
 };
 use sling_win::{
     DpapiSecretStore, NativeWindowHandle, ShellCommand, SingleInstanceGuard, WinHttpClient,
-    WinShellHost, WindowsPlatform, enumerate_drive_volumes, is_autostart_enabled,
-    set_autostart_enabled, volume_serial_for_path,
+    WinShellHost, WindowsPlatform, enumerate_drive_volumes, init_process_app_identity,
+    is_autostart_enabled, set_autostart_enabled, volume_serial_for_path,
 };
 
 use runtime::{AsyncFlag, AsyncSignalQueue, spawn_icon_warmup};
@@ -48,6 +48,7 @@ fn main() {
         Ok(Some(guard)) => guard,
         Ok(None) | Err(_) => return,
     };
+    init_process_app_identity();
 
     let start_hidden = std::env::args().any(|arg| arg == "--background");
 
@@ -104,7 +105,11 @@ fn main() {
             let window_size = size(px(init_w), px(init_h));
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, window_size, cx)),
-                titlebar: None,
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Sling".into()),
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
                 window_background: gpui_backdrop(boot_cfg.backdrop),
                 kind: WindowKind::Normal,
                 is_movable: true,
@@ -254,6 +259,7 @@ fn main() {
             cx.spawn(async move |_| {
                 if let Some(hwnd) = hwnd_for_init.lock().ok().and_then(|g| *g) {
                     let _ = hwnd.apply_backdrop(initial_backdrop, initial_dark);
+                    hwnd.apply_app_icon();
                     hwnd.set_always_on_top(initial_always_on_top);
                     if !start_hidden {
                         hwnd.position_and_size_on_cursor_monitor(
@@ -467,7 +473,8 @@ fn show_launcher_window(
     let _ = hwnd.apply_backdrop(cfg.backdrop, dark);
     hwnd.position_and_size_on_cursor_monitor(w, h, full_h, cfg.always_on_top);
     hwnd.show_and_focus(cfg.always_on_top);
-    // Re-apply DWM/Win10 backdrop after ShowWindow so `--background` cold-start windows
-    // reliably receive Win10 SetWindowCompositionAttribute blur on first reveal.
+    // Re-apply DWM/Win10 backdrop and app icon after ShowWindow so `--background` cold-start
+    // windows reliably get Win10 blur and crisp Task Manager / Taskbar icon handles on reveal.
     let _ = hwnd.apply_backdrop(cfg.backdrop, dark);
+    hwnd.apply_app_icon();
 }

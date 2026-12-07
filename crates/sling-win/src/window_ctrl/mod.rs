@@ -121,9 +121,12 @@ impl NativeWindowHandle {
         crate::app_icon::apply_window_app_icon(self.hwnd());
     }
 
-    /// Applies OS-appropriate native frosted glass (`Acrylic` / `Mica` / `MicaAlt` / `Blur` / `Solid`).
+    /// Applies OS-appropriate native frosted glass (`Acrylic` / `Mica` / `MicaAlt` / `Blur` / `Solid`),
+    /// then refreshes window/class app icon handles so Win10 frame-style transitions never drop icons.
     pub fn apply_backdrop(self, style: BackdropStyle, dark_mode: bool) -> bool {
-        backdrop::apply_backdrop_to_hwnd(self.hwnd(), style, dark_mode)
+        let ok = backdrop::apply_backdrop_to_hwnd(self.hwnd(), style, dark_mode);
+        crate::app_icon::apply_window_app_icon(self.hwnd());
+        ok
     }
 
     /// Toggles the Win32 `HWND_TOPMOST` / `HWND_NOTOPMOST` z-order live without moving or stealing focus.

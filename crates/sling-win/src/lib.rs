@@ -25,6 +25,7 @@ use sling_core::{
     AppDiscoverer, AppEntry, AppExecutor, IconExtractor, IconKey, LaunchSpec, SlingResult,
 };
 
+pub use app_icon::init_process_app_identity;
 pub use autostart::{is_autostart_enabled, set_autostart_enabled};
 pub use http::WinHttpClient;
 pub use scoop::scoop_roots;

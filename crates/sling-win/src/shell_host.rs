@@ -20,9 +20,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON,
     MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
-    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+    RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
     WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR};
@@ -220,18 +220,21 @@ fn run_shell_loop(state: Arc<ShellThreadState>, ready_tx: mpsc::Sender<Result<is
         };
 
         CLASS_REGISTERED.get_or_init(|| {
-            let wc = WNDCLASSW {
+            let wc = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(shell_wnd_proc),
                 hInstance: hinstance.into(),
+                hIcon: crate::app_icon::load_big_app_icon().unwrap_or_default(),
+                hIconSm: crate::app_icon::load_small_app_icon().unwrap_or_default(),
                 lpszClassName: PCWSTR(class_name.as_ptr()),
                 ..Default::default()
             };
-            RegisterClassW(&wc) != 0
+            RegisterClassExW(&wc) != 0
         });
 
         let title = HSTRING::from("SlingShellHost");
         let Ok(hwnd) = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            WS_EX_TOOLWINDOW,
             &class_name,
             &title,
             WS_OVERLAPPED,
@@ -247,6 +250,7 @@ fn run_shell_loop(state: Arc<ShellThreadState>, ready_tx: mpsc::Sender<Result<is
             let _ = ready_tx.send(Err("CreateWindowExW failed".into()));
             return;
         };
+        crate::app_icon::apply_window_app_icon(hwnd);
 
         // Store raw Arc pointer in GWLP_USERDATA; balanced by Arc::from_raw on loop exit.
         let state_ptr = Arc::into_raw(Arc::clone(&state));

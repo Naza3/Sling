@@ -1,14 +1,24 @@
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL, IDI_APPLICATION, IMAGE_ICON, LR_SHARED,
-    LoadIconW, LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW,
-    WM_SETICON,
+    GCLP_HICON, GCLP_HICONSM, GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL, IDI_APPLICATION,
+    IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadIconW, LoadImageW, SM_CXICON, SM_CXSMICON,
+    SM_CYICON, SM_CYSMICON, SendMessageW, SetClassLongPtrW, WM_SETICON,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, w};
 
 /// Resource ID matching `1 ICON` in `apps/sling/sling.rc`.
 pub(crate) const APP_ICON_RESOURCE_ID: u16 = 1;
+
+/// Sets an explicit Windows AppUserModelID (`Sling.Launcher`) early at startup so Taskbar,
+/// Task Manager, and Shell associate this process consistently with its embedded identity.
+pub fn init_process_app_identity() {
+    // SAFETY: Static null-terminated UTF-16 AppUserModelID passed to Win32 Shell API.
+    unsafe {
+        let _ = SetCurrentProcessExplicitAppUserModelID(w!("Sling.Launcher"));
+    }
+}
 
 /// Loads the embedded shared (`LR_SHARED`) Sling app icon at exact pixel size `(cx, cy)`.
 /// Shared handles are owned by Windows for the process lifetime and must not be destroyed.
@@ -34,44 +44,76 @@ fn load_embedded_shared_icon(cx: i32, cy: i32) -> Option<HICON> {
     }
 }
 
-/// Loads the crisp DPI-matched Sling icon for the Windows notification tray (`SM_CXSMICON`),
-/// falling back gracefully to `IDI_APPLICATION` in test binaries without `.res` linked.
-pub(crate) fn load_tray_icon() -> HICON {
-    // SAFETY: `GetSystemMetrics` and `LoadIconW(None, IDI_APPLICATION)` are standard Win32 calls.
+/// Loads the embedded shared large app icon (`SM_CXICON × SM_CYICON`), falling back to
+/// `LR_DEFAULTSIZE` if the exact size request fails.
+pub(crate) fn load_big_app_icon() -> Option<HICON> {
+    // SAFETY: `GetSystemMetrics` and `LoadImageW(..., LR_DEFAULTSIZE | LR_SHARED)` are standard Win32 calls.
     unsafe {
-        let cx = GetSystemMetrics(SM_CXSMICON);
-        let cy = GetSystemMetrics(SM_CYSMICON);
+        let cx = GetSystemMetrics(SM_CXICON);
+        let cy = GetSystemMetrics(SM_CYICON);
         if let Some(icon) = load_embedded_shared_icon(cx, cy) {
-            return icon;
+            return Some(icon);
         }
-        LoadIconW(None, IDI_APPLICATION).unwrap_or_default()
+        let hmodule = GetModuleHandleW(None).ok()?;
+        let handle = LoadImageW(
+            Some(hmodule.into()),
+            PCWSTR(APP_ICON_RESOURCE_ID as usize as *const u16),
+            IMAGE_ICON,
+            0,
+            0,
+            LR_DEFAULTSIZE | LR_SHARED,
+        )
+        .ok()?;
+        (!handle.0.is_null()).then_some(HICON(handle.0))
     }
 }
 
-/// Applies the embedded multi-size Sling icon to both `ICON_BIG` (Taskbar / Alt+Tab) and
-/// `ICON_SMALL` (small caption / window switchers) on the given GPUI window handle.
-pub(crate) fn apply_window_app_icon(hwnd: HWND) {
-    // SAFETY: Valid HWND and shared HICONs returned by `LoadImageW(..., LR_SHARED)`.
+/// Loads the embedded shared small app icon (`SM_CXSMICON × SM_CYSMICON`) used by Task Manager,
+/// caption/switcher chrome, and the Windows notification tray.
+pub(crate) fn load_small_app_icon() -> Option<HICON> {
+    // SAFETY: `GetSystemMetrics` is a pure Win32 metric query.
     unsafe {
-        let big_w = GetSystemMetrics(SM_CXICON);
-        let big_h = GetSystemMetrics(SM_CYICON);
-        if let Some(big_icon) = load_embedded_shared_icon(big_w, big_h) {
+        let cx = GetSystemMetrics(SM_CXSMICON);
+        let cy = GetSystemMetrics(SM_CYSMICON);
+        load_embedded_shared_icon(cx, cy)
+    }
+}
+
+/// Loads the crisp DPI-matched Sling icon for the Windows notification tray (`SM_CXSMICON`),
+/// falling back gracefully to `IDI_APPLICATION` in test binaries without `.res` linked.
+pub(crate) fn load_tray_icon() -> HICON {
+    if let Some(icon) = load_small_app_icon() {
+        return icon;
+    }
+    // SAFETY: Standard Win32 fallback icon handle owned by the system.
+    unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() }
+}
+
+/// Applies the embedded multi-size Sling icon to BOTH the window class (`GCLP_HICON` /
+/// `GCLP_HICONSM`) and window instance (`WM_SETICON` `ICON_BIG` / `ICON_SMALL`) so Task Manager,
+/// Taskbar, and Alt+Tab always resolve crisp DPI-matched icons even when GPUI registers `WNDCLASSW`
+/// without `hIconSm` or after Win10 frame-style stripping.
+pub(crate) fn apply_window_app_icon(hwnd: HWND) {
+    let big_icon = load_big_app_icon();
+    let sm_icon = load_small_app_icon();
+    // SAFETY: Valid HWND and process-lifetime shared HICONs from `LoadImageW(..., LR_SHARED)`.
+    unsafe {
+        if let Some(big) = big_icon {
+            let _ = SetClassLongPtrW(hwnd, GCLP_HICON, big.0 as isize);
             let _ = SendMessageW(
                 hwnd,
                 WM_SETICON,
                 Some(WPARAM(ICON_BIG as usize)),
-                Some(LPARAM(big_icon.0 as isize)),
+                Some(LPARAM(big.0 as isize)),
             );
         }
-
-        let sm_w = GetSystemMetrics(SM_CXSMICON);
-        let sm_h = GetSystemMetrics(SM_CYSMICON);
-        if let Some(sm_icon) = load_embedded_shared_icon(sm_w, sm_h) {
+        if let Some(sm) = sm_icon {
+            let _ = SetClassLongPtrW(hwnd, GCLP_HICONSM, sm.0 as isize);
             let _ = SendMessageW(
                 hwnd,
                 WM_SETICON,
                 Some(WPARAM(ICON_SMALL as usize)),
-                Some(LPARAM(sm_icon.0 as isize)),
+                Some(LPARAM(sm.0 as isize)),
             );
         }
     }
@@ -115,5 +157,35 @@ mod tests {
             dims.push(w);
         }
         assert_eq!(dims, vec![16, 24, 32, 48, 64, 128, 256]);
+    }
+
+    #[test]
+    fn process_app_identity_initializes_without_error() {
+        init_process_app_identity();
+    }
+
+    #[test]
+    fn repo_rc_and_manifest_declare_icon_version_and_per_monitor_v2_dpi() {
+        let app_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("apps")
+            .join("sling");
+        let rc = std::fs::read_to_string(app_dir.join("sling.rc")).expect("sling.rc must exist");
+        assert!(rc.contains("1 ICON"), "sling.rc must embed icon ID 1");
+        assert!(
+            rc.contains("1 RT_MANIFEST \"sling.manifest.xml\""),
+            "sling.rc must embed sling.manifest.xml for gpui-fast host manifest mode"
+        );
+        assert!(
+            rc.contains("1 VERSIONINFO"),
+            "sling.rc must embed VERSIONINFO"
+        );
+
+        let manifest = std::fs::read_to_string(app_dir.join("sling.manifest.xml"))
+            .expect("sling.manifest.xml must exist");
+        assert!(manifest.contains("PerMonitorV2"));
+        assert!(manifest.contains("Microsoft.Windows.Common-Controls"));
+        assert!(manifest.contains("SegmentHeap"));
     }
 }

@@ -1,5 +1,6 @@
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::sync::OnceLock;
 
 use sling_core::BackdropStyle;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -12,12 +13,19 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, GetCursorPos, GetForegroundWindow, GetWindowRect,
     GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, SW_HIDE, SW_SHOW,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow,
 };
+use windows::core::{s, w};
+
+const WCA_ACCENT_POLICY: u32 = 19;
+const ACCENT_DISABLED: u32 = 0;
+const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
+const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
 
 #[repr(C)]
 struct DwmMargins {
@@ -27,9 +35,85 @@ struct DwmMargins {
     bottom: i32,
 }
 
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attrib: u32,
+    pv_data: *const c_void,
+    cb_data: usize,
+}
+
+type SetWindowCompositionAttributeFn =
+    unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
+
 #[link(name = "dwmapi")]
 unsafe extern "system" {
     fn DwmExtendFrameIntoClientArea(hwnd: *mut c_void, p_mar_inset: *const DwmMargins) -> i32;
+}
+
+fn load_set_window_composition_attribute() -> Option<SetWindowCompositionAttributeFn> {
+    static FN: OnceLock<Option<SetWindowCompositionAttributeFn>> = OnceLock::new();
+    *FN.get_or_init(|| {
+        // SAFETY: `user32.dll` is always loaded in Win32 GUI processes; `GetProcAddress` returns
+        // the exact `SetWindowCompositionAttribute` entry point or `None` on unsupported builds.
+        unsafe {
+            let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
+            let proc = GetProcAddress(user32, s!("SetWindowCompositionAttribute"))?;
+            Some(std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                SetWindowCompositionAttributeFn,
+            >(proc))
+        }
+    })
+}
+
+/// Computes the Windows 10 `SetWindowCompositionAttribute` `(state, flags, abgr_tint)` tuple.
+///
+/// Uses `accent_flags = 2` (required on Windows 10 1903–22H2 for Acrylic/Blur policy activation)
+/// and minimal non-zero alpha (`0x01`) for Acrylic so GPUI's `shell_bg` controls exact 10%–100%
+/// opacity smoothly without overriding the user's slider.
+pub(crate) fn win10_accent_policy(style: BackdropStyle, dark_mode: bool) -> (u32, u32, u32) {
+    match style {
+        BackdropStyle::Solid => (ACCENT_DISABLED, 0, 0),
+        BackdropStyle::Blur => (ACCENT_ENABLE_BLURBEHIND, 2, 0),
+        BackdropStyle::Acrylic | BackdropStyle::Mica | BackdropStyle::MicaAlt => {
+            let abgr = if dark_mode {
+                0x01_14_0F_0D
+            } else {
+                0x01_FC_FA_FA
+            };
+            (ACCENT_ENABLE_ACRYLICBLURBEHIND, 2, abgr)
+        }
+    }
+}
+
+fn apply_win10_accent(hwnd: HWND, state: u32, flags: u32, gradient_color: u32) {
+    let Some(func) = load_set_window_composition_attribute() else {
+        return;
+    };
+    let accent = AccentPolicy {
+        accent_state: state,
+        accent_flags: flags,
+        gradient_color,
+        animation_id: 0,
+    };
+    let mut data = WindowCompositionAttribData {
+        attrib: WCA_ACCENT_POLICY,
+        pv_data: (&accent as *const AccentPolicy).cast::<c_void>(),
+        cb_data: size_of::<AccentPolicy>(),
+    };
+    // SAFETY: Valid HWND and stack-allocated `WindowCompositionAttribData` pointing to `accent`
+    // for the full duration of the synchronous `SetWindowCompositionAttribute` call.
+    unsafe {
+        let _ = func(hwnd, &mut data);
+    }
 }
 
 /// Send/Sync wrapper around a Win32 `HWND` for cursor-monitor positioning and fast show/hide.
@@ -66,52 +150,110 @@ impl NativeWindowHandle {
         }
     }
 
-    /// Applies Windows 11 native backdrop (`Acrylic` / `Mica` / `MicaAlt`), dark-mode
-    /// immersive frame tint, and full-client `DwmExtendFrameIntoClientArea(-1)` sheet-of-glass
-    /// extension so DWM frosted glass renders across the entire frameless client area.
+    /// Applies OS-appropriate native frosted glass (`Acrylic` / `Mica` / `MicaAlt` / `Blur`):
+    /// - **Windows 11 (22H2+)**: Uses official `DWMWA_SYSTEMBACKDROP_TYPE` + full-client
+    ///   `DwmExtendFrameIntoClientArea(-1)` (and disables legacy Win10 accent to avoid drag lag).
+    /// - **Windows 10 (1809–22H2)**: Keeps DWM frame margins at `(0, 0, 0, 0)` (NEVER `-1`,
+    ///   which on Win10 fills the client area with an opaque `#FFFFFF` titlebar frame and ghost
+    ///   caption buttons!) and applies `SetWindowCompositionAttribute(WCA_ACCENT_POLICY)` with
+    ///   `accent_flags = 2` directly.
     ///
-    /// Returns `true` if `DWMWA_SYSTEMBACKDROP_TYPE` succeeded (Windows 11 22H2+), or `false`
-    /// on older Windows builds where callers can gracefully fall back to `WindowBackgroundAppearance::Blurred`.
+    /// Returns `true` if Windows 11 native DWM backdrop succeeded (or `Solid`/`Blur` applied),
+    /// or `false` when Windows 10 `SetWindowCompositionAttribute` fallback was engaged.
     pub fn apply_backdrop(self, style: BackdropStyle, dark_mode: bool) -> bool {
         let dark_val: i32 = i32::from(dark_mode);
-        let backdrop: DWM_SYSTEMBACKDROP_TYPE = match style {
-            BackdropStyle::Acrylic => DWMSBT_TRANSIENTWINDOW,
-            BackdropStyle::Mica => DWMSBT_MAINWINDOW,
-            BackdropStyle::MicaAlt => DWMSBT_TABBEDWINDOW,
-            BackdropStyle::Blur | BackdropStyle::Solid => DWMSBT_NONE,
+        let zero_margins = DwmMargins {
+            left: 0,
+            right: 0,
+            top: 0,
+            bottom: 0,
         };
-        let margins = if style == BackdropStyle::Solid {
-            DwmMargins {
-                left: 0,
-                right: 0,
-                top: 0,
-                bottom: 0,
-            }
-        } else {
-            // Required on Windows 11 frameless windows so DWM system backdrops paint behind client pixels.
-            DwmMargins {
-                left: -1,
-                right: -1,
-                top: -1,
-                bottom: -1,
-            }
+        let full_margins = DwmMargins {
+            left: -1,
+            right: -1,
+            top: -1,
+            bottom: -1,
         };
-        // SAFETY: Valid HWND and stack-allocated Win32 DWM attributes/margins; unsupported OS versions return error and are safely ignored.
+
+        // SAFETY: Valid HWND and stack-allocated Win32 DWM attributes; unsupported OS versions return error.
         unsafe {
-            let _ = DwmExtendFrameIntoClientArea(self.0 as *mut c_void, &margins);
             let _ = DwmSetWindowAttribute(
                 self.hwnd(),
                 DWMWA_USE_IMMERSIVE_DARK_MODE,
                 (&dark_val as *const i32).cast::<c_void>(),
                 size_of::<i32>() as u32,
             );
+        }
+
+        if style == BackdropStyle::Solid {
+            apply_win10_accent(self.hwnd(), ACCENT_DISABLED, 0, 0);
+            let none_backdrop = DWMSBT_NONE;
+            // SAFETY: Resets DWM client glass margins and system backdrop on valid HWND.
+            unsafe {
+                let _ = DwmExtendFrameIntoClientArea(self.0 as *mut c_void, &zero_margins);
+                let _ = DwmSetWindowAttribute(
+                    self.hwnd(),
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&none_backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast::<c_void>(),
+                    size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+                );
+            }
+            return true;
+        }
+
+        if style == BackdropStyle::Blur {
+            let none_backdrop = DWMSBT_NONE;
+            // SAFETY: Resets Win11 system backdrop & DWM margins before engaging classic BlurBehind.
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    self.hwnd(),
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&none_backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast::<c_void>(),
+                    size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+                );
+                let _ = DwmExtendFrameIntoClientArea(self.0 as *mut c_void, &zero_margins);
+            }
+            let (state, flags, abgr) = win10_accent_policy(style, dark_mode);
+            apply_win10_accent(self.hwnd(), state, flags, abgr);
+            return true;
+        }
+
+        let dwm_backdrop: DWM_SYSTEMBACKDROP_TYPE = match style {
+            BackdropStyle::Acrylic => DWMSBT_TRANSIENTWINDOW,
+            BackdropStyle::Mica => DWMSBT_MAINWINDOW,
+            BackdropStyle::MicaAlt => DWMSBT_TABBEDWINDOW,
+            BackdropStyle::Blur | BackdropStyle::Solid => DWMSBT_NONE,
+        };
+
+        // Probe Win11 DWMWA_SYSTEMBACKDROP_TYPE FIRST before touching DwmExtendFrameIntoClientArea.
+        // SAFETY: Valid HWND and stack-allocated DWM_SYSTEMBACKDROP_TYPE; returns Err on Win10.
+        let win11_supported = unsafe {
             DwmSetWindowAttribute(
                 self.hwnd(),
                 DWMWA_SYSTEMBACKDROP_TYPE,
-                (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast::<c_void>(),
+                (&dwm_backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast::<c_void>(),
                 size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
             )
             .is_ok()
+        };
+
+        if win11_supported {
+            apply_win10_accent(self.hwnd(), ACCENT_DISABLED, 0, 0);
+            // SAFETY: Only extend sheet-of-glass margins on Win11 where DWMWA_SYSTEMBACKDROP_TYPE succeeded.
+            unsafe {
+                let _ = DwmExtendFrameIntoClientArea(self.0 as *mut c_void, &full_margins);
+            }
+            true
+        } else {
+            // Windows 10 path: keep zero frame margins so DWM never paints a solid white
+            // titlebar or ghost close button across the frameless client area.
+            // SAFETY: Valid HWND and stack-allocated zero DwmMargins.
+            unsafe {
+                let _ = DwmExtendFrameIntoClientArea(self.0 as *mut c_void, &zero_margins);
+            }
+            let (state, flags, abgr) = win10_accent_policy(style, dark_mode);
+            apply_win10_accent(self.hwnd(), state, flags, abgr);
+            false
         }
     }
 
@@ -267,7 +409,36 @@ pub(crate) fn compute_window_position(
 
 #[cfg(test)]
 mod tests {
-    use super::compute_window_position;
+    use sling_core::BackdropStyle;
+
+    use super::{
+        ACCENT_DISABLED, ACCENT_ENABLE_ACRYLICBLURBEHIND, ACCENT_ENABLE_BLURBEHIND,
+        compute_window_position, win10_accent_policy,
+    };
+
+    #[test]
+    fn win10_accent_policy_uses_flags_2_and_nonzero_alpha_for_glass() {
+        assert_eq!(
+            win10_accent_policy(BackdropStyle::Solid, false),
+            (ACCENT_DISABLED, 0, 0)
+        );
+        assert_eq!(
+            win10_accent_policy(BackdropStyle::Blur, false),
+            (ACCENT_ENABLE_BLURBEHIND, 2, 0)
+        );
+        let (state, flags, abgr_light) = win10_accent_policy(BackdropStyle::Acrylic, false);
+        assert_eq!(state, ACCENT_ENABLE_ACRYLICBLURBEHIND);
+        assert_eq!(flags, 2);
+        assert!(
+            abgr_light >> 24 >= 1,
+            "Win10 Acrylic requires non-zero alpha"
+        );
+
+        let (mica_state, mica_flags, abgr_dark) = win10_accent_policy(BackdropStyle::Mica, true);
+        assert_eq!(mica_state, ACCENT_ENABLE_ACRYLICBLURBEHIND);
+        assert_eq!(mica_flags, 2);
+        assert!(abgr_dark >> 24 >= 1);
+    }
 
     #[test]
     fn centers_and_places_upper_third_on_standard_monitor() {

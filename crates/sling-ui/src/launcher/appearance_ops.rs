@@ -157,7 +157,7 @@ impl SlingLauncher {
         self.set_ui_scale_percent(next, window, cx);
     }
 
-    /// Switches Windows backdrop material live (GPUI + Win32 DWM) and persists to config.
+    /// Switches Windows backdrop material live (GPUI + Win32 DWM/Composition) and persists to config.
     pub fn set_backdrop(
         &mut self,
         style: BackdropStyle,
@@ -167,24 +167,9 @@ impl SlingLauncher {
         if self.backdrop == style {
             return;
         }
-        let prev = self.backdrop;
         self.backdrop = style;
-        // Clear any prior SetWindowCompositionAttribute Blur accent policy on Windows
-        // before applying Win11 DWM Acrylic/Mica/MicaAlt so the two materials never conflict.
-        if prev == BackdropStyle::Blur
-            && matches!(
-                style,
-                BackdropStyle::Acrylic | BackdropStyle::Mica | BackdropStyle::MicaAlt
-            )
-        {
-            window.set_background_appearance(gpui_kit::WindowBackgroundAppearance::Opaque);
-        }
         window.set_background_appearance(gpui_backdrop(style));
-        let dwm_supported = (self.callbacks.on_backdrop_change)(style, self.dark_mode);
-        if style == BackdropStyle::Acrylic && !dwm_supported {
-            // Windows 10 (< 22621) fallback where DWMWA_SYSTEMBACKDROP_TYPE is unsupported.
-            window.set_background_appearance(gpui_kit::WindowBackgroundAppearance::Blurred);
-        }
+        let _ = (self.callbacks.on_backdrop_change)(style, self.dark_mode);
 
         self.persist_config_change(|cfg| cfg.backdrop = style, cx);
         self.status_toast = Some((

@@ -21,16 +21,18 @@ pub fn s(design_px: f32) -> Rems {
 
 /// Maps Sling's `BackdropStyle` to GPUI's native `WindowBackgroundAppearance`.
 ///
-/// On Windows 11, `Acrylic` uses `MicaBackdrop` so DirectX clears the swapchain alpha to
-/// `0.0` without engaging legacy Win10 `SetWindowCompositionAttribute` (which fights with
-/// `DWMWA_SYSTEMBACKDROP_TYPE` and causes drag lag). `NativeWindowHandle::apply_backdrop`
-/// then switches DWM to `DWMSBT_TRANSIENTWINDOW` + full-client glass margins (and falls
-/// back to `Blurred` on Windows 10).
+/// All translucent styles map to `MicaBackdrop` so GPUI's DirectX renderer clears the
+/// DirectComposition swapchain to transparent premultiplied alpha (`[0.0; 4]`) without
+/// invoking `gpui-pre-windows`'s `accent_flags = 0` Win10 `SetWindowCompositionAttribute`
+/// path. `NativeWindowHandle::apply_backdrop` then acts as the single authoritative Win10/Win11
+/// backdrop controller (`DWMWA_SYSTEMBACKDROP_TYPE` + extended margins on Win11, or zero-margin
+/// `SetWindowCompositionAttribute` with `accent_flags = 2` on Win10).
 pub fn gpui_backdrop(style: BackdropStyle) -> WindowBackgroundAppearance {
     match style {
-        BackdropStyle::Acrylic | BackdropStyle::Mica => WindowBackgroundAppearance::MicaBackdrop,
+        BackdropStyle::Acrylic | BackdropStyle::Mica | BackdropStyle::Blur => {
+            WindowBackgroundAppearance::MicaBackdrop
+        }
         BackdropStyle::MicaAlt => WindowBackgroundAppearance::MicaAltBackdrop,
-        BackdropStyle::Blur => WindowBackgroundAppearance::Blurred,
         BackdropStyle::Solid => WindowBackgroundAppearance::Opaque,
     }
 }

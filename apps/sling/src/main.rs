@@ -6,8 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 
 use gpui_kit::{
-    AppContext as _, Styled as _, WindowBackgroundAppearance, WindowBounds, WindowKind,
-    WindowOptions,
+    AppContext as _, Styled as _, WindowBounds, WindowKind, WindowOptions,
     component::{Theme, ThemeMode},
     px, size,
 };
@@ -286,10 +285,7 @@ fn main() {
                     && let Some(native) = NativeWindowHandle::from_window_handle(raw_handle)
                 {
                     native.apply_rounded_corners();
-                    let dwm_ok = native.apply_backdrop(initial_backdrop, initial_dark);
-                    if initial_backdrop == sling_core::BackdropStyle::Acrylic && !dwm_ok {
-                        window.set_background_appearance(WindowBackgroundAppearance::Blurred);
-                    }
+                    let _ = native.apply_backdrop(initial_backdrop, initial_dark);
                     native.set_always_on_top(initial_always_on_top);
                     if !start_hidden {
                         native.position_on_cursor_monitor(initial_always_on_top);
@@ -341,10 +337,10 @@ fn main() {
                                     }
                                     hwnd.hide();
                                 } else {
-                                    let on_top = engine_from_shell.config().always_on_top;
+                                    let cfg = engine_from_shell.config();
                                     show_launcher_window(
                                         hwnd,
-                                        on_top,
+                                        &cfg,
                                         window_handle,
                                         &weak_view_shell,
                                         cx,
@@ -354,10 +350,10 @@ fn main() {
                         }
                         ShellCommand::ShowWindow => {
                             if let Some(hwnd) = native {
-                                let on_top = engine_from_shell.config().always_on_top;
+                                let cfg = engine_from_shell.config();
                                 show_launcher_window(
                                     hwnd,
-                                    on_top,
+                                    &cfg,
                                     window_handle,
                                     &weak_view_shell,
                                     cx,
@@ -366,10 +362,10 @@ fn main() {
                         }
                         ShellCommand::ToggleGrid => {
                             if let Some(hwnd) = native {
-                                let on_top = engine_from_shell.config().always_on_top;
+                                let cfg = engine_from_shell.config();
                                 show_launcher_window(
                                     hwnd,
-                                    on_top,
+                                    &cfg,
                                     window_handle,
                                     &weak_view_shell,
                                     cx,
@@ -383,10 +379,10 @@ fn main() {
                         }
                         ShellCommand::OpenSettings => {
                             if let Some(hwnd) = native {
-                                let on_top = engine_from_shell.config().always_on_top;
+                                let cfg = engine_from_shell.config();
                                 show_launcher_window(
                                     hwnd,
-                                    on_top,
+                                    &cfg,
                                     window_handle,
                                     &weak_view_shell,
                                     cx,
@@ -473,13 +469,16 @@ fn main() {
 
 fn show_launcher_window(
     hwnd: NativeWindowHandle,
-    always_on_top: bool,
+    cfg: &sling_core::SlingConfig,
     window_handle: gpui_kit::AnyWindowHandle,
     weak_view: &gpui_kit::WeakEntity<SlingLauncher>,
     cx: &mut gpui_kit::AsyncApp,
 ) {
-    hwnd.position_on_cursor_monitor(always_on_top);
-    hwnd.show_and_focus(always_on_top);
+    hwnd.position_on_cursor_monitor(cfg.always_on_top);
+    hwnd.show_and_focus(cfg.always_on_top);
+    // Re-apply DWM/Win10 backdrop after ShowWindow so `--background` cold-start windows
+    // reliably receive Win10 SetWindowCompositionAttribute blur on first reveal.
+    let _ = hwnd.apply_backdrop(cfg.backdrop, cfg.theme != ThemePreference::Light);
     let _ = window_handle.update(cx, |_, window, cx| {
         if let Some(view) = weak_view.upgrade() {
             view.update(cx, |launcher, cx| {

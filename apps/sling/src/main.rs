@@ -485,9 +485,11 @@ fn show_launcher_window(
     cx: &mut gpui_kit::AsyncApp,
 ) {
     let scale = cfg.ui_scale();
+    let full_h = BASE_WINDOW_HEIGHT * scale;
     hwnd.position_and_size_on_cursor_monitor(
         BASE_WINDOW_WIDTH * scale,
-        BASE_WINDOW_HEIGHT * scale,
+        full_h,
+        full_h,
         cfg.always_on_top,
     );
     hwnd.show_and_focus(cfg.always_on_top);

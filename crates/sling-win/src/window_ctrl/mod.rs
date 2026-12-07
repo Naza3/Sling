@@ -61,7 +61,7 @@ pub(crate) fn compute_physical_outer_size(
 ) -> (i32, i32) {
     let scale = (dpi.max(96) as f32) / 96.0;
     let phys_client_w = (logical_w.max(320.0) * scale).round() as i32;
-    let phys_client_h = (logical_h.max(240.0) * scale).round() as i32;
+    let phys_client_h = (logical_h.max(44.0) * scale).round() as i32;
     (
         phys_client_w + frame_w.max(0),
         phys_client_h + frame_h.max(0),
@@ -163,12 +163,14 @@ impl NativeWindowHandle {
         }
     }
 
-    /// Positions AND sizes the launcher at exact logical client dimensions on the cursor monitor
-    /// (golden upper-third `26%`), preventing `--background` cold starts from opening at `CW_USEDEFAULT`.
+    /// Positions AND sizes the launcher at exact logical client dimensions on the cursor monitor.
+    /// The top `y` coordinate is anchored using `anchor_full_h` (expanded height) so Compact mode
+    /// opens at the exact same Raycast upper-third line and grows downward with zero vertical jump.
     pub fn position_and_size_on_cursor_monitor(
         self,
         logical_w: f32,
         logical_h: f32,
+        anchor_full_h: f32,
         always_on_top: bool,
     ) {
         let z_insert = if always_on_top {
@@ -195,6 +197,8 @@ impl NativeWindowHandle {
             let (fw, fh) = live_frame_insets(hwnd);
             let (width_px, height_px) =
                 compute_physical_outer_size(logical_w, logical_h, dpi, fw, fh);
+            let (_, anchor_height_px) =
+                compute_physical_outer_size(logical_w, anchor_full_h.max(logical_h), dpi, fw, fh);
 
             let work = info.rcWork;
             let (x, clamped_y) = compute_window_position(
@@ -203,7 +207,7 @@ impl NativeWindowHandle {
                 work.right,
                 work.bottom,
                 width_px,
-                height_px,
+                anchor_height_px,
             );
             let _ = SetWindowPos(
                 hwnd,
@@ -387,6 +391,11 @@ mod tests {
         assert_eq!(
             compute_physical_outer_size(820.0, 548.0, 96, 16, 8),
             (836, 556)
+        );
+        // Compact single-bar height (~58px) must NOT be clamped up to 240px.
+        assert_eq!(
+            compute_physical_outer_size(820.0, 58.0, 96, 0, 0),
+            (820, 58)
         );
     }
 

@@ -2,6 +2,7 @@
 
 pub mod autostart;
 mod executor;
+mod hotkey;
 pub mod http;
 mod icon;
 mod registry;

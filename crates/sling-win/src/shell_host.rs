@@ -10,8 +10,7 @@ use sling_core::{SlingError, SlingResult};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
-    UnregisterHotKey,
+    HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey,
 };
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
@@ -29,6 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR};
 
 use crate::autostart::is_autostart_enabled;
+pub use crate::hotkey::{ParsedHotkey, parse_hotkey};
 use crate::single_instance::wake_message_id;
 
 const HOTKEY_ID: i32 = 0x534C;
@@ -36,6 +36,7 @@ const TRAY_UID: u32 = 1;
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_REBIND_HOTKEY: u32 = WM_APP + 2;
 const WM_SET_TRAY_VISIBLE: u32 = WM_APP + 3;
+const WM_SUSPEND_HOTKEY: u32 = WM_APP + 4;
 
 const MENU_TOGGLE: usize = 1001;
 const MENU_GRID: usize = 1002;
@@ -55,55 +56,6 @@ pub enum ShellCommand {
     Quit,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ParsedHotkey {
-    pub modifiers: u32,
-    pub vk: u32,
-}
-
-/// Parses human-readable hotkey specs like `"Alt+Space"`, `"Ctrl+Space"`, `"Ctrl+Alt+S"`.
-pub fn parse_hotkey(spec: &str) -> Option<ParsedHotkey> {
-    let mut mods = MOD_NOREPEAT.0;
-    let mut vk: Option<u32> = None;
-
-    for raw in spec.split('+').map(str::trim).filter(|s| !s.is_empty()) {
-        let lower = raw.to_ascii_lowercase();
-        match lower.as_str() {
-            "alt" => mods |= MOD_ALT.0,
-            "ctrl" | "control" => mods |= MOD_CONTROL.0,
-            "shift" => mods |= MOD_SHIFT.0,
-            "win" | "super" | "meta" | "cmd" => mods |= MOD_WIN.0,
-            "space" => vk = Some(0x20),
-            "tab" => vk = Some(0x09),
-            "enter" | "return" => vk = Some(0x0D),
-            "esc" | "escape" => vk = Some(0x1B),
-            other => {
-                if other.len() == 1 {
-                    let b = other.as_bytes()[0].to_ascii_uppercase();
-                    if b.is_ascii_alphanumeric() {
-                        vk = Some(u32::from(b));
-                    }
-                } else if let Some(rest) = other.strip_prefix('f')
-                    && let Ok(num) = rest.parse::<u32>()
-                    && (1..=12).contains(&num)
-                {
-                    vk = Some(0x6F + num); // VK_F1 = 0x70
-                }
-            }
-        }
-    }
-
-    // Require at least one modifier alongside the key so typing isn't hijacked.
-    let has_mod = (mods & (MOD_ALT.0 | MOD_CONTROL.0 | MOD_SHIFT.0 | MOD_WIN.0)) != 0;
-    if !has_mod {
-        return None;
-    }
-    vk.map(|vk| ParsedHotkey {
-        modifiers: mods,
-        vk,
-    })
-}
-
 struct HotkeyRebindRequest {
     hotkey: ParsedHotkey,
     label: String,
@@ -115,6 +67,7 @@ struct ShellThreadState {
     taskbar_created_msg: u32,
     tray_visible: AtomicBool,
     tray_added: AtomicBool,
+    hotkey_suspended: AtomicBool,
     on_command: Arc<dyn Fn(ShellCommand) + Send + Sync>,
     active_hotkey: parking_lot::Mutex<Option<(ParsedHotkey, String)>>,
     rebind_request: parking_lot::Mutex<Option<HotkeyRebindRequest>>,
@@ -146,6 +99,7 @@ impl WinShellHost {
             taskbar_created_msg,
             tray_visible: AtomicBool::new(show_tray),
             tray_added: AtomicBool::new(false),
+            hotkey_suspended: AtomicBool::new(false),
             on_command: Arc::new(on_command),
             active_hotkey: parking_lot::Mutex::new(
                 initial_hotkey.map(|hk| (hk, initial_label.clone())),
@@ -201,6 +155,23 @@ impl WinShellHost {
         reply_rx
             .recv_timeout(Duration::from_secs(2))
             .unwrap_or(false)
+    }
+
+    /// Temporarily unregisters (`true`) or restores (`false`) the active global hotkey while
+    /// the Settings hotkey recorder is actively listening for key presses.
+    pub fn set_hotkey_suspended(&self, suspended: bool) {
+        self.state
+            .hotkey_suspended
+            .store(suspended, Ordering::SeqCst);
+        // SAFETY: Posts a custom suspend/resume message to our live hidden shell window.
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(self.hwnd as *mut c_void)),
+                WM_SUSPEND_HOTKEY,
+                WPARAM(usize::from(suspended)),
+                LPARAM(0),
+            );
+        }
     }
 
     /// Dynamically shows or hides the Windows system tray icon without restarting Sling.
@@ -478,8 +449,22 @@ unsafe extern "system" fn shell_wnd_proc(
                     (state.on_command)(ShellCommand::ToggleWindow);
                     return LRESULT(0);
                 }
+                WM_SUSPEND_HOTKEY => {
+                    let suspend = state.hotkey_suspended.load(Ordering::SeqCst);
+                    let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
+                    if !suspend && let Some((hk, _)) = *state.active_hotkey.lock() {
+                        let _ = RegisterHotKey(
+                            Some(hwnd),
+                            HOTKEY_ID,
+                            HOT_KEY_MODIFIERS(hk.modifiers),
+                            hk.vk,
+                        );
+                    }
+                    return LRESULT(0);
+                }
                 WM_REBIND_HOTKEY => {
                     if let Some(req) = state.rebind_request.lock().take() {
+                        state.hotkey_suspended.store(false, Ordering::SeqCst);
                         let prev = state.active_hotkey.lock().clone();
                         let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
                         let ok = RegisterHotKey(
@@ -545,29 +530,5 @@ unsafe extern "system" fn shell_wnd_proc(
             }
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_standard_windows_hotkey_combinations() {
-        let alt_space = parse_hotkey("Alt+Space").expect("valid Alt+Space");
-        assert_eq!(alt_space.vk, 0x20);
-        assert_ne!(alt_space.modifiers & MOD_ALT.0, 0);
-
-        let ctrl_shift_s = parse_hotkey("Ctrl+Shift+S").expect("valid Ctrl+Shift+S");
-        assert_eq!(ctrl_shift_s.vk, u32::from(b'S'));
-        assert_ne!(ctrl_shift_s.modifiers & MOD_CONTROL.0, 0);
-        assert_ne!(ctrl_shift_s.modifiers & MOD_SHIFT.0, 0);
-
-        let f4 = parse_hotkey("Alt+F4").expect("valid Alt+F4");
-        assert_eq!(f4.vk, 0x73);
-
-        // Plain key without modifiers must be rejected.
-        assert!(parse_hotkey("Space").is_none());
-        assert!(parse_hotkey("").is_none());
     }
 }

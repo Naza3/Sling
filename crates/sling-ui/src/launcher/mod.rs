@@ -1,0 +1,342 @@
+mod actions;
+mod chrome;
+mod list_view;
+mod query;
+mod render;
+mod settings_ops;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, KeyBinding, ScrollHandle,
+    SharedString, Subscription, Window, actions,
+    component::input::{InputEvent, InputState},
+};
+use sling_core::{AppExecutor, AppId, ThemePreference, ViewMode};
+use sling_engine::{IndexSnapshot, SlingEngine};
+
+use crate::{
+    editor_modal::MetadataEditorState,
+    model::{FilterTab, UiItem},
+    settings_modal::SettingsModalState,
+};
+
+pub(super) const MAX_RENDERED_ITEMS: usize = 80;
+
+actions!(
+    sling,
+    [
+        SelectUp,
+        SelectDown,
+        SelectLeft,
+        SelectRight,
+        ConfirmItem,
+        RunAsAdminAction,
+        EscapeAction,
+        NextFilter,
+        PrevFilter,
+        ToggleActions,
+        ToggleInspector,
+        ToggleGrid,
+        OpenSettings,
+        TogglePin,
+        ToggleTheme,
+        EditMetadata,
+        OpenFolderAction,
+        HideAppAction,
+        CopyPathAction,
+        QuitApp,
+    ]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("up", SelectUp, Some("SlingLauncher")),
+        KeyBinding::new("down", SelectDown, Some("SlingLauncher")),
+        KeyBinding::new("left", SelectLeft, Some("SlingLauncher")),
+        KeyBinding::new("right", SelectRight, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-shift-enter", RunAsAdminAction, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-p", TogglePin, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-e", EditMetadata, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-o", OpenFolderAction, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-h", HideAppAction, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-shift-c", CopyPathAction, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-k", ToggleActions, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-i", ToggleInspector, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-g", ToggleGrid, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-,", OpenSettings, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-t", ToggleTheme, Some("SlingLauncher")),
+        KeyBinding::new("tab", NextFilter, Some("SlingLauncher")),
+        KeyBinding::new("shift-tab", PrevFilter, Some("SlingLauncher")),
+        KeyBinding::new("enter", ConfirmItem, Some("SlingLauncher")),
+        KeyBinding::new("escape", EscapeAction, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-q", QuitApp, Some("SlingLauncher")),
+    ]);
+}
+
+/// Volume serial resolver callback injected by `apps/sling`.
+pub type VolumeSerialResolver = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
+
+/// Dynamic directory watcher hook injected by `apps/sling`.
+pub type WatchDirCallback = Arc<dyn Fn(&Path) + Send + Sync>;
+
+/// Host callbacks injected by `apps/sling` (keeps `sling-ui` decoupled from `sling-win`).
+pub struct LauncherCallbacks {
+    pub on_rescan: Arc<dyn Fn() + Send + Sync>,
+    pub on_hide: Arc<dyn Fn() + Send + Sync>,
+    pub on_hotkey_change: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub is_autostart_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub set_autostart_enabled: Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
+    pub resolve_volume_serial: VolumeSerialResolver,
+    pub on_watch_dir: WatchDirCallback,
+}
+
+impl Default for LauncherCallbacks {
+    fn default() -> Self {
+        Self {
+            on_rescan: Arc::new(|| {}),
+            on_hide: Arc::new(|| {}),
+            on_hotkey_change: Arc::new(|_| true),
+            is_autostart_enabled: Arc::new(|| false),
+            set_autostart_enabled: Arc::new(|_| Ok(())),
+            resolve_volume_serial: Arc::new(|_| None),
+            on_watch_dir: Arc::new(|_| {}),
+        }
+    }
+}
+
+pub(super) enum ListRow {
+    Heading(&'static str),
+    Item {
+        item_idx: usize,
+        selectable_idx: usize,
+        matched_indices: Vec<usize>,
+    },
+}
+
+pub struct SlingLauncher {
+    focus_handle: FocusHandle,
+    search_input: Entity<InputState>,
+    scroll_handle: ScrollHandle,
+    grid_scroll_handle: ScrollHandle,
+    engine: Arc<SlingEngine>,
+    executor: Arc<dyn AppExecutor>,
+    snapshot: Arc<IndexSnapshot>,
+    callbacks: LauncherCallbacks,
+    is_scanning: bool,
+    portable_root_label: SharedString,
+    items: Vec<UiItem>,
+    id_to_idx: HashMap<AppId, usize>,
+    view_mode: ViewMode,
+    filter: FilterTab,
+    selected_idx: usize,
+    show_inspector: bool,
+    show_actions: bool,
+    action_idx: usize,
+    metadata_editor: Option<MetadataEditorState>,
+    settings_modal: Option<SettingsModalState>,
+    dark_mode: bool,
+    autostart_enabled: bool,
+    status_toast: Option<(SharedString, bool)>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl SlingLauncher {
+    pub fn new(
+        engine: Arc<SlingEngine>,
+        executor: Arc<dyn AppExecutor>,
+        callbacks: LauncherCallbacks,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("搜索程序、拼音首字母 (如 wyy / suoping)、别名或算式 (128 * 4)...")
+        });
+        search_input.update(cx, |input, cx| input.focus(window, cx));
+
+        let sub = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.selected_idx = 0;
+                    this.show_actions = false;
+                    this.scroll_handle.scroll_to_item(0);
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.confirm_current(window, cx);
+                }
+                _ => {}
+            },
+        );
+
+        let blur_sub = cx.observe_window_activation(window, |this, window, _cx| {
+            if !window.is_window_active()
+                && this.metadata_editor.is_none()
+                && this.settings_modal.is_none()
+            {
+                this.show_actions = false;
+                (this.callbacks.on_hide)();
+            }
+        });
+
+        let snapshot = engine.snapshot();
+        let cfg = engine.config();
+        let portable_root_label = format_root_summary(&cfg);
+        let (items, id_to_idx) = project_items(&snapshot, &engine);
+
+        Self {
+            focus_handle: cx.focus_handle(),
+            search_input,
+            scroll_handle: ScrollHandle::new(),
+            grid_scroll_handle: ScrollHandle::new(),
+            engine,
+            executor,
+            snapshot,
+            callbacks,
+            is_scanning: true,
+            portable_root_label,
+            items,
+            id_to_idx,
+            view_mode: cfg.default_view,
+            filter: FilterTab::All,
+            selected_idx: 0,
+            show_inspector: cfg.show_inspector,
+            show_actions: false,
+            action_idx: 0,
+            metadata_editor: None,
+            settings_modal: None,
+            dark_mode: cfg.theme != ThemePreference::Light,
+            autostart_enabled: cfg.launch_at_startup,
+            status_toast: None,
+            _subscriptions: vec![sub, blur_sub],
+        }
+    }
+
+    pub fn prepare_for_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_actions = false;
+        self.settings_modal = None;
+        self.metadata_editor = None;
+        self.status_toast = None;
+        self.selected_idx = 0;
+        self.scroll_handle.scroll_to_item(0);
+        self.search_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn report_error(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.is_scanning = false;
+        self.status_toast = Some((msg.into(), false));
+        cx.notify();
+    }
+
+    pub fn view_mode(&self) -> ViewMode {
+        self.view_mode
+    }
+
+    pub fn toggle_view_mode(&mut self, cx: &mut Context<Self>) {
+        self.view_mode = match self.view_mode {
+            ViewMode::SearchList => ViewMode::CategoryGrid,
+            ViewMode::CategoryGrid => ViewMode::SearchList,
+        };
+        self.show_actions = false;
+        self.selected_idx = 0;
+        let next_view = self.view_mode;
+        let engine = Arc::clone(&self.engine);
+        cx.background_executor()
+            .spawn(async move {
+                let _ = engine.update_config(|cfg| cfg.default_view = next_view);
+            })
+            .detach();
+        cx.notify();
+    }
+
+    pub fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
+        self.show_inspector = !self.show_inspector;
+        let show = self.show_inspector;
+        let engine = Arc::clone(&self.engine);
+        cx.background_executor()
+            .spawn(async move {
+                let _ = engine.update_config(|cfg| cfg.show_inspector = show);
+            })
+            .detach();
+        cx.notify();
+    }
+
+    pub fn select_index(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if self.selected_idx != idx {
+            self.selected_idx = idx;
+            cx.notify();
+        }
+    }
+
+    pub fn apply_snapshot(&mut self, snapshot: Arc<IndexSnapshot>, cx: &mut Context<Self>) {
+        let (items, id_to_idx) = project_items(&snapshot, &self.engine);
+        self.items = items;
+        self.id_to_idx = id_to_idx;
+        self.snapshot = snapshot;
+        self.portable_root_label = format_root_summary(&self.engine.config());
+        self.is_scanning = false;
+        cx.notify();
+    }
+
+    pub fn refresh_icons(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for indexed in &self.snapshot.entries {
+            if let Some(&idx) = self.id_to_idx.get(&indexed.entry.id)
+                && self.items[idx].icon_path.is_none()
+                && let Some(path) = self.engine.memory_cached_icon_path(&indexed.entry)
+            {
+                self.items[idx].icon_path = Some(path);
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn set_scanning(&mut self, scanning: bool, cx: &mut Context<Self>) {
+        self.is_scanning = scanning;
+        cx.notify();
+    }
+}
+
+fn format_root_summary(cfg: &sling_core::SlingConfig) -> SharedString {
+    let root_count = cfg.portable_roots.iter().filter(|r| r.enabled).count();
+    if root_count == 0 {
+        "StartMenu · UWP · Scoop (Ctrl+, 或拖入便携目录)".into()
+    } else {
+        format!("{root_count} 个便携根目录 · StartMenu · UWP · Scoop").into()
+    }
+}
+
+fn project_items(
+    snapshot: &IndexSnapshot,
+    engine: &SlingEngine,
+) -> (Vec<UiItem>, HashMap<AppId, usize>) {
+    let items: Vec<UiItem> = snapshot
+        .entries
+        .iter()
+        .map(|app| UiItem::from_indexed(app, engine))
+        .collect();
+    let id_to_idx = items
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| (item.id.clone(), idx))
+        .collect();
+    (items, id_to_idx)
+}
+
+impl Focusable for SlingLauncher {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.search_input.focus_handle(cx)
+    }
+}

@@ -1,0 +1,266 @@
+use std::sync::Arc;
+
+use gpui_kit::{
+    AppContext as _, ClipboardItem, Context, Focusable as _, Window,
+    component::{Theme, ThemeMode, input::InputState},
+};
+use sling_core::{LaunchSpec, ThemePreference};
+use sling_engine::{CMD_GRID_ID, CMD_RESCAN_ID, CMD_SETTINGS_ID, eval_quick_calc};
+
+use super::SlingLauncher;
+use crate::{editor_modal::MetadataEditorState, model::AppActionKind};
+
+impl SlingLauncher {
+    pub fn set_action_index(&mut self, idx: usize, cx: &mut Context<Self>) {
+        self.action_idx = idx;
+        cx.notify();
+    }
+
+    pub fn run_action_kind(
+        &mut self,
+        kind: AppActionKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item_idx) = self.selected_item_index(cx) else {
+            return;
+        };
+        let item = self.items[item_idx].clone();
+        self.show_actions = false;
+
+        match item.id.as_str() {
+            CMD_RESCAN_ID => {
+                self.is_scanning = true;
+                self.status_toast = Some(("正在后台重新扫描全部程序目录...".into(), false));
+                (self.callbacks.on_rescan)();
+                self.search_input
+                    .update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
+                return;
+            }
+            CMD_GRID_ID => {
+                self.toggle_view_mode(cx);
+                self.search_input
+                    .update(cx, |input, cx| input.focus(window, cx));
+                return;
+            }
+            CMD_SETTINGS_ID => {
+                self.open_settings(window, cx);
+                return;
+            }
+            _ => {}
+        }
+
+        match kind {
+            AppActionKind::Open | AppActionKind::RunAsAdmin => {
+                let run_as_admin = kind == AppActionKind::RunAsAdmin;
+                let spec = LaunchSpec {
+                    target_path: item.target_path.clone(),
+                    working_dir: (!item.working_dir_path.as_os_str().is_empty())
+                        .then(|| item.working_dir_path.clone()),
+                    args: Vec::new(),
+                    run_as_admin,
+                };
+                let executor = Arc::clone(&self.executor);
+                let engine = Arc::clone(&self.engine);
+                let id = item.id.clone();
+                let q = self.query(cx);
+                let name = item.name.clone();
+                let wd = item.working_dir.clone();
+                let on_hide = Arc::clone(&self.callbacks.on_hide);
+
+                cx.spawn(async move |this, cx| {
+                    let outcome = cx
+                        .background_executor()
+                        .spawn(async move {
+                            executor.launch(&spec)?;
+                            engine.record_launch(&id, Some(&q))
+                        })
+                        .await;
+                    let _ = this.update(cx, |view, cx| match outcome {
+                        Ok(snap) => {
+                            let msg = if run_as_admin {
+                                format!("已以管理员启动 {name}")
+                            } else if wd != "—" {
+                                format!("已启动 {name} · CWD: {wd}")
+                            } else {
+                                format!("已执行 {name}")
+                            };
+                            view.status_toast = Some((msg.into(), true));
+                            view.apply_snapshot(snap, cx);
+                            (on_hide)();
+                        }
+                        Err(err) => {
+                            view.status_toast = Some((format!("执行失败: {err}").into(), false));
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            AppActionKind::OpenFolder => {
+                let executor = Arc::clone(&self.executor);
+                let target = item.target_path.clone();
+                let wd = item.working_dir.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move { executor.open_containing_folder(&target) })
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.status_toast = Some(match res {
+                            Ok(()) => (format!("已在资源管理器定位 {wd}").into(), true),
+                            Err(e) => (format!("无法打开目录: {e}").into(), false),
+                        });
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            AppActionKind::CopyPath => {
+                let path = item.target_path.display().to_string();
+                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                self.status_toast = Some((format!("已复制路径: {path}").into(), true));
+            }
+            AppActionKind::TogglePin => {
+                let engine = Arc::clone(&self.engine);
+                let id = item.id.clone();
+                let name = item.name.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move { engine.toggle_pin(&id) })
+                        .await;
+                    if let Ok((pinned, snap)) = res {
+                        let _ = this.update(cx, |view, cx| {
+                            view.status_toast = Some((
+                                if pinned {
+                                    format!("已置顶 {name}")
+                                } else {
+                                    format!("已取消置顶 {name}")
+                                }
+                                .into(),
+                                true,
+                            ));
+                            view.apply_snapshot(snap, cx);
+                        });
+                    }
+                })
+                .detach();
+            }
+            AppActionKind::EditMetadata => {
+                let initial_aliases = item.custom_aliases.join(", ");
+                let initial_category = item.category.clone();
+                let aliases_input = cx.new(|cx| {
+                    let mut st =
+                        InputState::new(window, cx).placeholder("例如: pot, 播放器, video");
+                    if !initial_aliases.is_empty() {
+                        st.set_value(initial_aliases, window, cx);
+                    }
+                    st
+                });
+                let category_input = cx.new(|cx| {
+                    let mut st =
+                        InputState::new(window, cx).placeholder("例如: 影音工具 / 系统诊断");
+                    if !initial_category.is_empty() {
+                        st.set_value(initial_category, window, cx);
+                    }
+                    st
+                });
+                aliases_input.update(cx, |input, cx| input.focus(window, cx));
+                self.metadata_editor = Some(MetadataEditorState {
+                    app_id: item.id,
+                    app_name: item.name,
+                    aliases_input,
+                    category_input,
+                });
+                cx.notify();
+                return;
+            }
+            AppActionKind::HideFromIndex => {
+                let engine = Arc::clone(&self.engine);
+                let id = item.id.clone();
+                let name = item.name.clone();
+                self.selected_idx = self.selected_idx.saturating_sub(1);
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move { engine.set_hidden(&id, true) })
+                        .await;
+                    if let Ok(snap) = res {
+                        let _ = this.update(cx, |view, cx| {
+                            view.status_toast = Some((format!("已从索引隐藏 {name}").into(), true));
+                            view.apply_snapshot(snap, cx);
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
+
+        self.search_input
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn confirm_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(modal) = &self.settings_modal {
+            if modal.hotkey_input.focus_handle(cx).is_focused(window) {
+                self.apply_hotkey_from_settings(cx);
+            } else {
+                self.add_root_from_settings(window, cx);
+            }
+            return;
+        }
+        if self.metadata_editor.is_some() {
+            self.save_metadata_editor(window, cx);
+            return;
+        }
+        if self.show_actions {
+            let acts = self.current_actions(cx);
+            if let Some(act) = acts.get(self.action_idx) {
+                self.run_action_kind(act.kind, window, cx);
+            }
+            return;
+        }
+        let q = self.query(cx);
+        if let Some(ans) = eval_quick_calc(&q) {
+            cx.write_to_clipboard(ClipboardItem::new_string(ans.clone()));
+            self.status_toast = Some((format!("已复制计算结果: {ans}").into(), true));
+            cx.notify();
+            return;
+        }
+        self.run_action_kind(AppActionKind::Open, window, cx);
+    }
+
+    pub(super) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dark_mode = !self.dark_mode;
+        let mode = if self.dark_mode {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        Theme::change(mode, Some(window), cx);
+        let pref = if self.dark_mode {
+            ThemePreference::Dark
+        } else {
+            ThemePreference::Light
+        };
+        let engine = Arc::clone(&self.engine);
+        cx.background_executor()
+            .spawn(async move {
+                let _ = engine.update_config(|cfg| cfg.theme = pref);
+            })
+            .detach();
+        self.status_toast = Some((
+            if self.dark_mode {
+                "已切换为 Obsidian 暗色主题"
+            } else {
+                "已切换为 Linear 浅色主题"
+            }
+            .into(),
+            false,
+        ));
+        cx.notify();
+    }
+}

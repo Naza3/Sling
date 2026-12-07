@@ -1,0 +1,374 @@
+use gpui_kit::{
+    App, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, TestSupportExt as _, Window,
+    assets::IconName,
+    component::{Icon, Sizable as _, h_flex, input::Input},
+    div,
+    prelude::FluentBuilder as _,
+    px,
+};
+use sling_core::ViewMode;
+
+use super::SlingLauncher;
+use crate::{
+    model::FilterTab,
+    theme::Palette,
+    widgets::{footer_hint, kbd_cap},
+};
+
+impl SlingLauncher {
+    pub(super) fn render_header(
+        &self,
+        query: &str,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex()
+            .id("drag-header")
+            .h(px(56.0))
+            .w_full()
+            .flex_none()
+            .px(px(16.0))
+            .gap(px(10.0))
+            .items_center()
+            .bg(p.top_sheen())
+            .border_b_1()
+            .border_color(p.divider)
+            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                window.start_window_move();
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(26.0))
+                    .rounded(px(7.0))
+                    .bg(p.accent_soft)
+                    .border_1()
+                    .border_color(p.accent_border)
+                    .child(
+                        Icon::new(if query.is_empty() {
+                            IconName::Command
+                        } else {
+                            IconName::Search
+                        })
+                        .size(px(14.0))
+                        .text_color(p.accent_text),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        Input::new(&self.search_input)
+                            .id("search-input")
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false)
+                            .cleanable(true)
+                            .large()
+                            .p_0(),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(self.icon_btn(
+                        "btn-grid",
+                        if self.view_mode == ViewMode::CategoryGrid {
+                            IconName::List
+                        } else {
+                            IconName::LayoutGrid
+                        },
+                        self.view_mode == ViewMode::CategoryGrid,
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            this.toggle_view_mode(cx);
+                        }),
+                    ))
+                    .child(self.icon_btn(
+                        "btn-settings",
+                        IconName::Settings,
+                        self.settings_modal.is_some(),
+                        p,
+                        cx.listener(|this, _, window, cx| {
+                            this.open_settings(window, cx);
+                        }),
+                    ))
+                    .child(self.icon_btn(
+                        "btn-inspector",
+                        IconName::PanelRight,
+                        self.show_inspector,
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            this.toggle_inspector(cx);
+                        }),
+                    ))
+                    .child(self.icon_btn(
+                        "btn-theme",
+                        if self.dark_mode {
+                            IconName::Sun
+                        } else {
+                            IconName::Moon
+                        },
+                        false,
+                        p,
+                        cx.listener(|this, _, window, cx| {
+                            this.toggle_theme(window, cx);
+                        }),
+                    ))
+                    .child(self.icon_btn(
+                        "btn-close",
+                        IconName::X,
+                        false,
+                        p,
+                        cx.listener(|this, _, _, _| {
+                            (this.callbacks.on_hide)();
+                        }),
+                    )),
+            )
+    }
+
+    pub(super) fn render_filter_bar(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex()
+            .h(px(38.0))
+            .w_full()
+            .flex_none()
+            .px(px(14.0))
+            .items_center()
+            .justify_between()
+            .bg(p.sub_bar_bg)
+            .border_b_1()
+            .border_color(p.divider)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .children(FilterTab::ALL.into_iter().map(|tab| {
+                        let active = self.filter == tab;
+                        let count = self.count_for(tab);
+                        let hover_bg = p.pill_hover_bg;
+                        h_flex()
+                            .id(("tab", tab as usize))
+                            .h(px(24.0))
+                            .px(px(9.0))
+                            .rounded(px(6.0))
+                            .items_center()
+                            .gap(px(5.0))
+                            .cursor_pointer()
+                            .when(active, |this| {
+                                this.bg(p.pill_active_bg)
+                                    .border_1()
+                                    .border_color(p.pill_active_border)
+                            })
+                            .when(!active, |this| this.hover(move |s| s.bg(hover_bg)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.filter = tab;
+                                this.selected_idx = 0;
+                                this.scroll_handle.scroll_to_item(0);
+                                this.search_input.update(cx, |i, cx| i.focus(window, cx));
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(if active { p.text_primary } else { p.text_muted })
+                                    .child(tab.label()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(if active { p.accent_text } else { p.text_faint })
+                                    .child(count.to_string()),
+                            )
+                    })),
+            )
+            .child(
+                h_flex()
+                    .id("portable-summary-trigger")
+                    .items_center()
+                    .gap(px(5.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings(window, cx);
+                    }))
+                    .child(
+                        Icon::new(IconName::Usb)
+                            .size(px(11.5))
+                            .text_color(p.success),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(p.text_muted)
+                            .child(self.portable_root_label.clone()),
+                    ),
+            )
+    }
+
+    pub(super) fn render_footer(
+        &self,
+        mode_tag: &str,
+        scan_ms: u64,
+        total_matched: usize,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let footer_status = if self.is_scanning {
+            format!("Sling · {mode_tag} · 正在同步扫描...")
+        } else if scan_ms > 0 {
+            format!("Sling · {mode_tag} · {total_matched} 项就绪 ({scan_ms}ms)")
+        } else {
+            format!("Sling · {mode_tag} · {total_matched} 项就绪")
+        };
+
+        h_flex()
+            .h(px(38.0))
+            .w_full()
+            .flex_none()
+            .px(px(14.0))
+            .items_center()
+            .justify_between()
+            .bg(p.footer_bg)
+            .border_t_1()
+            .border_color(p.divider)
+            .child(match &self.status_toast {
+                Some((msg, is_ok)) => h_flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .min_w_0()
+                    .flex_1()
+                    .mr(px(12.0))
+                    .px(px(7.0))
+                    .py(px(2.5))
+                    .rounded(px(6.0))
+                    .when(*is_ok, |this| this.bg(p.success_bg))
+                    .when(!*is_ok, |this| this.bg(p.accent_soft))
+                    .child(
+                        Icon::new(if *is_ok {
+                            IconName::Check
+                        } else {
+                            IconName::Sparkles
+                        })
+                        .size(px(12.5))
+                        .text_color(if *is_ok {
+                            p.success
+                        } else {
+                            p.accent_text
+                        }),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.0))
+                            .text_color(if *is_ok { p.success } else { p.text_secondary })
+                            .child(msg.clone()),
+                    ),
+                None => h_flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        Icon::new(IconName::Rocket)
+                            .size(px(12.5))
+                            .text_color(p.accent_text),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(p.text_muted)
+                            .child(footer_status),
+                    ),
+            })
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .flex_none()
+                    .child(footer_hint("↑↓", "选择", p))
+                    .child(footer_hint("Tab", "筛选", p))
+                    .child(footer_hint(
+                        "Ctrl+G",
+                        if self.view_mode == ViewMode::CategoryGrid {
+                            "列表"
+                        } else {
+                            "网格"
+                        },
+                        p,
+                    ))
+                    .child(footer_hint("↵", "启动", p))
+                    .child(
+                        h_flex()
+                            .id("footer-actions-btn")
+                            .items_center()
+                            .gap(px(5.0))
+                            .px(px(7.0))
+                            .py(px(3.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .when(self.show_actions, |this| this.bg(p.accent_soft))
+                            .hover(move |s| s.bg(p.pill_hover_bg))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_actions = !this.show_actions;
+                                this.action_idx = 0;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(if self.show_actions {
+                                        p.accent_text
+                                    } else {
+                                        p.text_secondary
+                                    })
+                                    .child("更多操作"),
+                            )
+                            .child(kbd_cap("Ctrl+K", p)),
+                    ),
+            )
+    }
+
+    fn icon_btn(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        active: bool,
+        p: &Palette,
+        on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        let hover_bg = p.pill_hover_bg;
+        div()
+            .id(id)
+            .test_support()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(26.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .when(active, |this| {
+                this.bg(p.accent_soft)
+                    .border_1()
+                    .border_color(p.accent_border)
+            })
+            .when(!active, |this| this.hover(move |s| s.bg(hover_bg)))
+            .on_click(on_click)
+            .child(Icon::new(icon).size(px(14.0)).text_color(if active {
+                p.accent_text
+            } else {
+                p.text_muted
+            }))
+    }
+}

@@ -1,0 +1,272 @@
+use gpui_kit::{
+    Context, ExternalPaths, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    SharedString, Styled, Window,
+    component::{h_flex, v_flex},
+    prelude::FluentBuilder as _,
+};
+use sling_core::{AppId, StorageMode, ViewMode};
+use sling_engine::eval_quick_calc;
+
+use super::{
+    ConfirmItem, CopyPathAction, EditMetadata, EscapeAction, HideAppAction, NextFilter,
+    OpenFolderAction, OpenSettings, PrevFilter, QuitApp, RunAsAdminAction, SelectDown, SelectLeft,
+    SelectRight, SelectUp, SlingLauncher, ToggleActions, ToggleGrid, ToggleInspector, TogglePin,
+    ToggleTheme,
+};
+use crate::{
+    editor_modal::render_metadata_editor,
+    grid_view::{group_grid_items, render_category_grid},
+    inspector::{render_actions_popover, render_inspector},
+    model::{AppActionKind, FilterTab, actions_for},
+    settings_modal::{SettingsModalProps, render_settings_modal},
+    theme::Palette,
+};
+
+impl Render for SlingLauncher {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::for_mode(self.dark_mode);
+        let query = self.query(cx);
+        let calc_result = eval_quick_calc(&query);
+
+        let (rows, grid_sections, sel_items, total_matched) = match self.view_mode {
+            ViewMode::SearchList => {
+                let (rows, sel_items, _, total) = self.build_rows(&query);
+                (rows, Vec::new(), sel_items, total)
+            }
+            ViewMode::CategoryGrid => {
+                let (matched, total) = self.matched_items(&query);
+                let (sections, ordered) = group_grid_items(&self.items, &matched);
+                (Vec::new(), sections, ordered, total)
+            }
+        };
+
+        let sel_idx = if sel_items.is_empty() {
+            0
+        } else {
+            self.selected_idx.min(sel_items.len() - 1)
+        };
+        let active_item = sel_items.get(sel_idx).map(|&idx| self.items[idx].clone());
+        let active_actions = active_item.as_ref().map(actions_for).unwrap_or_default();
+        let mode_tag = match self.engine.paths().mode {
+            StorageMode::Portable => "Portable",
+            StorageMode::Standard => "Standard",
+        };
+        let scan_ms = self.snapshot.scan_duration_ms;
+
+        let header = self.render_header(&query, &p, cx);
+        let filter_bar = self.render_filter_bar(&p, cx);
+        let main_body = match self.view_mode {
+            ViewMode::SearchList => self
+                .render_list_body(rows, &query, calc_result, sel_idx, &p, cx)
+                .into_any_element(),
+            ViewMode::CategoryGrid => render_category_grid(
+                &self.items,
+                grid_sections,
+                sel_idx,
+                &self.grid_scroll_handle,
+                &p,
+                cx,
+            )
+            .into_any_element(),
+        };
+        let footer = self.render_footer(mode_tag, scan_ms, total_matched, &p, cx);
+
+        let _ = window;
+
+        v_flex()
+            .id("sling-root")
+            .relative()
+            .size_full()
+            .key_context("SlingLauncher")
+            .track_focus(&self.focus_handle)
+            .bg(p.shell_bg)
+            .text_color(p.text_primary)
+            .border_1()
+            .border_color(p.shell_border)
+            .overflow_hidden()
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.handle_external_drop(paths, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.show_actions {
+                        this.show_actions = false;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_action(cx.listener(|this, _: &SelectUp, _, cx| {
+                this.move_selection(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectDown, _, cx| {
+                this.move_selection(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectLeft, _, cx| {
+                if this.view_mode == ViewMode::CategoryGrid
+                    && this.query(cx).is_empty()
+                    && !this.show_actions
+                {
+                    this.move_selection(-1, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectRight, _, cx| {
+                if this.view_mode == ViewMode::CategoryGrid
+                    && this.query(cx).is_empty()
+                    && !this.show_actions
+                {
+                    this.move_selection(1, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ConfirmItem, window, cx| {
+                this.confirm_current(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RunAsAdminAction, window, cx| {
+                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                    return;
+                }
+                this.run_action_kind(AppActionKind::RunAsAdmin, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextFilter, window, cx| {
+                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                    return;
+                }
+                this.filter = this.filter.next();
+                this.selected_idx = 0;
+                this.show_actions = false;
+                this.scroll_handle.scroll_to_item(0);
+                this.search_input.update(cx, |i, cx| i.focus(window, cx));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &PrevFilter, window, cx| {
+                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                    return;
+                }
+                this.filter = this.filter.prev();
+                this.selected_idx = 0;
+                this.show_actions = false;
+                this.scroll_handle.scroll_to_item(0);
+                this.search_input.update(cx, |i, cx| i.focus(window, cx));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleActions, _, cx| {
+                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                    return;
+                }
+                this.show_actions = !this.show_actions;
+                this.action_idx = 0;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| {
+                this.toggle_inspector(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleGrid, _, cx| {
+                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                    return;
+                }
+                this.toggle_view_mode(cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                if this.settings_modal.is_some() {
+                    this.close_settings(window, cx);
+                } else {
+                    this.open_settings(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &TogglePin, window, cx| {
+                this.run_action_kind(AppActionKind::TogglePin, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &EditMetadata, window, cx| {
+                this.run_action_kind(AppActionKind::EditMetadata, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenFolderAction, window, cx| {
+                this.run_action_kind(AppActionKind::OpenFolder, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &HideAppAction, window, cx| {
+                this.run_action_kind(AppActionKind::HideFromIndex, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopyPathAction, window, cx| {
+                this.run_action_kind(AppActionKind::CopyPath, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTheme, window, cx| {
+                this.toggle_theme(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &EscapeAction, window, cx| {
+                if this.settings_modal.is_some() {
+                    this.close_settings(window, cx);
+                    return;
+                }
+                if this.metadata_editor.is_some() {
+                    this.close_metadata_editor(window, cx);
+                    return;
+                }
+                if this.show_actions {
+                    this.show_actions = false;
+                } else if !this.query(cx).is_empty() {
+                    this.search_input
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    this.selected_idx = 0;
+                } else if this.filter != FilterTab::All {
+                    this.filter = FilterTab::All;
+                    this.selected_idx = 0;
+                } else {
+                    this.status_toast = None;
+                    (this.callbacks.on_hide)();
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|_, _: &QuitApp, _, cx| {
+                cx.quit();
+            }))
+            .child(header)
+            .child(filter_bar)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(main_body)
+                    .when(self.show_inspector, |this| {
+                        this.child(render_inspector(active_item.as_ref(), &p, cx))
+                    }),
+            )
+            .child(footer)
+            .when(self.show_actions && !active_actions.is_empty(), |this| {
+                let name: SharedString = active_item
+                    .as_ref()
+                    .map(|i| i.name.clone())
+                    .unwrap_or_else(|| "Sling".to_string())
+                    .into();
+                this.child(render_actions_popover(
+                    name,
+                    &active_actions,
+                    self.action_idx.min(active_actions.len() - 1),
+                    &p,
+                    cx,
+                ))
+            })
+            .when_some(self.metadata_editor.as_ref(), |this, editor| {
+                this.child(render_metadata_editor(editor, &p, cx))
+            })
+            .when_some(self.settings_modal.as_ref(), |this, modal| {
+                let cfg = self.engine.config();
+                let storage_root = self.engine.paths().root_dir.display().to_string();
+                let hidden_items: Vec<(AppId, String)> = self
+                    .items
+                    .iter()
+                    .filter(|i| i.hidden)
+                    .map(|i| (i.id.clone(), i.name.clone()))
+                    .collect();
+                let props = SettingsModalProps {
+                    config: &cfg,
+                    storage_mode: self.engine.paths().mode,
+                    storage_root: &storage_root,
+                    hidden_items: &hidden_items,
+                    autostart_on: self.autostart_enabled,
+                    dark_mode: self.dark_mode,
+                };
+                this.child(render_settings_modal(modal, &props, &p, cx))
+            })
+    }
+}

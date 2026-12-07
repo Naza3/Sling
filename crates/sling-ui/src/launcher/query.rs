@@ -1,0 +1,176 @@
+use gpui_kit::{App, Context};
+use sling_core::{SourceKind, ViewMode};
+
+use super::{ListRow, MAX_RENDERED_ITEMS, SlingLauncher};
+use crate::{
+    grid_view::group_grid_items,
+    model::{ActionEntry, FilterTab, UiItem, actions_for},
+};
+
+impl SlingLauncher {
+    pub(super) fn query(&self, cx: &App) -> String {
+        self.search_input.read(cx).value().to_string()
+    }
+
+    pub(super) fn matched_items(&self, query: &str) -> (Vec<(usize, Vec<usize>)>, usize) {
+        let hits = self.engine.search_in_snapshot(&self.snapshot, query);
+        let mut results: Vec<(usize, Vec<usize>)> = hits
+            .into_iter()
+            .filter_map(|hit| {
+                let &idx = self.id_to_idx.get(&hit.app_id)?;
+                let item = &self.items[idx];
+                if item.hidden || !self.filter.matches(item.source) {
+                    return None;
+                }
+                Some((idx, hit.matched_indices))
+            })
+            .collect();
+
+        let total = results.len();
+        results.truncate(MAX_RENDERED_ITEMS);
+        (results, total)
+    }
+
+    pub(super) fn build_rows(&self, query: &str) -> (Vec<ListRow>, Vec<usize>, Vec<usize>, usize) {
+        let (matched, total_matched) = self.matched_items(query);
+        let mut rows = Vec::new();
+        let mut selectable_item_indices = Vec::new();
+        let mut selectable_row_positions = Vec::new();
+
+        if !query.trim().is_empty() {
+            if !matched.is_empty() {
+                rows.push(ListRow::Heading("匹配结果"));
+                for (item_idx, matched_indices) in matched {
+                    let sel_ix = selectable_item_indices.len();
+                    selectable_item_indices.push(item_idx);
+                    selectable_row_positions.push(rows.len());
+                    rows.push(ListRow::Item {
+                        item_idx,
+                        selectable_idx: sel_ix,
+                        matched_indices,
+                    });
+                }
+            }
+            return (
+                rows,
+                selectable_item_indices,
+                selectable_row_positions,
+                total_matched,
+            );
+        }
+
+        type GroupRule = (&'static str, fn(&UiItem) -> bool);
+        let groups: [GroupRule; 4] = [
+            ("置顶常用 · PINNED", |i| i.pinned),
+            ("便携包 · PORTABLE", |i| {
+                !i.pinned && i.source == SourceKind::Portable
+            }),
+            ("已安装 · INSTALLED", |i| {
+                !i.pinned && matches!(i.source, SourceKind::Installed | SourceKind::Uwp)
+            }),
+            ("SCOOP 与系统命令", |i| {
+                !i.pinned && matches!(i.source, SourceKind::Scoop | SourceKind::Command)
+            }),
+        ];
+
+        for (title, pred) in groups {
+            let group_items: Vec<(usize, Vec<usize>)> = matched
+                .iter()
+                .filter(|(idx, _)| pred(&self.items[*idx]))
+                .cloned()
+                .collect();
+            if group_items.is_empty() {
+                continue;
+            }
+            rows.push(ListRow::Heading(title));
+            for (item_idx, matched_indices) in group_items {
+                let sel_ix = selectable_item_indices.len();
+                selectable_item_indices.push(item_idx);
+                selectable_row_positions.push(rows.len());
+                rows.push(ListRow::Item {
+                    item_idx,
+                    selectable_idx: sel_ix,
+                    matched_indices,
+                });
+            }
+        }
+
+        (
+            rows,
+            selectable_item_indices,
+            selectable_row_positions,
+            total_matched,
+        )
+    }
+
+    pub(super) fn selected_item_index(&self, cx: &App) -> Option<usize> {
+        let q = self.query(cx);
+        let sel_items: Vec<usize> = match self.view_mode {
+            ViewMode::SearchList => self.build_rows(&q).1,
+            ViewMode::CategoryGrid => {
+                let (matched, _) = self.matched_items(&q);
+                group_grid_items(&self.items, &matched).1
+            }
+        };
+        if sel_items.is_empty() {
+            None
+        } else {
+            Some(sel_items[self.selected_idx.min(sel_items.len() - 1)])
+        }
+    }
+
+    pub(super) fn current_actions(&self, cx: &App) -> Vec<ActionEntry> {
+        self.selected_item_index(cx)
+            .map(|idx| actions_for(&self.items[idx]))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.metadata_editor.is_some() || self.settings_modal.is_some() {
+            return;
+        }
+        if self.show_actions {
+            let len = self.current_actions(cx).len();
+            if len > 0 {
+                let next = (self.action_idx as isize + delta).rem_euclid(len as isize) as usize;
+                self.action_idx = next;
+                cx.notify();
+            }
+            return;
+        }
+        let q = self.query(cx);
+        match self.view_mode {
+            ViewMode::SearchList => {
+                let (_, sel_items, row_positions, _) = self.build_rows(&q);
+                let len = sel_items.len();
+                if len == 0 {
+                    return;
+                }
+                let cur = self.selected_idx.min(len - 1);
+                let next = (cur as isize + delta).rem_euclid(len as isize) as usize;
+                self.selected_idx = next;
+                if let Some(&row_ix) = row_positions.get(next) {
+                    self.scroll_handle.scroll_to_item(row_ix);
+                }
+            }
+            ViewMode::CategoryGrid => {
+                let (matched, _) = self.matched_items(&q);
+                let (_, ordered) = group_grid_items(&self.items, &matched);
+                let len = ordered.len();
+                if len == 0 {
+                    return;
+                }
+                let cur = self.selected_idx.min(len - 1);
+                self.selected_idx = (cur as isize + delta).rem_euclid(len as isize) as usize;
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn count_for(&self, tab: FilterTab) -> usize {
+        self.items
+            .iter()
+            .filter(|i| !i.hidden && tab.matches(i.source))
+            .count()
+    }
+}

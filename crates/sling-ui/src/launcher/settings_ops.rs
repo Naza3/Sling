@@ -1,0 +1,368 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gpui_kit::{AppContext as _, Context, ExternalPaths, Window, component::input::InputState};
+use sling_core::AppId;
+
+use super::{SlingLauncher, format_root_summary};
+use crate::settings_modal::SettingsModalState;
+
+impl SlingLauncher {
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_actions = false;
+        self.metadata_editor = None;
+        let current_hotkey = self.engine.config().hotkey;
+        let root_path_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(r"例如: D:\Portable"));
+        let root_label_input = cx.new(|cx| InputState::new(window, cx).placeholder("分组名称"));
+        let hotkey_input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("Alt+Space");
+            st.set_value(current_hotkey, window, cx);
+            st
+        });
+        root_path_input.update(cx, |i, cx| i.focus(window, cx));
+        self.settings_modal = Some(SettingsModalState {
+            root_path_input,
+            root_label_input,
+            hotkey_input,
+        });
+
+        let check_autostart = Arc::clone(&self.callbacks.is_autostart_enabled);
+        cx.spawn(async move |this, cx| {
+            let enabled = cx
+                .background_executor()
+                .spawn(async move { (check_autostart)() })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.autostart_enabled != enabled {
+                    view.autostart_enabled = enabled;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+
+        cx.notify();
+    }
+
+    pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_modal = None;
+        self.search_input
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn add_root_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(modal) = &self.settings_modal else {
+            return;
+        };
+        let raw_path = modal.root_path_input.read(cx).value().trim().to_string();
+        let label = modal.root_label_input.read(cx).value().trim().to_string();
+        if raw_path.is_empty() {
+            return;
+        }
+        modal
+            .root_path_input
+            .update(cx, |i, cx| i.set_value("", window, cx));
+        modal
+            .root_label_input
+            .update(cx, |i, cx| i.set_value("", window, cx));
+
+        let engine = Arc::clone(&self.engine);
+        let resolve_serial = Arc::clone(&self.callbacks.resolve_volume_serial);
+        let on_watch_dir = Arc::clone(&self.callbacks.on_watch_dir);
+        let on_rescan = Arc::clone(&self.callbacks.on_rescan);
+
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let path = PathBuf::from(&raw_path);
+                    if !path.is_dir() {
+                        return Err(format!("目录不存在: {raw_path}"));
+                    }
+                    let serial = (resolve_serial)(&path);
+                    let cfg = engine
+                        .add_portable_root(label, path.clone(), serial)
+                        .map_err(|e| format!("保存配置失败: {e}"))?;
+                    (on_watch_dir)(&path);
+                    (on_rescan)();
+                    Ok((cfg, raw_path))
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| match outcome {
+                Ok((cfg, added_path)) => {
+                    view.portable_root_label = format_root_summary(&cfg);
+                    view.status_toast =
+                        Some((format!("已添加便携根目录: {added_path}").into(), true));
+                    cx.notify();
+                }
+                Err(msg) => {
+                    view.status_toast = Some((msg.into(), false));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove_portable_root_by_id(&mut self, root_id: &str, cx: &mut Context<Self>) {
+        let engine = Arc::clone(&self.engine);
+        let on_rescan = Arc::clone(&self.callbacks.on_rescan);
+        let id = root_id.to_string();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let cfg = engine.remove_portable_root(&id)?;
+                    (on_rescan)();
+                    Ok::<_, sling_core::SlingError>(cfg)
+                })
+                .await;
+            if let Ok(cfg) = res {
+                let _ = this.update(cx, |view, cx| {
+                    view.portable_root_label = format_root_summary(&cfg);
+                    view.status_toast = Some(("已移除便携根目录并触发重扫".into(), true));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn toggle_portable_root_by_id(&mut self, root_id: &str, cx: &mut Context<Self>) {
+        let engine = Arc::clone(&self.engine);
+        let on_rescan = Arc::clone(&self.callbacks.on_rescan);
+        let id = root_id.to_string();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let cfg = engine.toggle_portable_root(&id)?;
+                    (on_rescan)();
+                    Ok::<_, sling_core::SlingError>(cfg)
+                })
+                .await;
+            if let Ok(cfg) = res {
+                let _ = this.update(cx, |view, cx| {
+                    view.portable_root_label = format_root_summary(&cfg);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn apply_hotkey_from_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(modal) = &self.settings_modal else {
+            return;
+        };
+        let spec = modal.hotkey_input.read(cx).value().trim().to_string();
+        if spec.is_empty() {
+            return;
+        }
+        let engine = Arc::clone(&self.engine);
+        let on_hotkey_change = Arc::clone(&self.callbacks.on_hotkey_change);
+
+        cx.spawn(async move |this, cx| {
+            let ok = cx
+                .background_executor()
+                .spawn(async move {
+                    if (on_hotkey_change)(&spec) {
+                        let _ = engine.update_config(|cfg| cfg.hotkey = spec.clone());
+                        Ok(spec)
+                    } else {
+                        Err(spec)
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| match ok {
+                Ok(spec) => {
+                    view.status_toast = Some((format!("全局热键已更新为 {spec}").into(), true));
+                    cx.notify();
+                }
+                Err(spec) => {
+                    view.status_toast =
+                        Some((format!("热键无效或被其他程序占用: {spec}").into(), false));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_autostart(&mut self, cx: &mut Context<Self>) {
+        let next = !self.autostart_enabled;
+        let engine = Arc::clone(&self.engine);
+        let set_autostart = Arc::clone(&self.callbacks.set_autostart_enabled);
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    (set_autostart)(next)?;
+                    let _ = engine.update_config(|cfg| cfg.launch_at_startup = next);
+                    Ok::<bool, String>(next)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| match res {
+                Ok(enabled) => {
+                    view.autostart_enabled = enabled;
+                    view.status_toast = Some((
+                        if enabled {
+                            "已开启开机自动启动"
+                        } else {
+                            "已关闭开机自动启动"
+                        }
+                        .into(),
+                        true,
+                    ));
+                    cx.notify();
+                }
+                Err(err) => {
+                    view.status_toast = Some((format!("设置开机自启失败: {err}").into(), false));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_theme_public(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_theme(window, cx);
+    }
+
+    pub fn unhide_app_by_id(&mut self, app_id: AppId, name: String, cx: &mut Context<Self>) {
+        let engine = Arc::clone(&self.engine);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { engine.set_hidden(&app_id, false) })
+                .await;
+            if let Ok(snap) = res {
+                let _ = this.update(cx, |view, cx| {
+                    view.status_toast = Some((format!("已从黑名单恢复 {name}").into(), true));
+                    view.apply_snapshot(snap, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Handles external folders or `.exe` files dropped onto the Sling window (off the UI thread).
+    pub(super) fn handle_external_drop(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        let dropped: Vec<PathBuf> = paths.paths().to_vec();
+        if dropped.is_empty() {
+            return;
+        }
+        let engine = Arc::clone(&self.engine);
+        let resolve_serial = Arc::clone(&self.callbacks.resolve_volume_serial);
+        let on_watch_dir = Arc::clone(&self.callbacks.on_watch_dir);
+        let on_rescan = Arc::clone(&self.callbacks.on_rescan);
+
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut added = 0usize;
+                    let mut last_cfg = None;
+                    for raw in dropped {
+                        let dir = if raw.is_dir() {
+                            raw
+                        } else if raw.is_file()
+                            && raw
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                            && let Some(parent) = raw.parent()
+                        {
+                            parent.to_path_buf()
+                        } else {
+                            continue;
+                        };
+                        let label = dir
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("Portable")
+                            .to_string();
+                        let serial = (resolve_serial)(&dir);
+                        if let Ok(cfg) = engine.add_portable_root(label, dir.clone(), serial) {
+                            (on_watch_dir)(&dir);
+                            last_cfg = Some(cfg);
+                            added += 1;
+                        }
+                    }
+                    if added > 0 {
+                        (on_rescan)();
+                    }
+                    (added, last_cfg)
+                })
+                .await;
+
+            if outcome.0 > 0 {
+                let _ = this.update(cx, |view, cx| {
+                    if let Some(cfg) = outcome.1 {
+                        view.portable_root_label = format_root_summary(&cfg);
+                    }
+                    view.status_toast = Some((
+                        format!("已拖入收录 {} 个便携目录，正在后台扫描...", outcome.0).into(),
+                        true,
+                    ));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn close_metadata_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.metadata_editor = None;
+        self.search_input
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn save_metadata_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.metadata_editor.take() else {
+            return;
+        };
+        let aliases_raw = editor.aliases_input.read(cx).value().to_string();
+        let category_raw = editor.category_input.read(cx).value().to_string();
+        let aliases: Vec<String> = aliases_raw
+            .split([',', '，'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let category = {
+            let trimmed = category_raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        };
+
+        let engine = Arc::clone(&self.engine);
+        let app_id = editor.app_id;
+        let app_name = editor.app_name;
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    engine.update_alias_and_category(&app_id, &aliases, category.as_deref())
+                })
+                .await;
+            if let Ok(snap) = res {
+                let _ = this.update(cx, |view, cx| {
+                    view.status_toast =
+                        Some((format!("已保存 {app_name} 的别名与分类").into(), true));
+                    view.apply_snapshot(snap, cx);
+                });
+            }
+        })
+        .detach();
+
+        self.search_input
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+}

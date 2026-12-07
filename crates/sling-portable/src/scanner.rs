@@ -349,7 +349,7 @@ fn strip_arch_suffix(lower_stem: &str) -> String {
         "_aarch64", "-aarch64", "aarch64", "_arm64", "-arm64", "arm64", "_amd64", "-amd64",
         "amd64", "_win64", "-win64", "win64", "_win32", "-win32", "win32", "_x86_64", "-x86_64",
         "x86_64", "_x64", "-x64", "x64", "_x86", "-x86", "x86", "_64bit", "-64bit", "64bit",
-        "_32bit", "-32bit", "32bit", "_64", "-64", "64", "_32", "-32", "32",
+        "_32bit", "-32bit", "32bit", "_64a", "-64a", "64a", "_64", "-64", "64", "_32", "-32", "32",
     ];
     for suf in SUFFIXES {
         if let Some(stripped) = lower_stem.strip_suffix(suf) {

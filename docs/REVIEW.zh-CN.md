@@ -45,3 +45,14 @@ Sling 定位为 AI 长期持续开发的 Windows 原生启动器。为在高频�
 - **便携发现与 PE 解析（`ab6eac0`）**：封堵 `.sling.toml`/`appinfo.ini`/`manifest.json` 路径穿越与符号链接逃逸、修正 U 盘卷标重定位优先级、加固 PE `OptionalHeader` / `checked_add` 边界与 `VS_VERSION_INFO` `wValueLength` 校验（消除空 `ProductName` 误读下一字段）。
 - **核心、引擎与检索（`7a85125`、`d85d029`）**：实现损坏 `config.toml` 自动备份恢复、`AppId` 跨源去重 + `INSERT OR REPLACE`、锁内单调快照发布消除 ABA 竞态、单发现源容错隔离、纯内存 UI 图标查询零系统调用、图标临时文件并发防踩踏、`DirectoryWatcher` 尾沿防抖与动态新增目录监听、SQLite `busy_timeout`/`user_version`/有界 `query_memory`，以及支持运算符优先级与括号的防溢出计算器。
 - **UI、应用主循环与模块化（`288c956`、`7ddcfbc`）**：清除 UI 线程所有同步磁盘/注册表/配置 I/O、用零轮询 `AsyncSignalQueue`/`AsyncFlag` 替换 50Hz/250ms 后台轮询、统一 `CategoryGrid` 视觉与键盘方向导航、补齐 `Ctrl+Shift+Enter` 管理员启动、持久化主题/检视面板/视图模式/开机自启配置、黑名单改为可滚动视图，并将 1,943 行 `launcher.rs` 拆解为 `crates/sling-ui/src/launcher/` 下 7 个精简子模块。
+
+---
+
+## 5. Milestone 5 深度硬化审计成果
+
+针对 Milestone 5（多架构收敛、毛玻璃缩放、常驻热切换与隐私优先 AI）执行五层审查，共检出并闭环修复 **3 项 P0 阻塞、5 项 P1 缺陷、3 项 P2 可靠性项**，自动化测试套件由 **75 项扩充至 79 项全绿**（`core` 9、`portable` 16、`search` 13、`win` 20、`engine` 14、`ui` 1 单元 + 6 无头 UI 集成测试）：
+
+- **Win32 安全传输、DPAPI 与托盘（`f60e12c`）**：加固 `WinHttpClient` 对回环地址强制直连（`WINHTTP_ACCESS_TYPE_NO_PROXY`，绕过 Clash/v2ray/PAC 代理）、禁用 301/302 自动跳转（`WINHTTP_OPTION_REDIRECT_POLICY_NEVER`）、拦截 Bearer Token 中的 CRLF 头注入与非法 URL/userinfo；升级 `DpapiSecretStore` 使用 `MoveFileExW` 实现 NTFS 原子覆盖写盘；修复 `WM_SET_TRAY_VISIBLE` 并发状态收敛；补齐 `ExtractIconExW` 返回 `u32::MAX` 校验并优先读取 PortableApps `AppInfo/appicon.ico`。
+- **ARM64 多架构收敛（`dfc1838`、`409d947`）**：补齐 Sysinternals `*64a.exe` 后缀识别，确保 ARM64 Windows 下 `procexp64a` / `procexp64` / `procexp` 正确收敛为单条目。
+- **隐私 AI、离线词典与功能搜索精度（`5b7c659`）**：封堵 `is_loopback_url` 的 IPv6/端口绕过边界、为 `excluded_roots` 补齐目录分隔符边界校验、实现多批次 AI 富化按批增量持久化（中途超时/限流不丢已成功结果）、修复离线词典后缀裁剪顺序并限制 `code`/`files`/`fork`/`arc`/`zen` 等歧义词仅匹配可执行文件名、移除模板描述对功能搜索的污染，并将功能拼音预计算限定在精炼关键词以消除长句 2 字母误命中。
+- **UI 竞态、密钥掩码与 Win11 材质热切换（`b890211`）**：消除点击「一键 AI 补全」时保存与读取 DPAPI 密钥的并发竞态（同一后台任务内严格先写后用）、为 API Key 输入框启用密码掩码与显隐切换（`Eye`/`EyeOff`）、并在从 Acrylic/Blur 切往 Mica/MicaAlt 时先重置旧合成策略消除叠加伪影。

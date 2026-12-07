@@ -11,14 +11,16 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, GetCursorPos, GetForegroundWindow, GetWindowRect,
-    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, SW_HIDE, SW_SHOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow,
+    AllowSetForegroundWindow, BringWindowToTop, GWL_EXSTYLE, GWL_STYLE, GetClientRect,
+    GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, SW_HIDE, SW_SHOW, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongW,
+    SetWindowPos, ShowWindow, WS_CAPTION, WS_EX_DLGMODALFRAME, WS_EX_WINDOWEDGE, WS_THICKFRAME,
 };
 use windows::core::{s, w};
 
@@ -26,6 +28,8 @@ const WCA_ACCENT_POLICY: u32 = 19;
 const ACCENT_DISABLED: u32 = 0;
 const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
 const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+const FRAME_STYLE_MASK: u32 = WS_CAPTION.0 | WS_THICKFRAME.0;
+const FRAME_EXSTYLE_MASK: u32 = WS_EX_WINDOWEDGE.0 | WS_EX_DLGMODALFRAME.0;
 
 #[repr(C)]
 struct DwmMargins {
@@ -116,6 +120,121 @@ fn apply_win10_accent(hwnd: HWND, state: u32, flags: u32, gradient_color: u32) {
     }
 }
 
+/// Clears non-client border flags so `GetClientRect == GetWindowRect` on Win10 / WCA blur paths.
+pub(crate) fn strip_frame_style_bits(style: u32, ex_style: u32) -> (u32, u32) {
+    (style & !FRAME_STYLE_MASK, ex_style & !FRAME_EXSTYLE_MASK)
+}
+
+/// Restores `WS_CAPTION` and `WS_EX_WINDOWEDGE` when leaving WCA blur (e.g. Win11 Mica or Solid).
+pub(crate) fn restore_frame_style_bits(style: u32, ex_style: u32) -> (u32, u32) {
+    (style | WS_CAPTION.0, ex_style | WS_EX_WINDOWEDGE.0)
+}
+
+/// Removes the Win32 non-client frame (`L=8, R=8, B=8` invisible border left by GPUI's
+/// `WM_NCCALCSIZE`) so `SetWindowCompositionAttribute` never blurs an 8px naked strip
+/// outside GPUI's rendered client area, keeping screen position and client size unchanged.
+fn strip_win32_nonclient_frame(hwnd: HWND) {
+    // SAFETY: Standard Win32 style/geometry inspection and update on valid HWND.
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let (next_style, next_ex) = strip_frame_style_bits(style, ex_style);
+        if next_style == style && next_ex == ex_style {
+            return;
+        }
+        let visible = IsWindowVisible(hwnd).as_bool();
+        let mut client = RECT::default();
+        let mut origin = POINT::default();
+        let has_client = visible
+            && GetClientRect(hwnd, &mut client).is_ok()
+            && client.right > 0
+            && client.bottom > 0
+            && ClientToScreen(hwnd, &mut origin).as_bool();
+
+        let _ = SetWindowLongW(hwnd, GWL_STYLE, next_style as i32);
+        let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, next_ex as i32);
+        if has_client {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                origin.x,
+                origin.y,
+                client.right - client.left,
+                client.bottom - client.top,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        } else {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+/// Restores the standard Win32 frame (`WS_CAPTION | WS_EX_WINDOWEDGE`) while preserving the
+/// exact screen coordinates and pixel size of the visible client area (zero drift across toggles).
+fn restore_win32_standard_frame(hwnd: HWND) {
+    // SAFETY: Standard Win32 style/geometry inspection and update on valid HWND.
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let (next_style, next_ex) = restore_frame_style_bits(style, ex_style);
+        if next_style == style && next_ex == ex_style {
+            return;
+        }
+        let visible = IsWindowVisible(hwnd).as_bool();
+        let mut old_client = RECT::default();
+        let mut old_origin = POINT::default();
+        let has_client = visible
+            && GetClientRect(hwnd, &mut old_client).is_ok()
+            && old_client.right > 0
+            && old_client.bottom > 0
+            && ClientToScreen(hwnd, &mut old_origin).as_bool();
+
+        let _ = SetWindowLongW(hwnd, GWL_STYLE, next_style as i32);
+        let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, next_ex as i32);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+
+        if has_client {
+            let mut wr = RECT::default();
+            let mut new_client = RECT::default();
+            let mut new_origin = POINT::default();
+            if GetWindowRect(hwnd, &mut wr).is_ok()
+                && GetClientRect(hwnd, &mut new_client).is_ok()
+                && ClientToScreen(hwnd, &mut new_origin).as_bool()
+            {
+                let frame_w = (wr.right - wr.left) - (new_client.right - new_client.left);
+                let frame_h = (wr.bottom - wr.top) - (new_client.bottom - new_client.top);
+                let inset_l = new_origin.x - wr.left;
+                let inset_t = new_origin.y - wr.top;
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    old_origin.x - inset_l,
+                    old_origin.y - inset_t,
+                    (old_client.right - old_client.left) + frame_w,
+                    (old_client.bottom - old_client.top) + frame_h,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+}
+
 /// Send/Sync wrapper around a Win32 `HWND` for cursor-monitor positioning and fast show/hide.
 #[derive(Clone, Copy, Debug)]
 pub struct NativeWindowHandle(pub isize);
@@ -187,6 +306,7 @@ impl NativeWindowHandle {
 
         if style == BackdropStyle::Solid {
             apply_win10_accent(self.hwnd(), ACCENT_DISABLED, 0, 0);
+            restore_win32_standard_frame(self.hwnd());
             let none_backdrop = DWMSBT_NONE;
             // SAFETY: Resets DWM client glass margins and system backdrop on valid HWND.
             unsafe {
@@ -213,6 +333,7 @@ impl NativeWindowHandle {
                 );
                 let _ = DwmExtendFrameIntoClientArea(self.0 as *mut c_void, &zero_margins);
             }
+            strip_win32_nonclient_frame(self.hwnd());
             let (state, flags, abgr) = win10_accent_policy(style, dark_mode);
             apply_win10_accent(self.hwnd(), state, flags, abgr);
             return true;
@@ -239,18 +360,20 @@ impl NativeWindowHandle {
 
         if win11_supported {
             apply_win10_accent(self.hwnd(), ACCENT_DISABLED, 0, 0);
+            restore_win32_standard_frame(self.hwnd());
             // SAFETY: Only extend sheet-of-glass margins on Win11 where DWMWA_SYSTEMBACKDROP_TYPE succeeded.
             unsafe {
                 let _ = DwmExtendFrameIntoClientArea(self.0 as *mut c_void, &full_margins);
             }
             true
         } else {
-            // Windows 10 path: keep zero frame margins so DWM never paints a solid white
-            // titlebar or ghost close button across the frameless client area.
+            // Windows 10 path: keep zero frame margins (avoiding white titlebar/ghost `×`) AND
+            // strip the invisible 8px L/R/B non-client border so Acrylic doesn't bleed outside.
             // SAFETY: Valid HWND and stack-allocated zero DwmMargins.
             unsafe {
                 let _ = DwmExtendFrameIntoClientArea(self.0 as *mut c_void, &zero_margins);
             }
+            strip_win32_nonclient_frame(self.hwnd());
             let (state, flags, abgr) = win10_accent_policy(style, dark_mode);
             apply_win10_accent(self.hwnd(), state, flags, abgr);
             false
@@ -413,8 +536,29 @@ mod tests {
 
     use super::{
         ACCENT_DISABLED, ACCENT_ENABLE_ACRYLICBLURBEHIND, ACCENT_ENABLE_BLURBEHIND,
-        compute_window_position, win10_accent_policy,
+        compute_window_position, restore_frame_style_bits, strip_frame_style_bits,
+        win10_accent_policy,
     };
+
+    #[test]
+    fn strip_and_restore_frame_styles_preserve_core_window_flags() {
+        // Typical GPUI WindowKind::Normal on Win10: WS_VISIBLE | WS_CLIPSIBLINGS | WS_CAPTION | WS_SYSMENU
+        let style = 0x14C8_0000;
+        let ex_style = 0x0024_0100; // WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW | WS_EX_WINDOWEDGE
+
+        let (stripped, stripped_ex) = strip_frame_style_bits(style, ex_style);
+        assert_eq!(stripped, 0x1408_0000);
+        assert_eq!(stripped_ex, 0x0024_0000);
+        // Idempotent when called repeatedly
+        assert_eq!(
+            strip_frame_style_bits(stripped, stripped_ex),
+            (stripped, stripped_ex)
+        );
+
+        let (restored, restored_ex) = restore_frame_style_bits(stripped, stripped_ex);
+        assert_eq!(restored, style);
+        assert_eq!(restored_ex, ex_style);
+    }
 
     #[test]
     fn win10_accent_policy_uses_flags_2_and_nonzero_alpha_for_glass() {

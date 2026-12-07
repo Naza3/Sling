@@ -129,7 +129,13 @@ const CATALOG: &[CatalogEntry] = &[
         keywords: &["截图", "贴图", "取色", "标注", "screenshot", "pin"],
     },
     CatalogEntry {
-        patterns: &["sharex", "pixpin", "flameshot", "fscapture", "faststone"],
+        patterns: &[
+            "sharex",
+            "pixpin",
+            "flameshot",
+            "fscapture",
+            "faststone capture",
+        ],
         category: "截图设计",
         summary: "全能截图标注、长截图、OCR 文字识别与 GIF 录屏工具",
         keywords: &["截图", "长截图", "ocr", "录gif", "取色", "screenshot"],
@@ -142,6 +148,8 @@ const CATALOG: &[CatalogEntry] = &[
     },
     CatalogEntry {
         patterns: &[
+            "fsviewer",
+            "faststone image viewer",
             "honeyview",
             "bandiview",
             "imageglass",
@@ -608,6 +616,11 @@ mod tests {
 
         let vsc = lookup_offline_catalog("Visual Studio Code", "Code").unwrap();
         assert_eq!(vsc.category, "开发编程");
+
+        let fs_viewer = lookup_offline_catalog("FastStone Image Viewer", "FSViewer").unwrap();
+        assert_eq!(fs_viewer.category, "图像查看");
+        let fs_cap = lookup_offline_catalog("FastStone Capture", "FSCapture").unwrap();
+        assert_eq!(fs_cap.category, "截图设计");
     }
 
     #[test]

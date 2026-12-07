@@ -55,7 +55,10 @@
   - 设置页升级 `10%–100%` 连续不透明度滑块（`Slider`）与低透明度自适应明暗玻璃配色、新增 `12–22px` 独立字体大小滑块并同步 `Theme::global_mut(cx).font_size`（彻底消除切主题与逐帧重置），以及可实时热切换的 `窗口置顶` 开关（`HWND_TOPMOST` / `HWND_NOTOPMOST`）。
   - 列表项与网格卡片支持鼠标右键**就地跟随指针位置**弹出操作菜单并自动在右/下边缘向内翻转防溢出（键盘 `Ctrl+K` 保持右下角快捷停靠）；新增按来源安全卸载 / 移入回收站（便携软件经 `SHFileOperationW(FO_DELETE, FOF_ALLOWUNDO)` 严格限定顶层子目录并弹出原生确认框，绝不误删根目录或系统目录；已安装调用注册表 `UninstallString`，Scoop 调用 `scoop uninstall`，UWP 跳转系统应用管理）。
   - 修复弹窗滚轮/悬停穿透（`.occlude()` + `.on_scroll` 拦截）、右侧详情栏改为独立滚动主体 + 底部常驻 `启动 / 置顶 / 目录` 按钮栏，并拆分离线词库 `FastStone Image Viewer`（`图像查看`）与 `FastStone Capture`（`截图设计`）。
+- [x] **M5.5 — 双启动器形态（详情 / Raycast 简洁单栏）、空搜索最近常用置顶与鼠标按下热键录制（`V2.2`）**：
+  - 在 `SlingConfig` 与设置页外观栏新增 `LauncherLayoutMode`（`详情模式` / `简洁单栏`）：**详情模式**保持完整窗口，并在无搜索词时将近期高频使用的软件优先聚合到 **`最近常用 · RECENT`** 分组紧随置顶展示（`置顶 +100_000 > 最近常用 +10_000 + frecency > 未启动应用`，按 `last_launched_at` 降序并显示相对使用时间）；**简洁模式（Raycast 风格）**唤起仅显示单行搜索栏，顶边锚定在完整窗口中上黄金位置，输入关键词后严格向下平滑展开下拉列表（搜索框零上下跳动），清空或按 `Esc` 后自动折叠回单栏。
+  - 将设置页旧文本热键输入升级为**鼠标按下即录制的全局热键捕获控件**（`settings-hotkey-recorder`）：鼠标左键按下即暂停当前 Win32 `RegisterHotKey`（`WM_SUSPEND_HOTKEY`），通过 GPUI `cx.intercept_keystrokes` 拦截真实修饰键 + 主键组合（支持 `A-Z`、`0-9`、`F1-F24`、导航键及 OEM 符号键）并在按下瞬间绑定落盘；按 `Esc`、点击外部、焦点切入其他输入框、窗口失焦或热键冲突失败时自动取消并恢复原全局热键。
 
 ### Milestone 5 自动化验收汇总
 - `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、`cargo fmt`、`clippy -D warnings` 全绿）。
-- `cargo test --workspace`：**94 项全通过 / 0 失败**（`core` 9、`portable` 16、`search` 13、`win` 30、`engine` 15、`ui` 3 单元 + 8 无头 GPUI 集成测试）。
+- `cargo test --workspace`：**98 项全通过 / 0 失败**（`core` 9、`portable` 16、`search` 14、`win` 30、`engine` 15、`ui` 5 单元 + 9 无头 GPUI 集成测试）。

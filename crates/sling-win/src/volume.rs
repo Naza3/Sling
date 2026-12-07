@@ -1,7 +1,12 @@
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Storage::FileSystem::{GetLogicalDriveStringsW, GetVolumeInformationW};
+use windows::Win32::Storage::FileSystem::{
+    GetDriveTypeW, GetLogicalDriveStringsW, GetVolumeInformationW,
+};
 use windows::core::HSTRING;
+
+const DRIVE_REMOVABLE: u32 = 2;
+const DRIVE_FIXED: u32 = 3;
 
 /// Queries the Windows hex volume serial (`XXXX-XXXX`) for a drive root (e.g. `C:\`) or any path on it.
 pub fn volume_serial_for_path(path: &Path) -> Option<String> {
@@ -33,6 +38,11 @@ pub fn enumerate_drive_volumes() -> Vec<(PathBuf, String)> {
 
 fn volume_serial_for_root(root_str: &str) -> Option<String> {
     let root = HSTRING::from(root_str);
+    // SAFETY: Standard Win32 GetDriveTypeW query; skips offline network/optical drives to avoid stalls.
+    let drive_type = unsafe { GetDriveTypeW(&root) };
+    if drive_type != DRIVE_FIXED && drive_type != DRIVE_REMOVABLE {
+        return None;
+    }
     let mut serial: u32 = 0;
     // SAFETY: Standard Win32 GetVolumeInformationW querying volume serial number only.
     let ok =

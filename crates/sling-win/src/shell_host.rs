@@ -3,6 +3,7 @@ use std::mem::size_of;
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
 use std::thread;
+use std::time::Duration;
 
 use sling_core::{SlingError, SlingResult};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -12,16 +13,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     UnregisterHotKey,
 };
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON,
     IDI_APPLICATION, LoadIconW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
-    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
-    WS_OVERLAPPED,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage,
+    WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NULL,
+    WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -100,10 +102,18 @@ pub fn parse_hotkey(spec: &str) -> Option<ParsedHotkey> {
     })
 }
 
+struct HotkeyRebindRequest {
+    hotkey: ParsedHotkey,
+    label: String,
+    reply: mpsc::Sender<bool>,
+}
+
 struct ShellThreadState {
     wake_msg: u32,
+    taskbar_created_msg: u32,
     on_command: Arc<dyn Fn(ShellCommand) + Send + Sync>,
-    pending_hotkey: parking_lot::Mutex<Option<ParsedHotkey>>,
+    active_hotkey: parking_lot::Mutex<Option<(ParsedHotkey, String)>>,
+    rebind_request: parking_lot::Mutex<Option<HotkeyRebindRequest>>,
 }
 
 /// Hosts the Windows global hotkey (`RegisterHotKey`), native system tray icon/menu
@@ -119,11 +129,21 @@ impl WinShellHost {
         hotkey_spec: &str,
         on_command: impl Fn(ShellCommand) + Send + Sync + 'static,
     ) -> SlingResult<Self> {
-        let initial_hotkey = parse_hotkey(hotkey_spec).or_else(|| parse_hotkey("Alt+Space"));
+        let (initial_hotkey, initial_label) = match parse_hotkey(hotkey_spec) {
+            Some(hk) => (Some(hk), hotkey_spec.trim().to_string()),
+            None => (parse_hotkey("Alt+Space"), "Alt+Space".to_string()),
+        };
+        let taskbar_msg_name = HSTRING::from("TaskbarCreated");
+        // SAFETY: Standard Win32 RegisterWindowMessageW for Explorer restart recovery.
+        let taskbar_created_msg = unsafe { RegisterWindowMessageW(&taskbar_msg_name) };
         let state = Arc::new(ShellThreadState {
             wake_msg: wake_message_id(),
+            taskbar_created_msg,
             on_command: Arc::new(on_command),
-            pending_hotkey: parking_lot::Mutex::new(initial_hotkey),
+            active_hotkey: parking_lot::Mutex::new(
+                initial_hotkey.map(|hk| (hk, initial_label.clone())),
+            ),
+            rebind_request: parking_lot::Mutex::new(None),
         });
 
         let (ready_tx, ready_rx) = mpsc::channel::<Result<isize, String>>();
@@ -146,21 +166,34 @@ impl WinShellHost {
         })
     }
 
+    /// Attempts to rebind the Windows global hotkey synchronously, rolling back to the
+    /// previous hotkey if `RegisterHotKey` fails (e.g. conflict with another application).
     pub fn update_hotkey(&self, hotkey_spec: &str) -> bool {
         let Some(parsed) = parse_hotkey(hotkey_spec) else {
             return false;
         };
-        *self.state.pending_hotkey.lock() = Some(parsed);
-        // SAFETY: Posts a custom message to our live hidden shell window.
-        unsafe {
-            let _ = PostMessageW(
+        let (reply_tx, reply_rx) = mpsc::channel::<bool>();
+        *self.state.rebind_request.lock() = Some(HotkeyRebindRequest {
+            hotkey: parsed,
+            label: hotkey_spec.trim().to_string(),
+            reply: reply_tx,
+        });
+        // SAFETY: Posts a custom rebind message to our live hidden shell window.
+        let posted = unsafe {
+            PostMessageW(
                 Some(HWND(self.hwnd as *mut c_void)),
                 WM_REBIND_HOTKEY,
                 WPARAM(0),
                 LPARAM(0),
-            );
+            )
+            .is_ok()
+        };
+        if !posted {
+            return false;
         }
-        true
+        reply_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap_or(false)
     }
 }
 
@@ -227,15 +260,21 @@ fn run_shell_loop(state: Arc<ShellThreadState>, ready_tx: mpsc::Sender<Result<is
         let state_ptr = Arc::into_raw(Arc::clone(&state));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
 
-        if let Some(hk) = *state.pending_hotkey.lock() {
-            let _ = RegisterHotKey(
-                Some(hwnd),
-                HOTKEY_ID,
-                HOT_KEY_MODIFIERS(hk.modifiers),
-                hk.vk,
-            );
-        }
-        add_tray_icon(hwnd);
+        let initial_label = {
+            let active = state.active_hotkey.lock();
+            if let Some((hk, ref label)) = *active {
+                let _ = RegisterHotKey(
+                    Some(hwnd),
+                    HOTKEY_ID,
+                    HOT_KEY_MODIFIERS(hk.modifiers),
+                    hk.vk,
+                );
+                label.clone()
+            } else {
+                "Alt+Space".to_string()
+            }
+        };
+        add_tray_icon(hwnd, &initial_label);
 
         let _ = ready_tx.send(Ok(hwnd.0 as isize));
 
@@ -245,24 +284,24 @@ fn run_shell_loop(state: Arc<ShellThreadState>, ready_tx: mpsc::Sender<Result<is
             DispatchMessageW(&msg);
         }
 
-        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
-        remove_tray_icon(hwnd);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        // Balance Arc::into_raw after message loop has exited and WM_DESTROY cleaned up tray/hotkey.
         let _ = Arc::from_raw(state_ptr);
     }
 }
 
-unsafe fn add_tray_icon(hwnd: HWND) {
+fn format_tray_tip(hotkey_label: &str) -> [u16; 128] {
+    let text = format!("Sling Launcher ({hotkey_label})");
+    let mut tip = [0u16; 128];
+    for (dst, src) in tip.iter_mut().take(127).zip(text.encode_utf16()) {
+        *dst = src;
+    }
+    tip
+}
+
+unsafe fn add_tray_icon(hwnd: HWND, hotkey_label: &str) {
     // SAFETY: Valid HWND and standard NOTIFYICONDATAW struct.
     unsafe {
         let icon: HICON = LoadIconW(None, IDI_APPLICATION).unwrap_or_default();
-        let mut tip = [0u16; 128];
-        for (dst, src) in tip
-            .iter_mut()
-            .zip("Sling Launcher (Alt+Space)".encode_utf16())
-        {
-            *dst = src;
-        }
         let data = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
@@ -270,10 +309,25 @@ unsafe fn add_tray_icon(hwnd: HWND) {
             uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
             uCallbackMessage: WM_TRAY_CALLBACK,
             hIcon: icon,
-            szTip: tip,
+            szTip: format_tray_tip(hotkey_label),
             ..Default::default()
         };
         let _ = Shell_NotifyIconW(NIM_ADD, &data);
+    }
+}
+
+unsafe fn update_tray_tooltip(hwnd: HWND, hotkey_label: &str) {
+    // SAFETY: Updates existing tray icon tooltip matching (hwnd, TRAY_UID).
+    unsafe {
+        let data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: TRAY_UID,
+            uFlags: NIF_TIP,
+            szTip: format_tray_tip(hotkey_label),
+            ..Default::default()
+        };
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
     }
 }
 
@@ -342,6 +396,8 @@ unsafe fn show_tray_menu(hwnd: HWND) {
             hwnd,
             None,
         );
+        // Microsoft KB135788: ensures clicking outside the popup menu dismisses it cleanly.
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
     }
 }
@@ -361,20 +417,44 @@ unsafe extern "system" fn shell_wnd_proc(
                 (state.on_command)(ShellCommand::ShowWindow);
                 return LRESULT(0);
             }
+            if state.taskbar_created_msg != 0 && msg == state.taskbar_created_msg {
+                let label = state
+                    .active_hotkey
+                    .lock()
+                    .as_ref()
+                    .map_or_else(|| "Alt+Space".to_string(), |(_, l)| l.clone());
+                add_tray_icon(hwnd, &label);
+                return LRESULT(0);
+            }
             match msg {
                 WM_HOTKEY if wparam.0 as i32 == HOTKEY_ID => {
                     (state.on_command)(ShellCommand::ToggleWindow);
                     return LRESULT(0);
                 }
                 WM_REBIND_HOTKEY => {
-                    if let Some(hk) = *state.pending_hotkey.lock() {
+                    if let Some(req) = state.rebind_request.lock().take() {
+                        let prev = state.active_hotkey.lock().clone();
                         let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
-                        let _ = RegisterHotKey(
+                        let ok = RegisterHotKey(
                             Some(hwnd),
                             HOTKEY_ID,
-                            HOT_KEY_MODIFIERS(hk.modifiers),
-                            hk.vk,
-                        );
+                            HOT_KEY_MODIFIERS(req.hotkey.modifiers),
+                            req.hotkey.vk,
+                        )
+                        .is_ok();
+                        if ok {
+                            *state.active_hotkey.lock() = Some((req.hotkey, req.label.clone()));
+                            update_tray_tooltip(hwnd, &req.label);
+                        } else if let Some((old_hk, _)) = prev {
+                            // Roll back to previous working hotkey when the new binding conflicts.
+                            let _ = RegisterHotKey(
+                                Some(hwnd),
+                                HOTKEY_ID,
+                                HOT_KEY_MODIFIERS(old_hk.modifiers),
+                                old_hk.vk,
+                            );
+                        }
+                        let _ = req.reply.send(ok);
                     }
                     return LRESULT(0);
                 }
@@ -408,6 +488,9 @@ unsafe extern "system" fn shell_wnd_proc(
                     return LRESULT(0);
                 }
                 WM_DESTROY => {
+                    let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
+                    remove_tray_icon(hwnd);
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                     PostQuitMessage(0);
                     return LRESULT(0);
                 }

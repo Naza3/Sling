@@ -107,14 +107,41 @@ pub fn open_containing_folder(target: &Path) -> SlingResult<()> {
 
 use std::os::windows::process::CommandExt;
 
+/// Escapes arguments following Windows `CommandLineToArgvW` quoting rules (including
+/// doubling backslashes immediately preceding embedded or closing quotes).
 pub(crate) fn format_args(args: &[String]) -> String {
     args.iter()
         .map(|arg| {
-            if arg.is_empty() || arg.contains([' ', '\t', '"']) {
-                format!("\"{}\"", arg.replace('"', "\\\""))
-            } else {
-                arg.clone()
+            if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+                return arg.clone();
             }
+            let mut out = String::with_capacity(arg.len() + 4);
+            out.push('"');
+            let mut backslashes = 0usize;
+            for ch in arg.chars() {
+                match ch {
+                    '\\' => backslashes += 1,
+                    '"' => {
+                        for _ in 0..(backslashes * 2 + 1) {
+                            out.push('\\');
+                        }
+                        out.push('"');
+                        backslashes = 0;
+                    }
+                    other => {
+                        for _ in 0..backslashes {
+                            out.push('\\');
+                        }
+                        out.push(other);
+                        backslashes = 0;
+                    }
+                }
+            }
+            for _ in 0..(backslashes * 2) {
+                out.push('\\');
+            }
+            out.push('"');
+            out
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -131,10 +158,11 @@ mod tests {
             "My Profile".into(),
             "plain".into(),
             "say \"hi\"".into(),
+            r"C:\My Dir\".into(),
         ];
         assert_eq!(
             format_args(&args),
-            "--profile \"My Profile\" plain \"say \\\"hi\\\"\""
+            r#"--profile "My Profile" plain "say \"hi\"" "C:\My Dir\\""#
         );
     }
 }

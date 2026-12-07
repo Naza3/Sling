@@ -117,13 +117,21 @@ pub fn discover_start_menu() -> Vec<AppEntry> {
                 aliases.push(target_stem.to_ascii_lowercase());
             }
 
+            // When a shortcut specifies launch arguments (e.g. Chrome PWAs, Electron profiles),
+            // launch the `.lnk` directly so Windows preserves its arguments and custom shortcut icon.
+            let launch_target = if resolved.has_arguments {
+                lnk_path.to_path_buf()
+            } else {
+                resolved.target_path.clone()
+            };
+
             entries.push(AppEntry {
                 id,
                 source: SourceKind::Installed,
                 name: name.to_string(),
                 subtitle: format!("Start Menu · {}", resolved.target_path.display()),
                 description,
-                target_path: resolved.target_path,
+                target_path: launch_target,
                 working_dir,
                 version: None,
                 aliases,
@@ -168,6 +176,7 @@ struct ResolvedLink {
     target_path: PathBuf,
     working_dir: Option<PathBuf>,
     description: String,
+    has_arguments: bool,
 }
 
 fn resolve_lnk(lnk_path: &Path) -> Option<ResolvedLink> {
@@ -201,10 +210,17 @@ fn resolve_lnk(lnk_path: &Path) -> Option<ResolvedLink> {
             .map(|_| wide_to_string(&desc_buf))
             .unwrap_or_default();
 
+        let mut args_buf = [0u16; 1024];
+        let has_arguments = link
+            .GetArguments(&mut args_buf)
+            .ok()
+            .is_some_and(|_| !wide_to_string(&args_buf).is_empty());
+
         Some(ResolvedLink {
             target_path: PathBuf::from(target_str),
             working_dir,
             description,
+            has_arguments,
         })
     }
 }

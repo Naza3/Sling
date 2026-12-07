@@ -58,7 +58,8 @@
 - [x] **M5.5 — 双启动器形态（详情 / Raycast 简洁单栏）、空搜索最近常用置顶与鼠标按下热键录制（`V2.2`）**：
   - 在 `SlingConfig` 与设置页外观栏新增 `LauncherLayoutMode`（`详情模式` / `简洁单栏`）：**详情模式**保持完整窗口，并在无搜索词时将近期高频使用的软件优先聚合到 **`最近常用 · RECENT`** 分组紧随置顶展示（`置顶 +100_000 > 最近常用 +10_000 + frecency > 未启动应用`，按 `last_launched_at` 降序并显示相对使用时间）；**简洁模式（Raycast 风格）**唤起仅显示单行搜索栏，顶边锚定在完整窗口中上黄金位置，输入关键词后严格向下平滑展开下拉列表（搜索框零上下跳动），清空或按 `Esc` 后自动折叠回单栏。
   - 将设置页旧文本热键输入升级为**鼠标按下即录制的全局热键捕获控件**（`settings-hotkey-recorder`）：鼠标左键按下即暂停当前 Win32 `RegisterHotKey`（`WM_SUSPEND_HOTKEY`），通过 GPUI `cx.intercept_keystrokes` 拦截真实修饰键 + 主键组合（支持 `A-Z`、`0-9`、`F1-F24`、导航键及 OEM 符号键）并在按下瞬间绑定落盘；按 `Esc`、点击外部、焦点切入其他输入框、窗口失焦或热键冲突失败时自动取消并恢复原全局热键。
+  - 集成全新 **弹射弧 · 钛银翡翠（Ceramic Portable）** 品牌图标体系（`assets/icons/sling.{svg,png,ico}`，内含 `16–256px` 7 档多 DPI 帧）、零第三方依赖的 Windows SDK `rc.exe` 资源编入（`apps/sling/sling.rc` + `apps/sling/build.rs`，同步写入 `VS_VERSION_INFO`），以及覆盖 `sling.exe`、任务栏/Alt+Tab（`WM_SETICON`）与系统托盘（`Shell_NotifyIconW`）的 `LR_SHARED` 原生图标加载。
 
 ### Milestone 5 自动化验收汇总
 - `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、`cargo fmt`、`clippy -D warnings` 全绿）。
-- `cargo test --workspace`：**98 项全通过 / 0 失败**（`core` 9、`portable` 16、`search` 14、`win` 30、`engine` 15、`ui` 5 单元 + 9 无头 GPUI 集成测试）。
+- `cargo test --workspace`：**100 项全通过 / 0 失败**（`core` 9、`portable` 16、`search` 14、`win` 32、`engine` 15、`ui` 5 单元 + 9 无头 GPUI 集成测试）。

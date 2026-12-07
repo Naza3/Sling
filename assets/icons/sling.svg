@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <clipPath id="ld_sq">
+      <path d="M 76 12 H 180 C 210 12 224 12 234 22 C 244 32 244 46 244 76 V 180 C 244 210 244 224 234 234 C 224 244 210 244 180 244 H 76 C 46 244 32 244 22 234 C 12 224 12 210 12 180 V 76 C 12 46 12 32 22 22 C 32 12 46 12 76 12 Z"/>
+    </clipPath>
+    <linearGradient id="ld_bg" x1="128" y1="12" x2="128" y2="244" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDFEFF"/>
+      <stop offset="54%" stop-color="#F2F5F8"/>
+      <stop offset="100%" stop-color="#E2E7EE"/>
+    </linearGradient>
+    <radialGradient id="ld_aura" cx="158" cy="96" r="88" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.13"/>
+      <stop offset="55%" stop-color="#10B981" stop-opacity="0.02"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ld_outer_rim" x1="128" y1="12" x2="128" y2="244" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D4DCE5" stop-opacity="0.92"/>
+      <stop offset="55%" stop-color="#C5CFD9" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#AEB8C5" stop-opacity="0.9"/>
+    </linearGradient>
+    <linearGradient id="ld_inner_bevel" x1="128" y1="14" x2="128" y2="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ld_arc" x1="-60" y1="-56" x2="26" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2E3545"/>
+      <stop offset="55%" stop-color="#171C26"/>
+      <stop offset="100%" stop-color="#0B0E14"/>
+    </linearGradient>
+    <radialGradient id="ld_orb" cx="147" cy="96" r="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#86EFAC"/>
+      <stop offset="30%" stop-color="#22C58B"/>
+      <stop offset="76%" stop-color="#0D9668"/>
+      <stop offset="100%" stop-color="#066F4D"/>
+    </radialGradient>
+    <filter id="ld_arc_shadow" x="30" y="26" width="196" height="196" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="6" stdDeviation="5.5" flood-color="#0F172A" flood-opacity="0.16"/>
+    </filter>
+    <filter id="ld_orb_shadow" x="110" y="60" width="90" height="90" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="7" stdDeviation="6.5" flood-color="#059669" flood-opacity="0.30"/>
+    </filter>
+  </defs>
+
+  <g clip-path="url(#ld_sq)">
+    <rect x="12" y="12" width="232" height="232" fill="url(#ld_bg)"/>
+    <rect x="12" y="12" width="232" height="232" fill="url(#ld_aura)"/>
+    <path d="M 76 14.5 H 180 C 209 14.5 222.2 14.5 231.8 24.1 C 241.5 33.8 241.5 47 241.5 76 V 180 C 241.5 209 241.5 222.2 231.8 231.8 C 222.2 241.5 209 241.5 180 241.5 H 76 C 47 241.5 33.8 241.5 24.1 231.8 C 14.5 222.2 14.5 209 14.5 180 V 76 C 14.5 47 14.5 33.8 24.1 24.1 C 33.8 14.5 47 14.5 76 14.5 Z" stroke="url(#ld_inner_bevel)" stroke-width="2"/>
+
+    <g filter="url(#ld_arc_shadow)">
+      <g transform="translate(134 121) rotate(-45)">
+        <path d="M 18 -54.4 A 58 58 0 1 0 18 54.4 A 5.4 5.4 0 0 0 18 43.6 A 45 45 0 1 1 18 -43.6 A 5.4 5.4 0 0 0 18 -54.4 Z" fill="url(#ld_arc)"/>
+      </g>
+    </g>
+
+    <g filter="url(#ld_orb_shadow)">
+      <circle cx="152.5" cy="102.5" r="21" fill="url(#ld_orb)"/>
+      <circle cx="152.5" cy="102.5" r="20.2" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="1.2"/>
+    </g>
+  </g>
+
+  <path d="M 76 12.8 H 180 C 209.6 12.8 223.4 12.8 233.3 22.7 C 243.2 32.6 243.2 46.4 243.2 76 V 180 C 243.2 209.6 243.2 223.4 233.3 233.3 C 223.4 243.2 209.6 243.2 180 243.2 H 76 C 46.4 243.2 32.6 243.2 22.7 233.3 C 12.8 223.4 12.8 209.6 12.8 180 V 76 C 12.8 46.4 12.8 32.6 22.7 22.7 C 32.6 12.8 46.4 12.8 76 12.8 Z" stroke="url(#ld_outer_rim)" stroke-width="1.5"/>
+</svg>

@@ -224,6 +224,7 @@ fn main() {
                 if let Ok(raw_handle) = HasWindowHandle::window_handle(window)
                     && let Some(native) = NativeWindowHandle::from_window_handle(raw_handle)
                 {
+                    native.apply_app_icon();
                     native.apply_rounded_corners();
                     let _ = native.apply_backdrop(initial_backdrop, initial_dark);
                     native.set_always_on_top(initial_always_on_top);

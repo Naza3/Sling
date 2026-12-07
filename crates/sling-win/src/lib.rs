@@ -1,5 +1,6 @@
 //! Windows 10/11 native platform integrations (Start Menu, UWP, Registry, Scoop, icons, launch, hotkeys, tray).
 
+mod app_icon;
 pub mod autostart;
 mod executor;
 mod hotkey;

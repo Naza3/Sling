@@ -116,6 +116,11 @@ impl NativeWindowHandle {
         }
     }
 
+    /// Assigns the embedded multi-size Sling icon to the window's Taskbar & Alt+Tab slots.
+    pub fn apply_app_icon(self) {
+        crate::app_icon::apply_window_app_icon(self.hwnd());
+    }
+
     /// Applies OS-appropriate native frosted glass (`Acrylic` / `Mica` / `MicaAlt` / `Blur` / `Solid`).
     pub fn apply_backdrop(self, style: BackdropStyle, dark_mode: bool) -> bool {
         backdrop::apply_backdrop_to_hwnd(self.hwnd(), style, dark_mode)

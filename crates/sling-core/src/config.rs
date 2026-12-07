@@ -65,6 +65,8 @@ impl Default for SlingConfig {
 }
 
 impl SlingConfig {
+    /// Loads `config.toml`, falling back cleanly to defaults if the file is missing OR
+    /// corrupted (backing up a corrupt file to `config.toml.corrupt` so Sling never crashes on boot).
     pub fn load_or_default(path: &Path) -> SlingResult<Self> {
         if !path.exists() {
             return Ok(Self::default());
@@ -73,7 +75,14 @@ impl SlingConfig {
             path: path.to_path_buf(),
             source,
         })?;
-        Ok(toml::from_str(&raw)?)
+        match toml::from_str(&raw) {
+            Ok(cfg) => Ok(cfg),
+            Err(_) => {
+                let backup = path.with_extension("toml.corrupt");
+                let _ = fs::rename(path, backup);
+                Ok(Self::default())
+            }
+        }
     }
 
     pub fn save(&self, path: &Path) -> SlingResult<()> {
@@ -125,5 +134,16 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let loaded = SlingConfig::load_or_default(&tmp.path().join("missing.toml")).unwrap();
         assert_eq!(loaded, SlingConfig::default());
+    }
+
+    #[test]
+    fn corrupt_config_backs_up_and_recovers_with_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("config.toml");
+        fs::write(&cfg_path, "this is = [not valid toml").unwrap();
+
+        let loaded = SlingConfig::load_or_default(&cfg_path).unwrap();
+        assert_eq!(loaded, SlingConfig::default());
+        assert!(tmp.path().join("config.toml.corrupt").is_file());
     }
 }

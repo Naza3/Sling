@@ -1,11 +1,14 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use parking_lot::RwLock;
 use sling_core::{IconExtractor, IconKey, SlingError, SlingResult};
 use xxhash_rust::xxh3::xxh3_64;
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Computes a content-addressed `IconKey` from normalized target path and file `mtime`.
 pub fn compute_icon_key(target: &Path) -> IconKey {
@@ -41,7 +44,36 @@ impl IconCache {
         }
     }
 
-    /// Returns the cached PNG path if already present on disk, without invoking extraction.
+    /// Pure in-memory lookup for the UI thread (zero filesystem syscalls).
+    pub fn memory_cached_path(&self, key: &IconKey) -> Option<PathBuf> {
+        self.mem.read().get(key).cloned()
+    }
+
+    /// Background helper that populates the in-memory index for icons already cached on disk.
+    pub fn warm_from_disk(&self, keys: &[IconKey]) -> usize {
+        let mut found = Vec::new();
+        {
+            let mem = self.mem.read();
+            for key in keys {
+                if !mem.contains_key(key) {
+                    let disk_path = self.png_path(key);
+                    if disk_path.is_file() {
+                        found.push((key.clone(), disk_path));
+                    }
+                }
+            }
+        }
+        let count = found.len();
+        if count > 0 {
+            let mut mem = self.mem.write();
+            for (key, path) in found {
+                mem.insert(key, path);
+            }
+        }
+        count
+    }
+
+    /// Returns the cached PNG path if already present in memory or on disk (background use).
     pub fn cached_path(&self, key: &IconKey) -> Option<PathBuf> {
         if let Some(hit) = self.mem.read().get(key) {
             return Some(hit.clone());
@@ -78,7 +110,10 @@ impl IconCache {
         })?;
 
         let final_path = self.png_path(key);
-        let tmp_path = self.cache_dir.join(format!("{}.tmp", key.0));
+        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = self
+            .cache_dir
+            .join(format!("{}.{}.{}.tmp", key.0, std::process::id(), seq));
         fs::write(&tmp_path, &png_bytes).map_err(|source| SlingError::IoPath {
             path: tmp_path.clone(),
             source,

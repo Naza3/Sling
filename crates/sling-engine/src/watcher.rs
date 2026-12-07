@@ -1,15 +1,17 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use parking_lot::Mutex;
 use sling_core::{SlingError, SlingResult};
 
-/// Debounced directory watcher (`ReadDirectoryChangesW` on Windows) that coalesces
-/// bursts of filesystem events into a single refresh signal.
+/// Trailing-edge debounced directory watcher (`ReadDirectoryChangesW` on Windows) that
+/// coalesces bursts of filesystem events into a single refresh signal and supports adding
+/// new watched portable roots dynamically at runtime.
 pub struct DirectoryWatcher {
-    _watcher: RecommendedWatcher,
+    watcher: Mutex<RecommendedWatcher>,
     stop_tx: Option<mpsc::Sender<()>>,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -41,26 +43,25 @@ impl DirectoryWatcher {
         let worker = thread::Builder::new()
             .name("sling-fs-debounce".into())
             .spawn(move || {
-                let mut pending_since: Option<Instant> = None;
+                let mut last_event: Option<Instant> = None;
                 loop {
                     if stop_rx.try_recv().is_ok() {
                         break;
                     }
-                    let wait = match pending_since {
-                        Some(start) => debounce.saturating_sub(start.elapsed()),
+                    let wait = match last_event {
+                        Some(ts) => debounce.saturating_sub(ts.elapsed()),
                         None => Duration::from_millis(200),
                     };
                     match raw_rx.recv_timeout(wait) {
                         Ok(()) => {
-                            if pending_since.is_none() {
-                                pending_since = Some(Instant::now());
-                            }
+                            // True trailing-edge debounce: push deadline forward while events arrive.
+                            last_event = Some(Instant::now());
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
-                            if let Some(start) = pending_since
-                                && start.elapsed() >= debounce
+                            if let Some(ts) = last_event
+                                && ts.elapsed() >= debounce
                             {
-                                pending_since = None;
+                                last_event = None;
                                 on_change();
                             }
                         }
@@ -71,10 +72,17 @@ impl DirectoryWatcher {
             .map_err(SlingError::Io)?;
 
         Ok(Self {
-            _watcher: watcher,
+            watcher: Mutex::new(watcher),
             stop_tx: Some(stop_tx),
             worker: Some(worker),
         })
+    }
+
+    /// Dynamically begins watching a newly added portable root directory.
+    pub fn watch_dir(&self, dir: &Path) {
+        if dir.is_dir() {
+            let _ = self.watcher.lock().watch(dir, RecursiveMode::Recursive);
+        }
     }
 }
 

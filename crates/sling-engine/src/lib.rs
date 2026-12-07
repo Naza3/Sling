@@ -5,6 +5,7 @@ pub mod providers;
 mod store;
 mod watcher;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -124,9 +125,20 @@ impl SlingEngine {
     }
 
     pub fn save_config(&self, config: SlingConfig) -> SlingResult<()> {
+        let mut guard = self.config.write();
         config.save(&self.paths.config_file)?;
-        *self.config.write() = config;
+        *guard = config;
         Ok(())
+    }
+
+    /// Atomically mutates and persists `config.toml` under the write lock (no TOCTOU lost updates).
+    pub fn update_config(&self, mutate: impl FnOnce(&mut SlingConfig)) -> SlingResult<SlingConfig> {
+        let mut guard = self.config.write();
+        let mut next = guard.clone();
+        mutate(&mut next);
+        next.save(&self.paths.config_file)?;
+        *guard = next.clone();
+        Ok(next)
     }
 
     /// Registers a portable root directory (from Settings modal or Drag & Drop) and saves `config.toml`.
@@ -136,61 +148,58 @@ impl SlingEngine {
         path: PathBuf,
         volume_serial: Option<String>,
     ) -> SlingResult<SlingConfig> {
-        let mut cfg = self.config.read().clone();
-        let norm_new = path.to_string_lossy().to_ascii_lowercase();
-        if let Some(existing) = cfg
-            .portable_roots
-            .iter_mut()
-            .find(|r| r.path.to_string_lossy().to_ascii_lowercase() == norm_new)
-        {
-            existing.enabled = true;
-            if !label.trim().is_empty() {
-                existing.label = label;
-            }
-            if volume_serial.is_some() {
-                existing.volume_serial = volume_serial;
-            }
-        } else {
-            let root_id = format!(
-                "root-{:08x}",
-                xxhash_rust::xxh3::xxh3_64(norm_new.as_bytes()) as u32
-            );
-            let final_label = if label.trim().is_empty() {
-                path.file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("Portable")
-                    .to_string()
+        self.update_config(|cfg| {
+            let norm_new = path.to_string_lossy().to_ascii_lowercase();
+            if let Some(existing) = cfg
+                .portable_roots
+                .iter_mut()
+                .find(|r| r.path.to_string_lossy().to_ascii_lowercase() == norm_new)
+            {
+                existing.enabled = true;
+                if !label.trim().is_empty() {
+                    existing.label = label;
+                }
+                if volume_serial.is_some() {
+                    existing.volume_serial = volume_serial;
+                }
             } else {
-                label
-            };
-            let max_depth = cfg.max_scan_depth;
-            cfg.portable_roots.push(PortableRoot {
-                root_id,
-                label: final_label,
-                path,
-                volume_serial,
-                max_depth,
-                enabled: true,
-            });
-        }
-        self.save_config(cfg.clone())?;
-        Ok(cfg)
+                let root_id = format!(
+                    "root-{:08x}",
+                    xxhash_rust::xxh3::xxh3_64(norm_new.as_bytes()) as u32
+                );
+                let final_label = if label.trim().is_empty() {
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("Portable")
+                        .to_string()
+                } else {
+                    label
+                };
+                let max_depth = cfg.max_scan_depth;
+                cfg.portable_roots.push(PortableRoot {
+                    root_id,
+                    label: final_label,
+                    path,
+                    volume_serial,
+                    max_depth,
+                    enabled: true,
+                });
+            }
+        })
     }
 
     pub fn remove_portable_root(&self, root_id: &str) -> SlingResult<SlingConfig> {
-        let mut cfg = self.config.read().clone();
-        cfg.portable_roots.retain(|r| r.root_id != root_id);
-        self.save_config(cfg.clone())?;
-        Ok(cfg)
+        self.update_config(|cfg| {
+            cfg.portable_roots.retain(|r| r.root_id != root_id);
+        })
     }
 
     pub fn toggle_portable_root(&self, root_id: &str) -> SlingResult<SlingConfig> {
-        let mut cfg = self.config.read().clone();
-        if let Some(root) = cfg.portable_roots.iter_mut().find(|r| r.root_id == root_id) {
-            root.enabled = !root.enabled;
-        }
-        self.save_config(cfg.clone())?;
-        Ok(cfg)
+        self.update_config(|cfg| {
+            if let Some(root) = cfg.portable_roots.iter_mut().find(|r| r.root_id == root_id) {
+                root.enabled = !root.enabled;
+            }
+        })
     }
 
     /// Queries built-in `ResultProvider` extensions (Calculator, System Commands).
@@ -204,7 +213,23 @@ impl SlingEngine {
         &self.icons
     }
 
-    /// Fast cache-only PNG icon lookup for UI rendering (never blocks on extraction).
+    /// Pure in-memory PNG icon lookup for the GPUI UI thread (zero filesystem syscalls).
+    pub fn memory_cached_icon_path(&self, entry: &AppEntry) -> Option<PathBuf> {
+        let key = entry.icon_key.as_ref()?;
+        self.icons.memory_cached_path(key)
+    }
+
+    /// Background helper that warms the in-memory icon table from existing disk PNG caches.
+    pub fn warm_icons_from_disk(&self, snapshot: &IndexSnapshot) -> usize {
+        let keys: Vec<_> = snapshot
+            .entries
+            .iter()
+            .filter_map(|app| app.entry.icon_key.clone())
+            .collect();
+        self.icons.warm_from_disk(&keys)
+    }
+
+    /// Background cache lookup (checks memory and disk, never extracts).
     pub fn cached_icon_path(&self, entry: &AppEntry) -> Option<PathBuf> {
         let key = entry
             .icon_key
@@ -278,11 +303,21 @@ impl SlingEngine {
         )
         .with_volume_mounts(volume_mounts);
 
-        let mut discovered = portable.discover()?;
+        let mut discovered = Vec::new();
+        if let Ok(portable_entries) = portable.discover() {
+            discovered.extend(portable_entries);
+        }
         for discoverer in extra_discoverers {
-            discovered.extend(discoverer.discover()?);
+            if let Ok(items) = discoverer.discover() {
+                discovered.extend(items);
+            }
         }
         discovered.extend(SystemCommandProvider::catalog_entries());
+
+        // Deduplicate by stable AppId (preserving first / higher-priority discovery source)
+        // so duplicate keys across Registry hives or multi-root sources never fail SQLite insert.
+        let mut seen_ids: HashSet<AppId> = HashSet::with_capacity(discovered.len());
+        discovered.retain(|entry| seen_ids.insert(entry.id.clone()));
 
         for entry in &mut discovered {
             if entry.icon_key.is_none() && entry.source != sling_core::SourceKind::Command {
@@ -290,37 +325,26 @@ impl SlingEngine {
             }
         }
 
-        let (merged, query_memory) = {
-            let mut store = self.store.lock();
-            store.replace_discovered(&discovered)?;
-            (store.load_indexed_apps()?, store.load_query_memory()?)
-        };
-
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        Ok(self.publish(merged, query_memory, elapsed_ms))
+        let mut store = self.store.lock();
+        store.replace_discovered(&discovered)?;
+        let snap = self.publish_locked(&store, elapsed_ms)?;
+        drop(store);
+        self.warm_icons_from_disk(&snap);
+        Ok(snap)
     }
 
     pub fn toggle_pin(&self, app_id: &AppId) -> SlingResult<(bool, Arc<IndexSnapshot>)> {
-        let (pinned, merged, mem) = {
-            let store = self.store.lock();
-            let pinned = store.toggle_pin(app_id)?;
-            (
-                pinned,
-                store.load_indexed_apps()?,
-                store.load_query_memory()?,
-            )
-        };
-        let snap = self.publish(merged, mem, 0);
+        let store = self.store.lock();
+        let pinned = store.toggle_pin(app_id)?;
+        let snap = self.publish_locked(&store, 0)?;
         Ok((pinned, snap))
     }
 
     pub fn set_hidden(&self, app_id: &AppId, hidden: bool) -> SlingResult<Arc<IndexSnapshot>> {
-        let (merged, mem) = {
-            let store = self.store.lock();
-            store.set_hidden(app_id, hidden)?;
-            (store.load_indexed_apps()?, store.load_query_memory()?)
-        };
-        Ok(self.publish(merged, mem, 0))
+        let store = self.store.lock();
+        store.set_hidden(app_id, hidden)?;
+        self.publish_locked(&store, 0)
     }
 
     pub fn update_alias_and_category(
@@ -329,12 +353,9 @@ impl SlingEngine {
         aliases: &[String],
         category: Option<&str>,
     ) -> SlingResult<Arc<IndexSnapshot>> {
-        let (merged, mem) = {
-            let store = self.store.lock();
-            store.update_alias_and_category(app_id, aliases, category)?;
-            (store.load_indexed_apps()?, store.load_query_memory()?)
-        };
-        Ok(self.publish(merged, mem, 0))
+        let store = self.store.lock();
+        store.update_alias_and_category(app_id, aliases, category)?;
+        self.publish_locked(&store, 0)
     }
 
     pub fn record_launch(
@@ -342,12 +363,9 @@ impl SlingEngine {
         app_id: &AppId,
         query: Option<&str>,
     ) -> SlingResult<Arc<IndexSnapshot>> {
-        let (merged, mem) = {
-            let store = self.store.lock();
-            store.record_launch(app_id, query)?;
-            (store.load_indexed_apps()?, store.load_query_memory()?)
-        };
-        Ok(self.publish(merged, mem, 0))
+        let store = self.store.lock();
+        store.record_launch(app_id, query)?;
+        self.publish_locked(&store, 0)
     }
 
     /// Pure in-memory `nucleo` + Pinyin + Frecency + query-memory search over a snapshot.
@@ -361,12 +379,15 @@ impl SlingEngine {
         self.search_in_snapshot(&snap, query)
     }
 
-    fn publish(
+    /// Publishes the next immutable snapshot while the caller still holds `store.lock()`,
+    /// guaranteeing strict monotonic ordering between SQLite commits and UI snapshots.
+    fn publish_locked(
         &self,
-        entries: Vec<IndexedApp>,
-        query_memory: QueryMemoryMap,
+        store: &store::Store,
         scan_duration_ms: u64,
-    ) -> Arc<IndexSnapshot> {
+    ) -> SlingResult<Arc<IndexSnapshot>> {
+        let entries = store.load_indexed_apps()?;
+        let query_memory = store.load_query_memory()?;
         let mut guard = self.snapshot.write();
         let next = Arc::new(IndexSnapshot::from_data(
             guard.generation + 1,
@@ -375,7 +396,7 @@ impl SlingEngine {
             query_memory,
         ));
         *guard = Arc::clone(&next);
-        next
+        Ok(next)
     }
 }
 
@@ -478,5 +499,37 @@ mod tests {
         assert_eq!(ev.effective_category(), Some("Utilities"));
         assert_eq!(ev.custom_aliases, vec!["myfind".to_string()]);
         assert_eq!(restarted.search("myfind")[0].app_id, ev_id);
+    }
+
+    struct DuplicateAndFailingDiscoverers;
+    impl AppDiscoverer for DuplicateAndFailingDiscoverers {
+        fn source_name(&self) -> &'static str {
+            "failing"
+        }
+
+        fn discover(&self) -> SlingResult<Vec<AppEntry>> {
+            Err(sling_core::SlingError::Platform("transient error".into()))
+        }
+    }
+
+    #[test]
+    fn refresh_deduplicates_app_ids_and_isolates_failing_discoverers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StoragePaths::from_root(StorageMode::Portable, tmp.path().join("data"));
+        let engine = SlingEngine::bootstrap(paths).unwrap();
+
+        // Pass MockDiscoverer twice (exact duplicate AppIds) alongside a failing discoverer.
+        let snap = engine
+            .refresh_from(&[
+                &MockDiscoverer,
+                &DuplicateAndFailingDiscoverers,
+                &MockDiscoverer,
+            ])
+            .expect("refresh must succeed despite duplicate AppIds and failing discoverer");
+
+        assert_eq!(
+            snap.entries.len(),
+            2 + SystemCommandProvider::catalog_entries().len()
+        );
     }
 }

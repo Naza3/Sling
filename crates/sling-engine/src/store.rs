@@ -60,7 +60,9 @@ impl Store {
             "
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
+            PRAGMA busy_timeout = 5000;
             PRAGMA foreign_keys = ON;
+            PRAGMA user_version = 1;
 
             CREATE TABLE IF NOT EXISTS portable_roots (
                 root_id TEXT PRIMARY KEY,
@@ -134,7 +136,7 @@ impl Store {
         {
             let mut stmt = tx
                 .prepare(
-                    "INSERT INTO discovered_apps (
+                    "INSERT OR REPLACE INTO discovered_apps (
                         app_id, source_kind, name, subtitle, description,
                         target_path, working_dir, version, aliases_json,
                         category, tags_json, icon_key, pe_score_json,
@@ -345,7 +347,7 @@ impl Store {
             .map_err(db_err)?;
 
         if let Some(q) = query.map(str::trim).filter(|q| !q.is_empty()) {
-            let norm = q.to_ascii_lowercase();
+            let norm = q.to_lowercase();
             self.conn
                 .execute(
                     "INSERT INTO query_memory (normalized_query, app_id, hit_count, last_used_at)
@@ -356,6 +358,13 @@ impl Store {
                     params![norm, app_id.as_str(), now],
                 )
                 .map_err(db_err)?;
+            let _ = self.conn.execute(
+                "DELETE FROM query_memory
+                 WHERE rowid NOT IN (
+                     SELECT rowid FROM query_memory ORDER BY last_used_at DESC LIMIT 2000
+                 )",
+                [],
+            );
         }
         Ok(())
     }

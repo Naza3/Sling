@@ -76,8 +76,8 @@ impl SystemCommandProvider {
             cmd_entry(
                 CMD_EMPTY_RECYCLE_ID,
                 "Empty Recycle Bin (清空回收站)",
-                "Windows System · 静默清空所有驱动器回收站",
-                "调用 SHEmptyRecycleBinW 一键清空回收站。",
+                "Windows System · 清空所有驱动器回收站（弹出系统确认框）",
+                "调用 SHEmptyRecycleBinW 弹出 Windows 原生确认框清空回收站。",
                 "sling://cmd/empty-recycle-bin",
                 &[
                     "recycle",

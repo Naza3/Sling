@@ -1,7 +1,10 @@
 //! Pure Rust in-memory fuzzy (`nucleo-matcher`), Chinese Pinyin, Frecency, and query-memory search engine.
 
+pub mod calc;
 pub mod frecency;
 pub mod pinyin;
+
+pub use calc::eval_quick_calc;
 
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -247,56 +250,6 @@ fn unix_now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
-}
-
-/// Evaluates simple arithmetic expressions (`128 * 4`, `1920 / 16`) for instant inline answers.
-pub fn eval_quick_calc(input: &str) -> Option<String> {
-    let s = input.trim();
-    if s.len() < 3 {
-        return None;
-    }
-    if !s
-        .chars()
-        .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '*' | '/' | '.' | ' '))
-    {
-        return None;
-    }
-
-    for (op_ch, op_fn) in [
-        ('+', (|a: f64, b: f64| a + b) as fn(f64, f64) -> f64),
-        ('-', |a, b| a - b),
-        ('*', |a, b| a * b),
-        ('/', |a, b| {
-            if b.abs() < f64::EPSILON {
-                f64::NAN
-            } else {
-                a / b
-            }
-        }),
-    ] {
-        if let Some(pos) = s.rfind(op_ch) {
-            if pos == 0 || pos + 1 >= s.len() {
-                continue;
-            }
-            let lhs = s[..pos].trim().parse::<f64>().ok()?;
-            let rhs = s[pos + 1..].trim().parse::<f64>().ok()?;
-            let res = op_fn(lhs, rhs);
-            if !res.is_finite() {
-                return None;
-            }
-            return if res.fract().abs() < 1e-9 {
-                Some(format!("{}", res.round() as i64))
-            } else {
-                Some(
-                    format!("{res:.4}")
-                        .trim_end_matches('0')
-                        .trim_end_matches('.')
-                        .to_string(),
-                )
-            };
-        }
-    }
-    None
 }
 
 #[cfg(test)]

@@ -1,8 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::future::poll_fn;
+use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
 
 use gpui_kit::{
     AppContext as _, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
@@ -10,7 +11,7 @@ use gpui_kit::{
     px, size,
 };
 use raw_window_handle::HasWindowHandle;
-use sling_core::{AppExecutor, StorageMode, StoragePaths};
+use sling_core::{AppExecutor, StorageMode, StoragePaths, ThemePreference};
 use sling_engine::{EngineVolumeMount, IndexSnapshot, SlingEngine};
 use sling_ui::{LauncherCallbacks, SlingAssets, SlingLauncher};
 use sling_win::{
@@ -20,44 +21,134 @@ use sling_win::{
 
 const ICON_PREFETCH_BATCH_SIZE: usize = 12;
 
+/// Zero-polling async event queue woken directly from Win32 / watcher OS threads.
+struct AsyncSignalQueue<T> {
+    inner: Mutex<(VecDeque<T>, Option<Waker>)>,
+}
+
+impl<T> AsyncSignalQueue<T> {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new((VecDeque::new(), None)),
+        }
+    }
+
+    fn push(&self, item: T) {
+        let waker = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            guard.0.push_back(item);
+            guard.1.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+
+    async fn next(&self) -> T {
+        poll_fn(|cx| {
+            let Ok(mut guard) = self.inner.lock() else {
+                return Poll::Pending;
+            };
+            if let Some(item) = guard.0.pop_front() {
+                Poll::Ready(item)
+            } else {
+                guard.1 = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        })
+        .await
+    }
+}
+
+/// Zero-polling coalescing async flag for background rescan signals.
+struct AsyncFlag {
+    inner: Mutex<(bool, Option<Waker>)>,
+}
+
+impl AsyncFlag {
+    fn new(initial: bool) -> Self {
+        Self {
+            inner: Mutex::new((initial, None)),
+        }
+    }
+
+    fn trigger(&self) {
+        let waker = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            guard.0 = true;
+            guard.1.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+
+    async fn wait(&self) {
+        poll_fn(|cx| {
+            let Ok(mut guard) = self.inner.lock() else {
+                return Poll::Pending;
+            };
+            if guard.0 {
+                guard.0 = false;
+                Poll::Ready(())
+            } else {
+                guard.1 = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        })
+        .await
+    }
+}
+
 fn main() {
     // 1. Single-instance guard: if Sling is already running, wake it and exit immediately.
     let _single_instance = match SingleInstanceGuard::acquire_or_wake() {
         Ok(Some(guard)) => guard,
-        Ok(None) => return,
-        Err(_) => return,
+        Ok(None) | Err(_) => return,
     };
 
     let start_hidden = std::env::args().any(|arg| arg == "--background");
 
     let paths = StoragePaths::detect()
         .unwrap_or_else(|_| StoragePaths::from_root(StorageMode::Portable, "data".into()));
-    let engine = Arc::new(SlingEngine::bootstrap(paths).expect("failed to bootstrap SlingEngine"));
+    let engine = match SlingEngine::bootstrap(paths) {
+        Ok(engine) => Arc::new(engine),
+        Err(err) => {
+            eprintln!("failed to bootstrap SlingEngine: {err}");
+            return;
+        }
+    };
     let platform = Arc::new(WindowsPlatform::new());
-    let rescan_flag = Arc::new(AtomicBool::new(true));
+    let rescan_signal = Arc::new(AsyncFlag::new(true));
 
-    // 2. Debounced filesystem watcher across Start Menu, Scoop, and Portable roots.
-    let watcher_flag = Arc::clone(&rescan_flag);
-    let _watcher = engine
+    // 2. Trailing-edge debounced watcher across Start Menu, Scoop, and Portable roots.
+    let watcher_signal = Arc::clone(&rescan_signal);
+    let watcher = engine
         .start_watcher(platform.watched_system_dirs(), move || {
-            watcher_flag.store(true, Ordering::SeqCst);
+            watcher_signal.trigger();
         })
-        .ok();
+        .ok()
+        .map(Arc::new);
 
     // 3. Global hotkey + system tray + wake-broadcast receiver on dedicated Win32 thread.
-    let (shell_tx, shell_rx) = mpsc::channel::<ShellCommand>();
-    let shell_rx = Arc::new(Mutex::new(shell_rx));
-    let initial_hotkey = engine.config().hotkey;
-    let shell_host = WinShellHost::start(&initial_hotkey, move |cmd| {
-        let _ = shell_tx.send(cmd);
+    let shell_queue = Arc::new(AsyncSignalQueue::<ShellCommand>::new());
+    let shell_queue_tx = Arc::clone(&shell_queue);
+    let initial_cfg = engine.config();
+    let shell_host = WinShellHost::start(&initial_cfg.hotkey, move |cmd| {
+        shell_queue_tx.push(cmd);
     })
     .ok()
     .map(Arc::new);
 
     let engine_for_app = Arc::clone(&engine);
     let platform_for_app = Arc::clone(&platform);
-    let rescan_for_app = Arc::clone(&rescan_flag);
+    let rescan_for_app = Arc::clone(&rescan_signal);
     let shell_host_for_app = shell_host.clone();
+    let watcher_for_app = watcher.clone();
 
     gpui_kit::application()
         .with_assets(SlingAssets)
@@ -79,14 +170,15 @@ fn main() {
                 ..Default::default()
             };
 
-            let trigger_flag = Arc::clone(&rescan_for_app);
+            let trigger_signal = Arc::clone(&rescan_for_app);
             let native_hwnd_slot = Arc::new(Mutex::new(None::<NativeWindowHandle>));
             let hide_slot = Arc::clone(&native_hwnd_slot);
             let host_for_hk = shell_host_for_app.clone();
+            let watcher_for_cb = watcher_for_app.clone();
 
             let callbacks = LauncherCallbacks {
                 on_rescan: Arc::new(move || {
-                    trigger_flag.store(true, Ordering::SeqCst);
+                    trigger_signal.trigger();
                 }),
                 on_hide: Arc::new(move || {
                     if let Ok(guard) = hide_slot.lock()
@@ -105,14 +197,23 @@ fn main() {
                     set_autostart_enabled(enabled).map_err(|e| e.to_string())
                 }),
                 resolve_volume_serial: Arc::new(volume_serial_for_path),
+                on_watch_dir: Arc::new(move |dir| {
+                    if let Some(w) = watcher_for_cb.as_ref() {
+                        w.watch_dir(dir);
+                    }
+                }),
             };
 
             let engine_for_view = Arc::clone(&engine_for_app);
             let executor_for_view: Arc<dyn AppExecutor> = platform_for_app.clone();
             let hwnd_capture = Arc::clone(&native_hwnd_slot);
+            let initial_theme = match engine_for_app.config().theme {
+                ThemePreference::Light => ThemeMode::Light,
+                ThemePreference::Dark | ThemePreference::System => ThemeMode::Dark,
+            };
 
-            let (window_handle, view) = gpui_kit::open_window(options, cx, |window, cx| {
-                Theme::change(ThemeMode::Dark, Some(window), cx);
+            let Ok((window_handle, view)) = gpui_kit::open_window(options, cx, |window, cx| {
+                Theme::change(initial_theme, Some(window), cx);
                 if let Ok(raw_handle) = HasWindowHandle::window_handle(window)
                     && let Some(native) = NativeWindowHandle::from_window_handle(raw_handle)
                 {
@@ -127,111 +228,108 @@ fn main() {
                 cx.new(|cx| {
                     SlingLauncher::new(engine_for_view, executor_for_view, callbacks, window, cx)
                 })
-            })
-            .expect("failed to open Sling window");
+            }) else {
+                eprintln!("failed to open Sling window");
+                cx.quit();
+                return;
+            };
 
-            // 4. Shell command loop (global hotkey, system tray, single-instance wake).
-            let shell_rx_bg = Arc::clone(&shell_rx);
+            // 4. Event-driven shell command loop (zero idle polling).
+            let shell_queue_rx = Arc::clone(&shell_queue);
             let hwnd_for_shell = Arc::clone(&native_hwnd_slot);
             let rescan_from_shell = Arc::clone(&rescan_for_app);
+            let engine_from_shell = Arc::clone(&engine_for_app);
             let weak_view_shell = view.downgrade();
 
             cx.spawn(async move |cx| {
                 loop {
-                    let pending: Vec<ShellCommand> = shell_rx_bg
-                        .lock()
-                        .map(|rx| rx.try_iter().collect())
-                        .unwrap_or_default();
-
-                    for cmd in pending {
-                        let native = hwnd_for_shell.lock().ok().and_then(|g| *g);
-                        match cmd {
-                            ShellCommand::ToggleWindow => {
-                                if let Some(hwnd) = native {
-                                    if hwnd.is_visible() {
-                                        hwnd.hide();
-                                    } else {
-                                        show_launcher_window(
-                                            hwnd,
-                                            window_handle,
-                                            &weak_view_shell,
-                                            cx,
-                                        );
-                                    }
-                                }
-                            }
-                            ShellCommand::ShowWindow => {
-                                if let Some(hwnd) = native {
+                    let cmd = shell_queue_rx.next().await;
+                    let native = hwnd_for_shell.lock().ok().and_then(|g| *g);
+                    match cmd {
+                        ShellCommand::ToggleWindow => {
+                            if let Some(hwnd) = native {
+                                if hwnd.is_visible() {
+                                    hwnd.hide();
+                                } else {
                                     show_launcher_window(hwnd, window_handle, &weak_view_shell, cx);
                                 }
-                            }
-                            ShellCommand::ToggleGrid => {
-                                if let Some(hwnd) = native {
-                                    show_launcher_window(hwnd, window_handle, &weak_view_shell, cx);
-                                }
-                                let _ = window_handle.update(cx, |_, _, cx| {
-                                    if let Some(v) = weak_view_shell.upgrade() {
-                                        v.update(cx, |l, cx| l.toggle_view_mode(cx));
-                                    }
-                                });
-                            }
-                            ShellCommand::OpenSettings => {
-                                if let Some(hwnd) = native {
-                                    show_launcher_window(hwnd, window_handle, &weak_view_shell, cx);
-                                }
-                                let _ = window_handle.update(cx, |_, window, cx| {
-                                    if let Some(v) = weak_view_shell.upgrade() {
-                                        v.update(cx, |l, cx| l.open_settings(window, cx));
-                                    }
-                                });
-                            }
-                            ShellCommand::Rescan => {
-                                rescan_from_shell.store(true, Ordering::SeqCst);
-                            }
-                            ShellCommand::ToggleAutostart => {
-                                let next = !is_autostart_enabled();
-                                let _ = set_autostart_enabled(next);
-                            }
-                            ShellCommand::Quit => {
-                                cx.update(|cx| cx.quit());
-                                return;
                             }
                         }
+                        ShellCommand::ShowWindow => {
+                            if let Some(hwnd) = native {
+                                show_launcher_window(hwnd, window_handle, &weak_view_shell, cx);
+                            }
+                        }
+                        ShellCommand::ToggleGrid => {
+                            if let Some(hwnd) = native {
+                                show_launcher_window(hwnd, window_handle, &weak_view_shell, cx);
+                            }
+                            let _ = window_handle.update(cx, |_, _, cx| {
+                                if let Some(v) = weak_view_shell.upgrade() {
+                                    v.update(cx, |l, cx| l.toggle_view_mode(cx));
+                                }
+                            });
+                        }
+                        ShellCommand::OpenSettings => {
+                            if let Some(hwnd) = native {
+                                show_launcher_window(hwnd, window_handle, &weak_view_shell, cx);
+                            }
+                            let _ = window_handle.update(cx, |_, window, cx| {
+                                if let Some(v) = weak_view_shell.upgrade() {
+                                    v.update(cx, |l, cx| l.open_settings(window, cx));
+                                }
+                            });
+                        }
+                        ShellCommand::Rescan => {
+                            rescan_from_shell.trigger();
+                        }
+                        ShellCommand::ToggleAutostart => {
+                            let eng = Arc::clone(&engine_from_shell);
+                            cx.background_executor()
+                                .spawn(async move {
+                                    let next = !is_autostart_enabled();
+                                    if set_autostart_enabled(next).is_ok() {
+                                        let _ = eng.update_config(|c| c.launch_at_startup = next);
+                                    }
+                                })
+                                .detach();
+                        }
+                        ShellCommand::Quit => {
+                            cx.update(|cx| cx.quit());
+                            return;
+                        }
                     }
-
-                    cx.background_executor()
-                        .timer(Duration::from_millis(20))
-                        .await;
                 }
             })
             .detach();
 
-            // 5. Background reconciliation (with live USB volume serial mapping) + icon warm-up.
+            // 5. Event-driven background reconciliation + icon warm-up (zero idle polling).
             let engine_bg = Arc::clone(&engine_for_app);
             let platform_bg = Arc::clone(&platform_for_app);
-            let flag_bg = Arc::clone(&rescan_for_app);
+            let signal_bg = Arc::clone(&rescan_for_app);
             let weak_view = view.downgrade();
 
             cx.spawn(async move |cx| {
                 loop {
-                    if flag_bg.swap(false, Ordering::SeqCst) {
-                        let _ = weak_view.update(cx, |view, cx| view.set_scanning(true, cx));
-                        let eng = Arc::clone(&engine_bg);
-                        let plat = Arc::clone(&platform_bg);
-                        let refreshed = cx
-                            .background_executor()
-                            .spawn(async move {
-                                let mounts: Vec<EngineVolumeMount> = enumerate_drive_volumes()
-                                    .into_iter()
-                                    .map(|(drive_root, serial)| EngineVolumeMount {
-                                        drive_root,
-                                        serial,
-                                    })
-                                    .collect();
-                                eng.refresh_with_volumes(&[plat.as_ref()], mounts)
-                            })
-                            .await;
-                        if let Ok(snapshot) = refreshed {
+                    signal_bg.wait().await;
+                    let _ = weak_view.update(cx, |view, cx| view.set_scanning(true, cx));
+                    let eng = Arc::clone(&engine_bg);
+                    let plat = Arc::clone(&platform_bg);
+                    let refreshed = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let mounts: Vec<EngineVolumeMount> = enumerate_drive_volumes()
+                                .into_iter()
+                                .map(|(drive_root, serial)| EngineVolumeMount {
+                                    drive_root,
+                                    serial,
+                                })
+                                .collect();
+                            eng.refresh_with_volumes(&[plat.as_ref()], mounts)
+                        })
+                        .await;
+                    match refreshed {
+                        Ok(snapshot) => {
                             let _ = weak_view.update(cx, |view, cx| {
                                 view.apply_snapshot(Arc::clone(&snapshot), cx);
                             });
@@ -242,13 +340,13 @@ fn main() {
                                 weak_view.clone(),
                                 cx,
                             );
-                        } else {
-                            let _ = weak_view.update(cx, |view, cx| view.set_scanning(false, cx));
+                        }
+                        Err(err) => {
+                            let _ = weak_view.update(cx, |view, cx| {
+                                view.report_error(format!("后台扫描失败: {err}"), cx);
+                            });
                         }
                     }
-                    cx.background_executor()
-                        .timer(Duration::from_millis(250))
-                        .await;
                 }
             })
             .detach();
@@ -279,13 +377,14 @@ fn spawn_icon_warmup(
     weak_view: gpui_kit::WeakEntity<SlingLauncher>,
     cx: &mut gpui_kit::AsyncApp,
 ) {
+    // Filter strictly in-memory on foreground task; all disk checks & extraction run off UI thread.
     let entries: Vec<_> = snapshot
         .entries
         .iter()
         .filter(|app| {
             !app.hidden
                 && app.entry.source != sling_core::SourceKind::Command
-                && engine.cached_icon_path(&app.entry).is_none()
+                && engine.memory_cached_icon_path(&app.entry).is_none()
         })
         .map(|app| app.entry.clone())
         .collect();

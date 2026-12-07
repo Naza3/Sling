@@ -17,32 +17,57 @@ use crate::{
     widgets::app_icon_view,
 };
 
-/// Dual-mode Portable Category Grid Drawer (`Ctrl+G`, Direction 2B).
-///
-/// Groups visible applications by Pinned + custom/portable category into tactile
-/// bento-style cards ideal for browsing portable utilities whose names are easy to forget.
-pub fn render_category_grid(
+/// Visual grid section: `(category_title, Vec<(item_idx, visual_selection_idx)>)`.
+pub type GridSection = (String, Vec<(usize, usize)>);
+
+/// Groups visible items by Pinned + Category and returns both visual sections and the exact
+/// flat visual item-index order so keyboard navigation matches the rendered grid cards 1:1.
+pub fn group_grid_items(
     items: &[UiItem],
     matched_indices: &[(usize, Vec<usize>)],
-    selected_idx: usize,
-    scroll_handle: &ScrollHandle,
-    p: &Palette,
-    cx: &mut Context<SlingLauncher>,
-) -> impl IntoElement {
-    let mut grouped: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
-    for (sel_ix, &(item_idx, _)) in matched_indices.iter().enumerate() {
+) -> (Vec<GridSection>, Vec<usize>) {
+    let mut grouped: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for &(item_idx, _) in matched_indices {
         let item = &items[item_idx];
         let group_key = if item.pinned {
             "00::置顶常用 · PINNED".to_string()
         } else {
             format!("01::{}", item.category)
         };
-        grouped
-            .entry(group_key)
-            .or_default()
-            .push((item_idx, sel_ix));
+        grouped.entry(group_key).or_default().push(item_idx);
     }
 
+    let mut sections = Vec::with_capacity(grouped.len());
+    let mut flat_order = Vec::with_capacity(matched_indices.len());
+    for (raw_key, idxs) in grouped {
+        let title = raw_key
+            .split_once("::")
+            .map_or(raw_key.as_str(), |(_, t)| t)
+            .to_string();
+        let mut cards = Vec::with_capacity(idxs.len());
+        for item_idx in idxs {
+            let visual_sel_ix = flat_order.len();
+            flat_order.push(item_idx);
+            cards.push((item_idx, visual_sel_ix));
+        }
+        sections.push((title, cards));
+    }
+
+    (sections, flat_order)
+}
+
+/// Dual-mode Portable Category Grid Drawer (`Ctrl+G`, Direction 2B).
+///
+/// Groups visible applications by Pinned + custom/portable category into tactile
+/// bento-style cards ideal for browsing portable utilities whose names are easy to forget.
+pub fn render_category_grid(
+    items: &[UiItem],
+    sections: Vec<GridSection>,
+    selected_idx: usize,
+    scroll_handle: &ScrollHandle,
+    p: &Palette,
+    cx: &mut Context<SlingLauncher>,
+) -> impl IntoElement {
     div()
         .relative()
         .flex_1()
@@ -59,7 +84,7 @@ pub fn render_category_grid(
                 .px(px(14.0))
                 .py(px(12.0))
                 .gap(px(14.0))
-                .when(grouped.is_empty(), |this| {
+                .when(sections.is_empty(), |this| {
                     this.child(
                         v_flex()
                             .py(px(54.0))
@@ -84,11 +109,7 @@ pub fn render_category_grid(
                             ),
                     )
                 })
-                .children(grouped.into_iter().map(|(raw_key, cards)| {
-                    let title = raw_key
-                        .split_once("::")
-                        .map_or(raw_key.as_str(), |(_, t)| t)
-                        .to_string();
+                .children(sections.into_iter().map(|(title, cards)| {
                     let count = cards.len();
 
                     v_flex()

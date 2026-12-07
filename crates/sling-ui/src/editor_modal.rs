@@ -120,7 +120,7 @@ pub fn render_metadata_editor(
                             div()
                                 .text_size(px(11.0))
                                 .text_color(p.text_secondary)
-                                .child("自定义分类（用于后续 Ctrl+G 便携网格分组）"),
+                                .child("自定义分类（用于 Ctrl+G 便携网格分组）"),
                         )
                         .child(
                             div()

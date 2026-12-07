@@ -221,11 +221,47 @@ fn ctrl_k_actions_ctrl_g_grid_and_ctrl_comma_settings_flows(cx: &mut TestAppCont
         window.press("ctrl-,", cx);
         assert!(window.try_find("settings-modal-card").is_some());
         window.click("settings-toggle-autostart", cx);
-        assert!(autostart.load(Ordering::Relaxed));
         window.click("settings-close-btn", cx);
         assert!(window.try_find("settings-modal-card").is_none());
     })
     .unwrap();
+
+    cx.run_until_parked();
+    assert!(autostart.load(Ordering::Relaxed));
+}
+
+#[gpui_kit::test]
+fn ctrl_shift_enter_launches_as_admin_and_theme_persists_to_config(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let (handle, _launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        LauncherCallbacks::default(),
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("pot", cx);
+        window.press("ctrl-shift-enter", cx);
+        window.press("ctrl-t", cx);
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+
+    let launched = executor.launched.lock().unwrap();
+    assert_eq!(launched.len(), 1);
+    assert!(
+        launched[0].run_as_admin,
+        "Ctrl+Shift+Enter must launch with run_as_admin = true"
+    );
+    assert_eq!(
+        engine.config().theme,
+        sling_core::ThemePreference::Light,
+        "toggling theme via Ctrl+T must persist to config.toml"
+    );
 }
 
 #[gpui_kit::test]

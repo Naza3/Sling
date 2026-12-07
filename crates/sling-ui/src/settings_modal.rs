@@ -313,45 +313,51 @@ pub fn render_settings_modal(
                             )
                         })
                         .when(!hidden_items.is_empty(), |this| {
-                            this.child(h_flex().flex_wrap().gap(px(6.0)).children(
-                                hidden_items.iter().take(8).map(|(app_id, name)| {
-                                    let id_clone = app_id.clone();
-                                    let name_clone = name.clone();
-                                    h_flex()
-                                        .id(SharedString::from(format!(
-                                            "unhide-{}",
-                                            app_id.as_str()
-                                        )))
-                                        .px(px(8.0))
-                                        .py(px(3.0))
-                                        .gap(px(5.0))
-                                        .rounded(px(6.0))
-                                        .bg(p.card_bg)
-                                        .border_1()
-                                        .border_color(p.card_border)
-                                        .items_center()
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.unhide_app_by_id(
-                                                id_clone.clone(),
-                                                name_clone.clone(),
-                                                cx,
-                                            );
-                                        }))
-                                        .child(
-                                            div()
-                                                .text_size(px(10.5))
-                                                .text_color(p.text_secondary)
-                                                .child(name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(10.0))
-                                                .text_color(p.accent_text)
-                                                .child("恢复"),
-                                        )
-                                }),
-                            ))
+                            this.child(
+                                div()
+                                    .id("settings-hidden-list")
+                                    .max_h(px(88.0))
+                                    .overflow_y_scroll()
+                                    .child(h_flex().flex_wrap().gap(px(6.0)).children(
+                                        hidden_items.iter().map(|(app_id, name)| {
+                                            let id_clone = app_id.clone();
+                                            let name_clone = name.clone();
+                                            h_flex()
+                                                .id(SharedString::from(format!(
+                                                    "unhide-{}",
+                                                    app_id.as_str()
+                                                )))
+                                                .px(px(8.0))
+                                                .py(px(3.0))
+                                                .gap(px(5.0))
+                                                .rounded(px(6.0))
+                                                .bg(p.card_bg)
+                                                .border_1()
+                                                .border_color(p.card_border)
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.unhide_app_by_id(
+                                                        id_clone.clone(),
+                                                        name_clone.clone(),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.5))
+                                                        .text_color(p.text_secondary)
+                                                        .child(name.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.0))
+                                                        .text_color(p.accent_text)
+                                                        .child("恢复"),
+                                                )
+                                        }),
+                                    )),
+                            )
                         }),
                 )
                 .child(div().h(px(1.0)).w_full().bg(p.divider))

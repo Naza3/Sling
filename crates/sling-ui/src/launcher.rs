@@ -18,14 +18,16 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use sling_core::{AppExecutor, AppId, LaunchSpec, SourceKind, StorageMode, ViewMode};
+use sling_core::{
+    AppExecutor, AppId, LaunchSpec, SourceKind, StorageMode, ThemePreference, ViewMode,
+};
 use sling_engine::{
     CMD_GRID_ID, CMD_RESCAN_ID, CMD_SETTINGS_ID, IndexSnapshot, SlingEngine, eval_quick_calc,
 };
 
 use crate::{
     editor_modal::{MetadataEditorState, render_metadata_editor},
-    grid_view::render_category_grid,
+    grid_view::{group_grid_items, render_category_grid},
     inspector::{render_actions_popover, render_inspector},
     model::{ActionEntry, AppActionKind, FilterTab, UiItem, actions_for},
     settings_modal::{SettingsModalProps, SettingsModalState, render_settings_modal},
@@ -40,7 +42,10 @@ actions!(
     [
         SelectUp,
         SelectDown,
+        SelectLeft,
+        SelectRight,
         ConfirmItem,
+        RunAsAdminAction,
         EscapeAction,
         NextFilter,
         PrevFilter,
@@ -62,6 +67,9 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("up", SelectUp, Some("SlingLauncher")),
         KeyBinding::new("down", SelectDown, Some("SlingLauncher")),
+        KeyBinding::new("left", SelectLeft, Some("SlingLauncher")),
+        KeyBinding::new("right", SelectRight, Some("SlingLauncher")),
+        KeyBinding::new("ctrl-shift-enter", RunAsAdminAction, Some("SlingLauncher")),
         KeyBinding::new("ctrl-p", TogglePin, Some("SlingLauncher")),
         KeyBinding::new("ctrl-e", EditMetadata, Some("SlingLauncher")),
         KeyBinding::new("ctrl-o", OpenFolderAction, Some("SlingLauncher")),
@@ -83,6 +91,9 @@ pub fn bind_keys(cx: &mut App) {
 /// Volume serial resolver callback injected by `apps/sling`.
 pub type VolumeSerialResolver = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 
+/// Dynamic directory watcher hook injected by `apps/sling`.
+pub type WatchDirCallback = Arc<dyn Fn(&Path) + Send + Sync>;
+
 /// Host callbacks injected by `apps/sling` (keeps `sling-ui` decoupled from `sling-win`).
 pub struct LauncherCallbacks {
     pub on_rescan: Arc<dyn Fn() + Send + Sync>,
@@ -91,6 +102,7 @@ pub struct LauncherCallbacks {
     pub is_autostart_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
     pub set_autostart_enabled: Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
     pub resolve_volume_serial: VolumeSerialResolver,
+    pub on_watch_dir: WatchDirCallback,
 }
 
 impl Default for LauncherCallbacks {
@@ -102,6 +114,7 @@ impl Default for LauncherCallbacks {
             is_autostart_enabled: Arc::new(|| false),
             set_autostart_enabled: Arc::new(|_| Ok(())),
             resolve_volume_serial: Arc::new(|_| None),
+            on_watch_dir: Arc::new(|_| {}),
         }
     }
 }
@@ -137,6 +150,7 @@ pub struct SlingLauncher {
     metadata_editor: Option<MetadataEditorState>,
     settings_modal: Option<SettingsModalState>,
     dark_mode: bool,
+    autostart_enabled: bool,
     status_toast: Option<(SharedString, bool)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -208,7 +222,8 @@ impl SlingLauncher {
             action_idx: 0,
             metadata_editor: None,
             settings_modal: None,
-            dark_mode: true,
+            dark_mode: cfg.theme != ThemePreference::Light,
+            autostart_enabled: cfg.launch_at_startup,
             status_toast: None,
             _subscriptions: vec![sub, blur_sub],
         }
@@ -216,6 +231,8 @@ impl SlingLauncher {
 
     pub fn prepare_for_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_actions = false;
+        self.settings_modal = None;
+        self.metadata_editor = None;
         self.status_toast = None;
         self.selected_idx = 0;
         self.scroll_handle.scroll_to_item(0);
@@ -223,6 +240,12 @@ impl SlingLauncher {
             input.set_value("", window, cx);
             input.focus(window, cx);
         });
+        cx.notify();
+    }
+
+    pub fn report_error(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.is_scanning = false;
+        self.status_toast = Some((msg.into(), false));
         cx.notify();
     }
 
@@ -237,6 +260,25 @@ impl SlingLauncher {
         };
         self.show_actions = false;
         self.selected_idx = 0;
+        let next_view = self.view_mode;
+        let engine = Arc::clone(&self.engine);
+        cx.background_executor()
+            .spawn(async move {
+                let _ = engine.update_config(|cfg| cfg.default_view = next_view);
+            })
+            .detach();
+        cx.notify();
+    }
+
+    pub fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
+        self.show_inspector = !self.show_inspector;
+        let show = self.show_inspector;
+        let engine = Arc::clone(&self.engine);
+        cx.background_executor()
+            .spawn(async move {
+                let _ = engine.update_config(|cfg| cfg.show_inspector = show);
+            })
+            .detach();
         cx.notify();
     }
 
@@ -265,6 +307,22 @@ impl SlingLauncher {
             root_label_input,
             hotkey_input,
         });
+
+        let check_autostart = Arc::clone(&self.callbacks.is_autostart_enabled);
+        cx.spawn(async move |this, cx| {
+            let enabled = cx
+                .background_executor()
+                .spawn(async move { (check_autostart)() })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.autostart_enabled != enabled {
+                    view.autostart_enabled = enabled;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+
         cx.notify();
     }
 
@@ -284,42 +342,98 @@ impl SlingLauncher {
         if raw_path.is_empty() {
             return;
         }
-        let path = PathBuf::from(&raw_path);
-        if !path.is_dir() {
-            self.status_toast = Some((format!("目录不存在: {raw_path}").into(), false));
-            cx.notify();
-            return;
-        }
-        let serial = (self.callbacks.resolve_volume_serial)(&path);
-        if let Ok(cfg) = self.engine.add_portable_root(label, path, serial) {
-            self.portable_root_label = format_root_summary(&cfg);
-            modal
-                .root_path_input
-                .update(cx, |i, cx| i.set_value("", window, cx));
-            modal
-                .root_label_input
-                .update(cx, |i, cx| i.set_value("", window, cx));
-            self.status_toast = Some((format!("已添加便携根目录: {raw_path}").into(), true));
-            (self.callbacks.on_rescan)();
-            cx.notify();
-        }
+        modal
+            .root_path_input
+            .update(cx, |i, cx| i.set_value("", window, cx));
+        modal
+            .root_label_input
+            .update(cx, |i, cx| i.set_value("", window, cx));
+
+        let engine = Arc::clone(&self.engine);
+        let resolve_serial = Arc::clone(&self.callbacks.resolve_volume_serial);
+        let on_watch_dir = Arc::clone(&self.callbacks.on_watch_dir);
+        let on_rescan = Arc::clone(&self.callbacks.on_rescan);
+
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let path = PathBuf::from(&raw_path);
+                    if !path.is_dir() {
+                        return Err(format!("目录不存在: {raw_path}"));
+                    }
+                    let serial = (resolve_serial)(&path);
+                    let cfg = engine
+                        .add_portable_root(label, path.clone(), serial)
+                        .map_err(|e| format!("保存配置失败: {e}"))?;
+                    (on_watch_dir)(&path);
+                    (on_rescan)();
+                    Ok((cfg, raw_path))
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| match outcome {
+                Ok((cfg, added_path)) => {
+                    view.portable_root_label = format_root_summary(&cfg);
+                    view.status_toast =
+                        Some((format!("已添加便携根目录: {added_path}").into(), true));
+                    cx.notify();
+                }
+                Err(msg) => {
+                    view.status_toast = Some((msg.into(), false));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn remove_portable_root_by_id(&mut self, root_id: &str, cx: &mut Context<Self>) {
-        if let Ok(cfg) = self.engine.remove_portable_root(root_id) {
-            self.portable_root_label = format_root_summary(&cfg);
-            self.status_toast = Some(("已移除便携根目录并触发重扫".into(), true));
-            (self.callbacks.on_rescan)();
-            cx.notify();
-        }
+        let engine = Arc::clone(&self.engine);
+        let on_rescan = Arc::clone(&self.callbacks.on_rescan);
+        let id = root_id.to_string();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let cfg = engine.remove_portable_root(&id)?;
+                    (on_rescan)();
+                    Ok::<_, sling_core::SlingError>(cfg)
+                })
+                .await;
+            if let Ok(cfg) = res {
+                let _ = this.update(cx, |view, cx| {
+                    view.portable_root_label = format_root_summary(&cfg);
+                    view.status_toast = Some(("已移除便携根目录并触发重扫".into(), true));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn toggle_portable_root_by_id(&mut self, root_id: &str, cx: &mut Context<Self>) {
-        if let Ok(cfg) = self.engine.toggle_portable_root(root_id) {
-            self.portable_root_label = format_root_summary(&cfg);
-            (self.callbacks.on_rescan)();
-            cx.notify();
-        }
+        let engine = Arc::clone(&self.engine);
+        let on_rescan = Arc::clone(&self.callbacks.on_rescan);
+        let id = root_id.to_string();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let cfg = engine.toggle_portable_root(&id)?;
+                    (on_rescan)();
+                    Ok::<_, sling_core::SlingError>(cfg)
+                })
+                .await;
+            if let Ok(cfg) = res {
+                let _ = this.update(cx, |view, cx| {
+                    view.portable_root_label = format_root_summary(&cfg);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn apply_hotkey_from_settings(&mut self, cx: &mut Context<Self>) {
@@ -327,39 +441,74 @@ impl SlingLauncher {
             return;
         };
         let spec = modal.hotkey_input.read(cx).value().trim().to_string();
-        if (self.callbacks.on_hotkey_change)(&spec) {
-            let mut cfg = self.engine.config();
-            cfg.hotkey = spec.clone();
-            let _ = self.engine.save_config(cfg);
-            self.status_toast = Some((format!("全局热键已更新为 {spec}").into(), true));
-        } else {
-            self.status_toast = Some((format!("无效热键格式: {spec}").into(), false));
+        if spec.is_empty() {
+            return;
         }
-        cx.notify();
+        let engine = Arc::clone(&self.engine);
+        let on_hotkey_change = Arc::clone(&self.callbacks.on_hotkey_change);
+
+        cx.spawn(async move |this, cx| {
+            let ok = cx
+                .background_executor()
+                .spawn(async move {
+                    if (on_hotkey_change)(&spec) {
+                        let _ = engine.update_config(|cfg| cfg.hotkey = spec.clone());
+                        Ok(spec)
+                    } else {
+                        Err(spec)
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| match ok {
+                Ok(spec) => {
+                    view.status_toast = Some((format!("全局热键已更新为 {spec}").into(), true));
+                    cx.notify();
+                }
+                Err(spec) => {
+                    view.status_toast =
+                        Some((format!("热键无效或被其他程序占用: {spec}").into(), false));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_autostart(&mut self, cx: &mut Context<Self>) {
-        let next = !(self.callbacks.is_autostart_enabled)();
-        match (self.callbacks.set_autostart_enabled)(next) {
-            Ok(()) => {
-                let mut cfg = self.engine.config();
-                cfg.launch_at_startup = next;
-                let _ = self.engine.save_config(cfg);
-                self.status_toast = Some((
-                    if next {
-                        "已开启开机自动启动"
-                    } else {
-                        "已关闭开机自动启动"
-                    }
-                    .into(),
-                    true,
-                ));
-            }
-            Err(err) => {
-                self.status_toast = Some((format!("设置开机自启失败: {err}").into(), false));
-            }
-        }
-        cx.notify();
+        let next = !self.autostart_enabled;
+        let engine = Arc::clone(&self.engine);
+        let set_autostart = Arc::clone(&self.callbacks.set_autostart_enabled);
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    (set_autostart)(next)?;
+                    let _ = engine.update_config(|cfg| cfg.launch_at_startup = next);
+                    Ok::<bool, String>(next)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| match res {
+                Ok(enabled) => {
+                    view.autostart_enabled = enabled;
+                    view.status_toast = Some((
+                        if enabled {
+                            "已开启开机自动启动"
+                        } else {
+                            "已关闭开机自动启动"
+                        }
+                        .into(),
+                        true,
+                    ));
+                    cx.notify();
+                }
+                Err(err) => {
+                    view.status_toast = Some((format!("设置开机自启失败: {err}").into(), false));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_theme_public(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -383,42 +532,70 @@ impl SlingLauncher {
         .detach();
     }
 
-    /// Handles external folders or `.exe` files dropped onto the Sling window.
+    /// Handles external folders or `.exe` files dropped onto the Sling window (off the UI thread).
     fn handle_external_drop(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
-        let mut added = 0usize;
-        for raw in paths.paths() {
-            let dir = if raw.is_dir() {
-                raw.clone()
-            } else if raw.is_file()
-                && raw
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-                && let Some(parent) = raw.parent()
-            {
-                parent.to_path_buf()
-            } else {
-                continue;
-            };
-            let label = dir
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("Portable")
-                .to_string();
-            let serial = (self.callbacks.resolve_volume_serial)(&dir);
-            if let Ok(cfg) = self.engine.add_portable_root(label, dir, serial) {
-                self.portable_root_label = format_root_summary(&cfg);
-                added += 1;
+        let dropped: Vec<PathBuf> = paths.paths().to_vec();
+        if dropped.is_empty() {
+            return;
+        }
+        let engine = Arc::clone(&self.engine);
+        let resolve_serial = Arc::clone(&self.callbacks.resolve_volume_serial);
+        let on_watch_dir = Arc::clone(&self.callbacks.on_watch_dir);
+        let on_rescan = Arc::clone(&self.callbacks.on_rescan);
+
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut added = 0usize;
+                    let mut last_cfg = None;
+                    for raw in dropped {
+                        let dir = if raw.is_dir() {
+                            raw
+                        } else if raw.is_file()
+                            && raw
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                            && let Some(parent) = raw.parent()
+                        {
+                            parent.to_path_buf()
+                        } else {
+                            continue;
+                        };
+                        let label = dir
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("Portable")
+                            .to_string();
+                        let serial = (resolve_serial)(&dir);
+                        if let Ok(cfg) = engine.add_portable_root(label, dir.clone(), serial) {
+                            (on_watch_dir)(&dir);
+                            last_cfg = Some(cfg);
+                            added += 1;
+                        }
+                    }
+                    if added > 0 {
+                        (on_rescan)();
+                    }
+                    (added, last_cfg)
+                })
+                .await;
+
+            if outcome.0 > 0 {
+                let _ = this.update(cx, |view, cx| {
+                    if let Some(cfg) = outcome.1 {
+                        view.portable_root_label = format_root_summary(&cfg);
+                    }
+                    view.status_toast = Some((
+                        format!("已拖入收录 {} 个便携目录，正在后台扫描...", outcome.0).into(),
+                        true,
+                    ));
+                    cx.notify();
+                });
             }
-        }
-        if added > 0 {
-            self.status_toast = Some((
-                format!("已拖入收录 {added} 个便携目录，正在后台扫描...").into(),
-                true,
-            ));
-            (self.callbacks.on_rescan)();
-            cx.notify();
-        }
+        })
+        .detach();
     }
 
     pub fn apply_snapshot(&mut self, snapshot: Arc<IndexSnapshot>, cx: &mut Context<Self>) {
@@ -436,7 +613,7 @@ impl SlingLauncher {
         for indexed in &self.snapshot.entries {
             if let Some(&idx) = self.id_to_idx.get(&indexed.entry.id)
                 && self.items[idx].icon_path.is_none()
-                && let Some(path) = self.engine.cached_icon_path(&indexed.entry)
+                && let Some(path) = self.engine.memory_cached_icon_path(&indexed.entry)
             {
                 self.items[idx].icon_path = Some(path);
                 changed = true;
@@ -600,12 +777,10 @@ impl SlingLauncher {
         let q = self.query(cx);
         let sel_items: Vec<usize> = match self.view_mode {
             ViewMode::SearchList => self.build_rows(&q).1,
-            ViewMode::CategoryGrid => self
-                .matched_items(&q)
-                .0
-                .into_iter()
-                .map(|(i, _)| i)
-                .collect(),
+            ViewMode::CategoryGrid => {
+                let (matched, _) = self.matched_items(&q);
+                group_grid_items(&self.items, &matched).1
+            }
         };
         if sel_items.is_empty() {
             None
@@ -813,8 +988,12 @@ impl SlingLauncher {
     }
 
     fn confirm_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_modal.is_some() {
-            self.add_root_from_settings(window, cx);
+        if let Some(modal) = &self.settings_modal {
+            if modal.hotkey_input.focus_handle(cx).is_focused(window) {
+                self.apply_hotkey_from_settings(cx);
+            } else {
+                self.add_root_from_settings(window, cx);
+            }
             return;
         }
         if self.metadata_editor.is_some() {
@@ -868,7 +1047,8 @@ impl SlingLauncher {
             }
             ViewMode::CategoryGrid => {
                 let (matched, _) = self.matched_items(&q);
-                let len = matched.len();
+                let (_, ordered) = group_grid_items(&self.items, &matched);
+                let len = ordered.len();
                 if len == 0 {
                     return;
                 }
@@ -887,6 +1067,17 @@ impl SlingLauncher {
             ThemeMode::Light
         };
         Theme::change(mode, Some(window), cx);
+        let pref = if self.dark_mode {
+            ThemePreference::Dark
+        } else {
+            ThemePreference::Light
+        };
+        let engine = Arc::clone(&self.engine);
+        cx.background_executor()
+            .spawn(async move {
+                let _ = engine.update_config(|cfg| cfg.theme = pref);
+            })
+            .detach();
         self.status_toast = Some((
             if self.dark_mode {
                 "已切换为 Obsidian 暗色主题"
@@ -945,15 +1136,15 @@ impl Render for SlingLauncher {
         let query = self.query(cx);
         let calc_result = eval_quick_calc(&query);
 
-        let (rows, grid_matched, sel_items, total_matched) = match self.view_mode {
+        let (rows, grid_sections, sel_items, total_matched) = match self.view_mode {
             ViewMode::SearchList => {
                 let (rows, sel_items, _, total) = self.build_rows(&query);
                 (rows, Vec::new(), sel_items, total)
             }
             ViewMode::CategoryGrid => {
                 let (matched, total) = self.matched_items(&query);
-                let sel_items: Vec<usize> = matched.iter().map(|&(idx, _)| idx).collect();
-                (Vec::new(), matched, sel_items, total)
+                let (sections, ordered) = group_grid_items(&self.items, &matched);
+                (Vec::new(), sections, ordered, total)
             }
         };
 
@@ -1057,8 +1248,7 @@ impl Render for SlingLauncher {
                         self.show_inspector,
                         &p,
                         cx.listener(|this, _, _, cx| {
-                            this.show_inspector = !this.show_inspector;
-                            cx.notify();
+                            this.toggle_inspector(cx);
                         }),
                     ))
                     .child(self.icon_btn(
@@ -1164,7 +1354,7 @@ impl Render for SlingLauncher {
                 .into_any_element(),
             ViewMode::CategoryGrid => render_category_grid(
                 &self.items,
-                &grid_matched,
+                grid_sections,
                 sel_idx,
                 &self.grid_scroll_handle,
                 &p,
@@ -1316,8 +1506,30 @@ impl Render for SlingLauncher {
             .on_action(cx.listener(|this, _: &SelectDown, _, cx| {
                 this.move_selection(1, cx);
             }))
+            .on_action(cx.listener(|this, _: &SelectLeft, _, cx| {
+                if this.view_mode == ViewMode::CategoryGrid
+                    && this.query(cx).is_empty()
+                    && !this.show_actions
+                {
+                    this.move_selection(-1, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectRight, _, cx| {
+                if this.view_mode == ViewMode::CategoryGrid
+                    && this.query(cx).is_empty()
+                    && !this.show_actions
+                {
+                    this.move_selection(1, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &ConfirmItem, window, cx| {
                 this.confirm_current(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RunAsAdminAction, window, cx| {
+                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                    return;
+                }
+                this.run_action_kind(AppActionKind::RunAsAdmin, window, cx);
             }))
             .on_action(cx.listener(|this, _: &NextFilter, window, cx| {
                 if this.metadata_editor.is_some() || this.settings_modal.is_some() {
@@ -1350,8 +1562,7 @@ impl Render for SlingLauncher {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| {
-                this.show_inspector = !this.show_inspector;
-                cx.notify();
+                this.toggle_inspector(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleGrid, _, cx| {
                 if this.metadata_editor.is_some() || this.settings_modal.is_some() {
@@ -1445,7 +1656,6 @@ impl Render for SlingLauncher {
             .when_some(self.settings_modal.as_ref(), |this, modal| {
                 let cfg = self.engine.config();
                 let storage_root = self.engine.paths().root_dir.display().to_string();
-                let autostart_on = (self.callbacks.is_autostart_enabled)();
                 let hidden_items: Vec<(AppId, String)> = self
                     .items
                     .iter()
@@ -1457,7 +1667,7 @@ impl Render for SlingLauncher {
                     storage_mode: self.engine.paths().mode,
                     storage_root: &storage_root,
                     hidden_items: &hidden_items,
-                    autostart_on,
+                    autostart_on: self.autostart_enabled,
                     dark_mode: self.dark_mode,
                 };
                 this.child(render_settings_modal(modal, &props, &p, cx))

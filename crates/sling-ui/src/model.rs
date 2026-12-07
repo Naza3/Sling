@@ -112,7 +112,8 @@ impl UiItem {
 
         let (icon, gradient) =
             visual_for(app.entry.id.as_str(), app.entry.source, &name, &executable);
-        let icon_path = engine.cached_icon_path(&app.entry);
+        // Pure in-memory lookup only (Guardrail #3: never touch disk on the GPUI UI thread).
+        let icon_path = engine.memory_cached_icon_path(&app.entry);
         let last_used = match app.last_launched_at {
             Some(_) => "近期使用".to_string(),
             None => "尚未启动".to_string(),

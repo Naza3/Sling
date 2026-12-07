@@ -11,6 +11,71 @@ const MAX_HEADER_READ_BYTES: usize = 16 * 1024;
 const MAX_RSRC_READ_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostArch {
+    X86,
+    X64,
+    Arm64,
+}
+
+impl HostArch {
+    pub fn current() -> Self {
+        #[cfg(target_arch = "aarch64")]
+        {
+            Self::Arm64
+        }
+        #[cfg(target_arch = "x86")]
+        {
+            Self::X86
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86")))]
+        {
+            Self::X64
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeArch {
+    X86,
+    X64,
+    Arm64,
+    Other(u16),
+}
+
+impl PeArch {
+    pub fn from_machine(machine: u16) -> Self {
+        match machine {
+            0x014C => Self::X86,
+            0x8664 => Self::X64,
+            0xAA64 => Self::Arm64,
+            other => Self::Other(other),
+        }
+    }
+
+    pub fn tag(self) -> Option<&'static str> {
+        match self {
+            Self::X86 => Some("x86"),
+            Self::X64 => Some("x64"),
+            Self::Arm64 => Some("arm64"),
+            Self::Other(_) => None,
+        }
+    }
+
+    /// Returns compatibility priority for running this PE on `host`, or `None` if incompatible.
+    pub fn compatibility_rank(self, host: HostArch) -> Option<u8> {
+        match (host, self) {
+            (HostArch::X64, Self::X64) => Some(100),
+            (HostArch::X64, Self::X86) => Some(50),
+            (HostArch::Arm64, Self::Arm64) => Some(100),
+            (HostArch::Arm64, Self::X64) => Some(70),
+            (HostArch::Arm64, Self::X86) => Some(40),
+            (HostArch::X86, Self::X86) => Some(100),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeSubsystem {
     WindowsGui,
     WindowsCui,
@@ -50,6 +115,7 @@ fn is_useful_name(s: &str) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeMetadata {
+    pub arch: PeArch,
     pub subsystem: PeSubsystem,
     pub has_icon_resource: bool,
     pub version: VersionStrings,
@@ -76,6 +142,7 @@ pub fn inspect_pe_file(path: &Path) -> Option<PeMetadata> {
         Some((rva, size)) if rva != 0 && size != 0 => (rva, size),
         _ => {
             return Some(PeMetadata {
+                arch: parsed.arch,
                 subsystem: parsed.subsystem,
                 has_icon_resource: false,
                 version: VersionStrings::default(),
@@ -94,6 +161,7 @@ pub fn inspect_pe_file(path: &Path) -> Option<PeMetadata> {
 
     let Some(sec) = section else {
         return Some(PeMetadata {
+            arch: parsed.arch,
             subsystem: parsed.subsystem,
             has_icon_resource: false,
             version: VersionStrings::default(),
@@ -106,6 +174,7 @@ pub fn inspect_pe_file(path: &Path) -> Option<PeMetadata> {
     let to_read = (rsrc_size as usize).min(avail).min(MAX_RSRC_READ_BYTES);
     if to_read < 16 {
         return Some(PeMetadata {
+            arch: parsed.arch,
             subsystem: parsed.subsystem,
             has_icon_resource: false,
             version: VersionStrings::default(),
@@ -114,6 +183,7 @@ pub fn inspect_pe_file(path: &Path) -> Option<PeMetadata> {
 
     if file.seek(SeekFrom::Start(file_offset)).is_err() {
         return Some(PeMetadata {
+            arch: parsed.arch,
             subsystem: parsed.subsystem,
             has_icon_resource: false,
             version: VersionStrings::default(),
@@ -122,6 +192,7 @@ pub fn inspect_pe_file(path: &Path) -> Option<PeMetadata> {
     let mut rsrc_buf = vec![0u8; to_read];
     let Ok(read_len) = read_up_to(&mut file, &mut rsrc_buf) else {
         return Some(PeMetadata {
+            arch: parsed.arch,
             subsystem: parsed.subsystem,
             has_icon_resource: false,
             version: VersionStrings::default(),
@@ -131,6 +202,7 @@ pub fn inspect_pe_file(path: &Path) -> Option<PeMetadata> {
 
     let (has_icon_resource, version) = parse_rsrc(&rsrc_buf, rsrc_rva);
     Some(PeMetadata {
+        arch: parsed.arch,
         subsystem: parsed.subsystem,
         has_icon_resource,
         version,
@@ -142,6 +214,7 @@ pub fn inspect_pe_bytes(data: &[u8]) -> Option<PeMetadata> {
     let parsed = parse_pe_headers(data)?;
     let Some((rsrc_rva, rsrc_size)) = parsed.resource_dir else {
         return Some(PeMetadata {
+            arch: parsed.arch,
             subsystem: parsed.subsystem,
             has_icon_resource: false,
             version: VersionStrings::default(),
@@ -149,6 +222,7 @@ pub fn inspect_pe_bytes(data: &[u8]) -> Option<PeMetadata> {
     };
     if rsrc_rva == 0 || rsrc_size == 0 {
         return Some(PeMetadata {
+            arch: parsed.arch,
             subsystem: parsed.subsystem,
             has_icon_resource: false,
             version: VersionStrings::default(),
@@ -159,6 +233,7 @@ pub fn inspect_pe_bytes(data: &[u8]) -> Option<PeMetadata> {
         rsrc_rva >= s.virtual_address && rsrc_rva < s.virtual_address.saturating_add(span)
     }) else {
         return Some(PeMetadata {
+            arch: parsed.arch,
             subsystem: parsed.subsystem,
             has_icon_resource: false,
             version: VersionStrings::default(),
@@ -172,6 +247,7 @@ pub fn inspect_pe_bytes(data: &[u8]) -> Option<PeMetadata> {
         .min(data.len());
     if start >= end {
         return Some(PeMetadata {
+            arch: parsed.arch,
             subsystem: parsed.subsystem,
             has_icon_resource: false,
             version: VersionStrings::default(),
@@ -179,6 +255,7 @@ pub fn inspect_pe_bytes(data: &[u8]) -> Option<PeMetadata> {
     }
     let (has_icon_resource, version) = parse_rsrc(&data[start..end], rsrc_rva);
     Some(PeMetadata {
+        arch: parsed.arch,
         subsystem: parsed.subsystem,
         has_icon_resource,
         version,
@@ -198,6 +275,7 @@ fn read_up_to(file: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
 }
 
 struct ParsedHeaders {
+    arch: PeArch,
     subsystem: PeSubsystem,
     resource_dir: Option<(u32, u32)>,
     sections: Vec<SectionHeader>,
@@ -213,6 +291,7 @@ fn parse_pe_headers(buf: &[u8]) -> Option<ParsedHeaders> {
     }
 
     let coff_off = pe_off + 4;
+    let arch = PeArch::from_machine(read_u16(buf, coff_off)?);
     let num_sections = read_u16(buf, coff_off + 2)? as usize;
     let opt_size = read_u16(buf, coff_off + 16)? as usize;
     let opt_off = coff_off + 20;
@@ -279,6 +358,7 @@ fn parse_pe_headers(buf: &[u8]) -> Option<ParsedHeaders> {
     }
 
     Some(ParsedHeaders {
+        arch,
         subsystem,
         resource_dir,
         sections,
@@ -443,8 +523,18 @@ fn read_u32(buf: &[u8], off: usize) -> Option<u32> {
 pub(crate) mod test_util {
     use super::*;
 
-    /// Builds a minimal valid PE32+ image with optional icon & version resources for offline tests.
+    /// Builds a minimal valid x64 PE32+ image with optional icon & version resources for offline tests.
     pub fn build_synthetic_pe(
+        subsystem: u16,
+        with_icon: bool,
+        product_name: Option<&str>,
+    ) -> Vec<u8> {
+        build_synthetic_pe_with_arch(0x8664, subsystem, with_icon, product_name)
+    }
+
+    /// Builds a minimal valid PE image with an explicit COFF `Machine` (`0x014C` x86, `0x8664` x64, `0xAA64` ARM64).
+    pub fn build_synthetic_pe_with_arch(
+        machine: u16,
         subsystem: u16,
         with_icon: bool,
         product_name: Option<&str>,
@@ -458,6 +548,7 @@ pub(crate) mod test_util {
         let pe = 0x80;
         buf[pe..pe + 4].copy_from_slice(b"PE\0\0");
         let coff = pe + 4;
+        buf[coff..coff + 2].copy_from_slice(&machine.to_le_bytes());
         buf[coff + 2..coff + 4].copy_from_slice(&1u16.to_le_bytes()); // 1 section
         let opt_size: u16 = 0xF0;
         buf[coff + 16..coff + 18].copy_from_slice(&opt_size.to_le_bytes());

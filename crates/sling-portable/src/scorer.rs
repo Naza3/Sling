@@ -76,11 +76,12 @@ fn normalize_ident(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pe::VersionStrings;
+    use crate::pe::{PeArch, VersionStrings};
 
     #[test]
     fn scores_typical_gui_portable_app_above_threshold() {
         let pe = PeMetadata {
+            arch: PeArch::X64,
             subsystem: PeSubsystem::WindowsGui,
             has_icon_resource: true,
             version: VersionStrings {
@@ -103,6 +104,7 @@ mod tests {
     #[test]
     fn rejects_iconless_cui_helper_buried_deep() {
         let pe = PeMetadata {
+            arch: PeArch::X86,
             subsystem: PeSubsystem::WindowsCui,
             has_icon_resource: false,
             version: VersionStrings::default(),

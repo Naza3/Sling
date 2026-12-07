@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -6,7 +6,7 @@ use sling_core::{AppEntry, AppId, PortableRoot, ScoreBreakdown, SourceKind};
 use walkdir::WalkDir;
 
 use crate::metadata::read_declared_apps;
-use crate::pe::{PeMetadata, PeSubsystem, inspect_pe_file};
+use crate::pe::{HostArch, PeMetadata, PeSubsystem, inspect_pe_file};
 use crate::scorer::{PASS_THRESHOLD, SECONDARY_SUITE_THRESHOLD, ScoringInput, score_candidate};
 use crate::volume::{VolumeMount, resolve_root_path};
 
@@ -14,11 +14,14 @@ struct Candidate {
     entry: AppEntry,
     score: ScoreBreakdown,
     is_gui: bool,
+    arch_rank: u8,
+    sibling_key: String,
 }
 
 pub fn scan_portable_root(
     root: &PortableRoot,
     mounts: &[VolumeMount],
+    host_arch: HostArch,
     is_ignored_dir: &dyn Fn(&str) -> bool,
     is_blacklisted_file: &dyn Fn(&str) -> bool,
 ) -> Vec<AppEntry> {
@@ -58,12 +61,31 @@ pub fn scan_portable_root(
             let rel_str = rel_path.to_string_lossy().replace('\\', "/");
             declared_targets.insert(decl.exe_path.to_string_lossy().to_ascii_lowercase());
 
+            let (arch_rank, arch_tag) = if let Some(pe) = inspect_pe_file(&decl.exe_path) {
+                let Some(rank) = pe.arch.compatibility_rank(host_arch) else {
+                    continue;
+                };
+                (rank, pe.arch.tag())
+            } else {
+                (50, None)
+            };
+
             let score = ScoreBreakdown {
                 metadata_override_points: 100,
                 ..Default::default()
             };
             let group_key =
                 first_component(rel_path).unwrap_or_else(|| decl.name.to_ascii_lowercase());
+            let stem = decl
+                .exe_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&decl.name);
+            let sibling_key = canonical_sibling_key(stem, rel_path);
+            let mut tags = vec!["portable".into(), decl.spec_source.into()];
+            if let Some(t) = arch_tag {
+                tags.push(t.into());
+            }
             let entry = AppEntry {
                 id: AppId::portable(&root.root_id, &rel_str),
                 source: SourceKind::Portable,
@@ -80,7 +102,7 @@ pub fn scan_portable_root(
                 version: decl.version,
                 aliases: decl.aliases,
                 category: decl.category.or_else(|| Some(root.label.clone())),
-                tags: vec!["portable".into(), decl.spec_source.into()],
+                tags,
                 icon_key: None,
                 score: Some(score.clone()),
                 usb_relative: root.volume_serial.is_some(),
@@ -89,6 +111,8 @@ pub fn scan_portable_root(
                 entry,
                 score,
                 is_gui: true,
+                arch_rank,
+                sibling_key,
             });
         }
     }
@@ -129,6 +153,10 @@ pub fn scan_portable_root(
         let Some(pe) = inspect_pe_file(path) else {
             continue;
         };
+        // Hard-filter binaries whose PE architecture cannot run on the host OS.
+        let Some(arch_rank) = pe.arch.compatibility_rank(host_arch) else {
+            continue;
+        };
 
         let rel_path = match path.strip_prefix(&live_root) {
             Ok(rel) => rel,
@@ -156,24 +184,52 @@ pub fn scan_portable_root(
         let group_key = app_folder
             .clone()
             .unwrap_or_else(|| stem.to_ascii_lowercase());
+        let sibling_key = canonical_sibling_key(stem, rel_path);
         let app_entry = build_entry(root, path, rel_path, stem, &pe, score.clone());
         by_app_group.entry(group_key).or_default().push(Candidate {
             entry: app_entry,
             score,
             is_gui: pe.subsystem == PeSubsystem::WindowsGui,
+            arch_rank,
+            sibling_key,
         });
     }
 
     let mut selected = Vec::new();
-    for mut candidates in by_app_group.into_values() {
-        candidates.sort_by(|a, b| {
+    for candidates in by_app_group.into_values() {
+        // Step B: Collapse multi-arch siblings of the SAME executable (e.g. `App.exe` x86 vs
+        // `App64.exe` x64, or `x86/App.exe` vs `x64/App.exe`), keeping only the best host-matching arch.
+        let mut best_by_sibling: HashMap<String, Candidate> = HashMap::new();
+        for cand in candidates {
+            let replace = match best_by_sibling.get(&cand.sibling_key) {
+                None => true,
+                Some(cur) => {
+                    (
+                        cand.arch_rank,
+                        cand.score.metadata_override_points,
+                        cand.score.total(),
+                    ) > (
+                        cur.arch_rank,
+                        cur.score.metadata_override_points,
+                        cur.score.total(),
+                    )
+                }
+            };
+            if replace {
+                best_by_sibling.insert(cand.sibling_key.clone(), cand);
+            }
+        }
+
+        let mut deduped: Vec<Candidate> = best_by_sibling.into_values().collect();
+        deduped.sort_by(|a, b| {
             b.score
                 .total()
                 .cmp(&a.score.total())
+                .then_with(|| b.arch_rank.cmp(&a.arch_rank))
                 .then_with(|| a.entry.name.cmp(&b.entry.name))
         });
 
-        for (idx, cand) in candidates.into_iter().enumerate() {
+        for (idx, cand) in deduped.into_iter().enumerate() {
             if idx == 0 || (cand.is_gui && cand.score.total() >= SECONDARY_SUITE_THRESHOLD) {
                 selected.push(cand.entry);
             }
@@ -218,6 +274,11 @@ fn build_entry(
         }
     }
 
+    let mut tags = vec!["portable".into()];
+    if let Some(arch_tag) = pe.arch.tag() {
+        tags.push(arch_tag.into());
+    }
+
     AppEntry {
         id: AppId::portable(&root.root_id, &rel_str),
         source: SourceKind::Portable,
@@ -229,11 +290,76 @@ fn build_entry(
         version: pe.version.file_version.clone(),
         aliases,
         category: Some(root.label.clone()),
-        tags: vec!["portable".into()],
+        tags,
         icon_key: None,
         score: Some(score),
         usb_relative: root.volume_serial.is_some(),
     }
+}
+
+/// Normalizes an executable's stem & relative sub-folders by stripping common architecture
+/// markers (`64`, `32`, `x64`, `x86`, `arm64`, `win64`, `win32`, `amd64`) so 32-bit and
+/// 64-bit siblings of the same tool collapse cleanly to the host-matching architecture.
+pub(crate) fn canonical_sibling_key(stem: &str, rel_path: &Path) -> String {
+    let norm_stem = strip_arch_suffix(&stem.to_ascii_lowercase());
+    // Include non-architecture intermediate subfolders so distinct sub-tools stay separate,
+    // while `x86/foo.exe` and `x64/foo.exe` collapse to the exact same key.
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(parent) = rel_path.parent() {
+        for (idx, comp) in parent.components().enumerate() {
+            if idx == 0 {
+                // Top-level app folder is already the outer group key.
+                continue;
+            }
+            if let Component::Normal(seg) = comp {
+                let s = seg.to_string_lossy().to_ascii_lowercase();
+                if !is_arch_dir_segment(&s) {
+                    parts.push(s);
+                }
+            }
+        }
+    }
+    parts.push(norm_stem);
+    parts.join("/")
+}
+
+fn is_arch_dir_segment(seg: &str) -> bool {
+    matches!(
+        seg,
+        "x86"
+            | "x64"
+            | "win32"
+            | "win64"
+            | "amd64"
+            | "arm64"
+            | "aarch64"
+            | "bin32"
+            | "bin64"
+            | "32"
+            | "64"
+            | "32bit"
+            | "64bit"
+            | "i386"
+            | "ia32"
+    )
+}
+
+fn strip_arch_suffix(lower_stem: &str) -> String {
+    const SUFFIXES: &[&str] = &[
+        "_aarch64", "-aarch64", "aarch64", "_arm64", "-arm64", "arm64", "_amd64", "-amd64",
+        "amd64", "_win64", "-win64", "win64", "_win32", "-win32", "win32", "_x86_64", "-x86_64",
+        "x86_64", "_x64", "-x64", "x64", "_x86", "-x86", "x86", "_64bit", "-64bit", "64bit",
+        "_32bit", "-32bit", "32bit", "_64", "-64", "64", "_32", "-32", "32",
+    ];
+    for suf in SUFFIXES {
+        if let Some(stripped) = lower_stem.strip_suffix(suf) {
+            let trimmed = stripped.trim_end_matches(['_', '-', ' ', '.']);
+            if trimmed.len() >= 2 {
+                return trimmed.to_string();
+            }
+        }
+    }
+    lower_stem.to_string()
 }
 
 fn is_exe(path: &Path) -> bool {

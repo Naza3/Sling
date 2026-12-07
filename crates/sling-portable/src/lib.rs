@@ -6,17 +6,33 @@ pub mod scanner;
 pub mod scorer;
 pub mod volume;
 
+use pe::HostArch;
+pub use pe::{PeArch, PeMetadata};
 use sling_core::{AppDiscoverer, AppEntry, PortableRoot, SlingResult};
 pub use volume::VolumeMount;
 
 /// Portable-root scanner combining directory blacklist pruning, metadata specs
-/// (`.sling.toml`, `appinfo.ini`, `manifest.json`), USB volume rebinding, and PE header scoring.
-#[derive(Clone, Debug, Default)]
+/// (`.sling.toml`, `appinfo.ini`, `manifest.json`), USB volume rebinding, PE header scoring,
+/// and host-architecture multi-arch sibling deduplication.
+#[derive(Clone, Debug)]
 pub struct PortableDiscoverer {
     roots: Vec<PortableRoot>,
     ignored_dirs: Vec<String>,
     ignored_patterns: Vec<String>,
     mounts: Vec<VolumeMount>,
+    host_arch: HostArch,
+}
+
+impl Default for PortableDiscoverer {
+    fn default() -> Self {
+        Self {
+            roots: Vec::new(),
+            ignored_dirs: Vec::new(),
+            ignored_patterns: Vec::new(),
+            mounts: Vec::new(),
+            host_arch: HostArch::current(),
+        }
+    }
 }
 
 impl PortableDiscoverer {
@@ -30,11 +46,17 @@ impl PortableDiscoverer {
             ignored_dirs,
             ignored_patterns,
             mounts: Vec::new(),
+            host_arch: HostArch::current(),
         }
     }
 
     pub fn with_volume_mounts(mut self, mounts: Vec<VolumeMount>) -> Self {
         self.mounts = mounts;
+        self
+    }
+
+    pub fn with_host_arch(mut self, host_arch: HostArch) -> Self {
+        self.host_arch = host_arch;
         self
     }
 
@@ -68,6 +90,7 @@ impl AppDiscoverer for PortableDiscoverer {
             results.extend(scanner::scan_portable_root(
                 root,
                 &self.mounts,
+                self.host_arch,
                 &|dir| self.is_ignored_dir(dir),
                 &|stem| self.is_blacklisted_file(stem),
             ));
@@ -185,5 +208,95 @@ mod tests {
         assert_eq!(pot.working_dir, pot_dir);
         assert!(pot.usb_relative);
         assert!(pot.score.as_ref().unwrap().total() >= 100);
+    }
+
+    #[test]
+    fn collapses_multi_arch_siblings_to_host_arch_while_keeping_suites_and_x86_only() {
+        use crate::pe::test_util::build_synthetic_pe_with_arch;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root_path = tmp.path().join("Portable");
+
+        // 1) Same folder: 32-bit + 64-bit suffix siblings -> keep ONLY 64-bit on x64 host
+        let pot_dir = root_path.join("PotPlayer");
+        fs::create_dir_all(&pot_dir).unwrap();
+        fs::write(
+            pot_dir.join("PotPlayerMini.exe"),
+            build_synthetic_pe_with_arch(0x014C, 2, true, Some("PotPlayer")),
+        )
+        .unwrap();
+        fs::write(
+            pot_dir.join("PotPlayerMini64.exe"),
+            build_synthetic_pe_with_arch(0x8664, 2, true, Some("PotPlayer")),
+        )
+        .unwrap();
+
+        // 2) Arch subfolders (x86 / x64 / arm64) -> keep ONLY x64 on x64 host
+        let ev_dir = root_path.join("Everything");
+        fs::create_dir_all(ev_dir.join("x86")).unwrap();
+        fs::create_dir_all(ev_dir.join("x64")).unwrap();
+        fs::create_dir_all(ev_dir.join("arm64")).unwrap();
+        fs::write(
+            ev_dir.join("x86").join("Everything.exe"),
+            build_synthetic_pe_with_arch(0x014C, 2, true, Some("Everything")),
+        )
+        .unwrap();
+        fs::write(
+            ev_dir.join("x64").join("Everything.exe"),
+            build_synthetic_pe_with_arch(0x8664, 2, true, Some("Everything")),
+        )
+        .unwrap();
+        fs::write(
+            ev_dir.join("arm64").join("Everything.exe"),
+            build_synthetic_pe_with_arch(0xAA64, 2, true, Some("Everything")),
+        )
+        .unwrap();
+
+        // 3) Multi-tool suite (Sysinternals style): keep BOTH tools, each in 64-bit only
+        let sys_dir = root_path.join("Sysinternals");
+        fs::create_dir_all(&sys_dir).unwrap();
+        for (file, mach, title) in [
+            ("procexp.exe", 0x014C, "Process Explorer"),
+            ("procexp64.exe", 0x8664, "Process Explorer"),
+            ("procmon.exe", 0x014C, "Process Monitor"),
+            ("procmon64.exe", 0x8664, "Process Monitor"),
+        ] {
+            fs::write(
+                sys_dir.join(file),
+                build_synthetic_pe_with_arch(mach, 2, true, Some(title)),
+            )
+            .unwrap();
+        }
+
+        // 4) Pure 32-bit-only legacy app -> must still be kept on x64 host
+        let old_dir = root_path.join("LegacyTool");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::write(
+            old_dir.join("LegacyTool.exe"),
+            build_synthetic_pe_with_arch(0x014C, 2, true, Some("Legacy Tool")),
+        )
+        .unwrap();
+
+        let cfg = SlingConfig::default();
+        let root = PortableRoot {
+            root_id: "usb".into(),
+            label: "USB".into(),
+            path: root_path,
+            volume_serial: None,
+            max_depth: 3,
+            enabled: true,
+        };
+        let discoverer =
+            PortableDiscoverer::new(vec![root], cfg.ignored_dirs, cfg.ignored_file_patterns)
+                .with_host_arch(HostArch::X64);
+        let found = discoverer.discover().unwrap();
+
+        let ids: Vec<&str> = found.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids.len(), 5, "expected 5 collapsed entries, got: {ids:?}");
+        assert!(ids.contains(&"portable::usb::potplayer/potplayermini64.exe"));
+        assert!(ids.contains(&"portable::usb::everything/x64/everything.exe"));
+        assert!(ids.contains(&"portable::usb::sysinternals/procexp64.exe"));
+        assert!(ids.contains(&"portable::usb::sysinternals/procmon64.exe"));
+        assert!(ids.contains(&"portable::usb::legacytool/legacytool.exe"));
     }
 }

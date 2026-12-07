@@ -299,4 +299,47 @@ mod tests {
         assert!(ids.contains(&"portable::usb::sysinternals/procmon64.exe"));
         assert!(ids.contains(&"portable::usb::legacytool/legacytool.exe"));
     }
+
+    #[test]
+    fn arm64_host_collapses_sysinternals_64a_x64_and_x86_to_arm64_only() {
+        use crate::pe::test_util::build_synthetic_pe_with_arch;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root_path = tmp.path().join("Portable");
+        let sys_dir = root_path.join("Sysinternals");
+        fs::create_dir_all(&sys_dir).unwrap();
+        for (file, mach) in [
+            ("procexp.exe", 0x014C),
+            ("procexp64.exe", 0x8664),
+            ("procexp64a.exe", 0xAA64),
+        ] {
+            fs::write(
+                sys_dir.join(file),
+                build_synthetic_pe_with_arch(mach, 2, true, Some("Process Explorer")),
+            )
+            .unwrap();
+        }
+
+        let cfg = SlingConfig::default();
+        let root = PortableRoot {
+            root_id: "arm".into(),
+            label: "Portable".into(),
+            path: root_path,
+            volume_serial: None,
+            max_depth: 3,
+            enabled: true,
+        };
+        let found =
+            PortableDiscoverer::new(vec![root], cfg.ignored_dirs, cfg.ignored_file_patterns)
+                .with_host_arch(HostArch::Arm64)
+                .discover()
+                .unwrap();
+
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].target_path.file_name().and_then(|n| n.to_str()),
+            Some("procexp64a.exe")
+        );
+        assert!(found[0].tags.contains(&"arm64".to_string()));
+    }
 }

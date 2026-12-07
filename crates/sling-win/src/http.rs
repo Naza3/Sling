@@ -4,8 +4,11 @@ use std::ptr;
 use sling_core::{JsonHttpClient, SlingError, SlingResult};
 
 const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;
+const WINHTTP_ACCESS_TYPE_NO_PROXY: u32 = 1;
 const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
 const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
+const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 88;
+const WINHTTP_OPTION_REDIRECT_POLICY_NEVER: u32 = 0;
 const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
 const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -28,6 +31,13 @@ unsafe extern "system" {
         n_connect_timeout: i32,
         n_send_timeout: i32,
         n_receive_timeout: i32,
+    ) -> i32;
+
+    fn WinHttpSetOption(
+        h_internet: HInternet,
+        dw_option: u32,
+        lp_buffer: *const c_void,
+        dw_buffer_length: u32,
     ) -> i32;
 
     fn WinHttpConnect(
@@ -105,24 +115,50 @@ struct ParsedUrl {
     path: String,
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    matches!(lower.as_str(), "localhost" | "127.0.0.1" | "::1")
+}
+
 fn parse_http_url(url: &str) -> SlingResult<ParsedUrl> {
     let trimmed = url.trim();
-    let (https, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = trimmed.strip_prefix("http://") {
-        (false, r)
+    if trimmed
+        .bytes()
+        .any(|b| b < 0x20 || b == 0x7F || b.is_ascii_whitespace())
+    {
+        return Err(SlingError::Platform(
+            "URL contains invalid whitespace or control characters".into(),
+        ));
+    }
+
+    let (https, rest) = if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+        (true, &trimmed[8..])
+    } else if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        (false, &trimmed[7..])
     } else {
         return Err(SlingError::Platform(format!(
             "unsupported URL scheme (expected http:// or https://): {trimmed}"
         )));
     };
 
-    let (authority, path) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
-        None => (rest, "/".to_string()),
+    // Strip any `#fragment` before splitting authority vs path/query.
+    let before_frag = rest.split('#').next().unwrap_or(rest);
+    let (authority, path) = match before_frag.find(['/', '?']) {
+        Some(idx) => {
+            let suffix = &before_frag[idx..];
+            let normalized_path = if suffix.starts_with('?') {
+                format!("/{suffix}")
+            } else {
+                suffix.to_string()
+            };
+            (&before_frag[..idx], normalized_path)
+        }
+        None => (before_frag, "/".to_string()),
     };
-    if authority.is_empty() {
-        return Err(SlingError::Platform("URL is missing a host".into()));
+    if authority.is_empty() || authority.contains('@') {
+        return Err(SlingError::Platform(
+            "URL authority is empty or contains disallowed userinfo".into(),
+        ));
     }
 
     let default_port = if https { 443 } else { 80 };
@@ -145,6 +181,11 @@ fn parse_http_url(url: &str) -> SlingResult<ParsedUrl> {
         };
         (host, port)
     } else if let Some((h, port_str)) = authority.rsplit_once(':') {
+        if h.contains(':') {
+            return Err(SlingError::Platform(
+                "unbracketed IPv6 literal or duplicate port separator".into(),
+            ));
+        }
         let port = port_str
             .parse::<u16>()
             .map_err(|_| SlingError::Platform(format!("invalid port: {port_str}")))?;
@@ -153,8 +194,8 @@ fn parse_http_url(url: &str) -> SlingResult<ParsedUrl> {
         (authority.to_string(), default_port)
     };
 
-    if host.is_empty() {
-        return Err(SlingError::Platform("URL host cannot be empty".into()));
+    if host.is_empty() || port == 0 {
+        return Err(SlingError::Platform("URL host or port is invalid".into()));
     }
 
     Ok(ParsedUrl {
@@ -165,12 +206,24 @@ fn parse_http_url(url: &str) -> SlingResult<ParsedUrl> {
     })
 }
 
+fn validate_bearer_token(raw: Option<&str>) -> SlingResult<Option<&str>> {
+    let Some(token) = raw.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(None);
+    };
+    if token.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        return Err(SlingError::Platform(
+            "API Key 包含非法换行或控制字符，已拒绝发送".into(),
+        ));
+    }
+    Ok(Some(token))
+}
+
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// Zero-dependency Windows native HTTP/HTTPS JSON client using `winhttp.dll`
-/// (supports system TLS 1.3 certificates and automatic Windows proxy settings).
+/// (direct loopback bypass, no redirect following, native TLS 1.3 & system proxy).
 #[derive(Clone, Debug, Default)]
 pub struct WinHttpClient;
 
@@ -189,19 +242,21 @@ impl JsonHttpClient for WinHttpClient {
         timeout_ms: u32,
     ) -> SlingResult<String> {
         let parsed = parse_http_url(url)?;
+        let token = validate_bearer_token(bearer_token)?;
         let agent = to_wide("Sling/2.0 (Windows)");
 
-        // SAFETY: `agent` is a NUL-terminated UTF-16 string; returned handle is owned by `HInternetGuard`.
-        let mut h_session = unsafe {
-            WinHttpOpen(
-                agent.as_ptr(),
-                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                ptr::null(),
-                ptr::null(),
-                0,
-            )
+        // Never route loopback requests (`127.0.0.1` / `localhost` / `::1`) through system proxies
+        // (avoids Clash/v2ray/PAC hijacking and WPAD auto-discovery stalls for local Ollama/LM Studio).
+        let primary_access = if is_loopback_host(&parsed.host) {
+            WINHTTP_ACCESS_TYPE_NO_PROXY
+        } else {
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
         };
-        if h_session.is_null() {
+
+        // SAFETY: `agent` is a NUL-terminated UTF-16 string; returned handle is owned by `HInternetGuard`.
+        let mut h_session =
+            unsafe { WinHttpOpen(agent.as_ptr(), primary_access, ptr::null(), ptr::null(), 0) };
+        if h_session.is_null() && primary_access != WINHTTP_ACCESS_TYPE_NO_PROXY {
             // SAFETY: fallback to default proxy access type with valid NUL-terminated `agent`.
             h_session = unsafe {
                 WinHttpOpen(
@@ -255,11 +310,24 @@ impl JsonHttpClient for WinHttpClient {
         }
         let request = HInternetGuard(h_req);
 
+        // Disable automatic HTTP redirect following so a local endpoint can never redirect
+        // requests or Authorization headers to an external host (preserves `local_only` lock).
+        let no_redirect: u32 = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        // SAFETY: `request.0` is valid and `no_redirect` is a valid `u32` option buffer.
+        unsafe {
+            WinHttpSetOption(
+                request.0,
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                (&no_redirect as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+
         let mut headers =
             String::from("Content-Type: application/json\r\nAccept: application/json");
-        if let Some(token) = bearer_token.map(str::trim).filter(|t| !t.is_empty()) {
+        if let Some(tok) = token {
             headers.push_str("\r\nAuthorization: Bearer ");
-            headers.push_str(token);
+            headers.push_str(tok);
         }
         let headers_w: Vec<u16> = headers.encode_utf16().collect();
         let body_bytes = body_json.as_bytes();
@@ -360,20 +428,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_http_https_and_ipv6_urls() {
-        let a = parse_http_url("http://127.0.0.1:11434/v1/chat/completions").unwrap();
+    fn parses_http_https_and_ipv6_urls_and_rejects_malformed_authority() {
+        let a = parse_http_url("HTTP://127.0.0.1:11434/v1/chat/completions").unwrap();
         assert!(!a.https);
         assert_eq!(a.host, "127.0.0.1");
         assert_eq!(a.port, 11434);
         assert_eq!(a.path, "/v1/chat/completions");
 
-        let b = parse_http_url("https://api.openai.com/v1/chat/completions").unwrap();
+        let b = parse_http_url("HTTPS://api.openai.com/v1/chat/completions").unwrap();
         assert!(b.https);
         assert_eq!(b.port, 443);
 
-        let c = parse_http_url("http://[::1]:8080/v1").unwrap();
+        let c = parse_http_url("http://[::1]:8080?x=1#frag").unwrap();
         assert_eq!(c.host, "::1");
         assert_eq!(c.port, 8080);
+        assert_eq!(c.path, "/?x=1");
+
+        assert!(parse_http_url("http://user:pass@127.0.0.1:11434/v1").is_err());
+        assert!(parse_http_url("http://127.0.0.1:0/v1").is_err());
+        assert!(parse_http_url("http://[::1]evil.com/v1").is_err());
+        assert!(parse_http_url("http://127.0.0.1\r\nX-Inject: 1/v1").is_err());
+    }
+
+    #[test]
+    fn rejects_crlf_injection_in_bearer_token() {
+        let client = WinHttpClient::new();
+        let err = client
+            .post_json(
+                "http://127.0.0.1:11434/v1/chat/completions",
+                Some("tok-ok\r\nX-Evil: 1"),
+                "{}",
+                2_000,
+            )
+            .expect_err("CRLF in bearer token must be rejected");
+        assert!(err.to_string().contains("非法"));
     }
 
     #[test]
@@ -427,5 +515,26 @@ mod tests {
         assert!(captured.contains("POST /v1/chat/completions"));
         assert!(captured.contains("Authorization: Bearer tok-123"));
         assert!(captured.contains(r#"{"model":"qwen"}"#));
+    }
+
+    #[test]
+    fn winhttp_client_refuses_to_follow_http_redirects() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf);
+            let resp = "HTTP/1.1 302 Found\r\nLocation: http://192.0.2.1/leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let client = WinHttpClient::new();
+        let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+        let err = client
+            .post_json(&url, Some("secret-tok"), "{}", 3_000)
+            .expect_err("302 redirect must not be followed and must surface HTTP 302 error");
+        assert!(err.to_string().contains("302"));
+        let _ = server.join();
     }
 }

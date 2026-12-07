@@ -114,6 +114,7 @@ struct ShellThreadState {
     wake_msg: u32,
     taskbar_created_msg: u32,
     tray_visible: AtomicBool,
+    tray_added: AtomicBool,
     on_command: Arc<dyn Fn(ShellCommand) + Send + Sync>,
     active_hotkey: parking_lot::Mutex<Option<(ParsedHotkey, String)>>,
     rebind_request: parking_lot::Mutex<Option<HotkeyRebindRequest>>,
@@ -144,6 +145,7 @@ impl WinShellHost {
             wake_msg: wake_message_id(),
             taskbar_created_msg,
             tray_visible: AtomicBool::new(show_tray),
+            tray_added: AtomicBool::new(false),
             on_command: Arc::new(on_command),
             active_hotkey: parking_lot::Mutex::new(
                 initial_hotkey.map(|hk| (hk, initial_label.clone())),
@@ -295,6 +297,7 @@ fn run_shell_loop(state: Arc<ShellThreadState>, ready_tx: mpsc::Sender<Result<is
         };
         if state.tray_visible.load(Ordering::SeqCst) {
             add_tray_icon(hwnd, &initial_label);
+            state.tray_added.store(true, Ordering::SeqCst);
         }
 
         let _ = ready_tx.send(Ok(hwnd.0 as isize));
@@ -446,20 +449,28 @@ unsafe extern "system" fn shell_wnd_proc(
                         .as_ref()
                         .map_or_else(|| "Alt+Space".to_string(), |(_, l)| l.clone());
                     add_tray_icon(hwnd, &label);
+                    state.tray_added.store(true, Ordering::SeqCst);
+                } else {
+                    state.tray_added.store(false, Ordering::SeqCst);
                 }
                 return LRESULT(0);
             }
             match msg {
                 WM_SET_TRAY_VISIBLE => {
-                    if wparam.0 != 0 {
+                    // Always converge to the latest atomic desired state (not stale queued `wparam`).
+                    let want = state.tray_visible.load(Ordering::SeqCst);
+                    let currently_added = state.tray_added.load(Ordering::SeqCst);
+                    if want && !currently_added {
                         let label = state
                             .active_hotkey
                             .lock()
                             .as_ref()
                             .map_or_else(|| "Alt+Space".to_string(), |(_, l)| l.clone());
                         add_tray_icon(hwnd, &label);
-                    } else {
+                        state.tray_added.store(true, Ordering::SeqCst);
+                    } else if !want && currently_added {
                         remove_tray_icon(hwnd);
+                        state.tray_added.store(false, Ordering::SeqCst);
                     }
                     return LRESULT(0);
                 }

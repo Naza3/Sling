@@ -1,12 +1,17 @@
 use std::ffi::c_void;
 use std::fs;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sling_core::{SecretStore, SlingError, SlingResult};
 
 const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
 const ENTROPY_BYTES: &[u8] = b"sling-dpapi-v1-secret-entropy";
+static SECRET_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C)]
 struct DataBlob {
@@ -40,6 +45,11 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn LocalFree(hmem: *mut c_void) -> *mut c_void;
+    fn MoveFileExW(
+        lp_existing_file_name: *const u16,
+        lp_new_file_name: *const u16,
+        dw_flags: u32,
+    ) -> i32;
 }
 
 /// RAII wrapper for a `LocalAlloc`-allocated DPAPI buffer; optionally zeroes memory before freeing.
@@ -124,7 +134,42 @@ impl SecretStore for DpapiSecretStore {
             path: self.secrets_dir.clone(),
             source,
         })?;
-        fs::write(&path, ciphertext).map_err(|source| SlingError::IoPath { path, source })
+        // Write to a unique temp file and atomically replace via MoveFileExW so concurrent
+        // readers never observe a half-written DPAPI blob.
+        let seq = SECRET_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = self
+            .secrets_dir
+            .join(format!("{key}.dpapi.{}.{seq}.tmp", std::process::id()));
+        fs::write(&tmp_path, ciphertext).map_err(|source| SlingError::IoPath {
+            path: tmp_path.clone(),
+            source,
+        })?;
+        let src_w: Vec<u16> = tmp_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let dst_w: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `src_w` and `dst_w` are NUL-terminated UTF-16 paths valid for the call.
+        let moved = unsafe {
+            MoveFileExW(
+                src_w.as_ptr(),
+                dst_w.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if moved == 0 {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(SlingError::Platform(format!(
+                "atomic replace failed for secret {}",
+                path.display()
+            )));
+        }
+        Ok(())
     }
 
     fn load_secret(&self, key: &str) -> SlingResult<Option<String>> {

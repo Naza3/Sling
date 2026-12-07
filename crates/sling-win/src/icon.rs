@@ -75,12 +75,20 @@ pub fn extract_icon_png(target: &Path) -> SlingResult<Option<Vec<u8>>> {
 
     let _com = ComApartmentGuard::enter();
 
+    // PortableApps packages declare an explicit high-res `AppInfo/appicon.ico`; prefer it
+    // before Shell fallback so iconless wrappers never settle for Windows' generic white exe icon.
+    if let Some(appinfo_ico) = find_portable_appinfo_ico(target)
+        && let Some(png) = extract_via_shell_factory(&appinfo_ico)?
+    {
+        return Ok(Some(png));
+    }
+
     if let Some(png) = extract_via_shell_factory(target)? {
         return Ok(Some(png));
     }
 
-    if let Some(sidecar) = find_portable_sidecar_ico(target)
-        && let Some(png) = extract_via_shell_factory(&sidecar)?
+    if let Some(stem_ico) = find_stem_sidecar_ico(target)
+        && let Some(png) = extract_via_shell_factory(&stem_ico)?
     {
         return Ok(Some(png));
     }
@@ -88,15 +96,21 @@ pub fn extract_icon_png(target: &Path) -> SlingResult<Option<Vec<u8>>> {
     extract_via_pe_icon_fallback(target)
 }
 
-fn find_portable_sidecar_ico(target: &Path) -> Option<PathBuf> {
+fn find_portable_appinfo_ico(target: &Path) -> Option<PathBuf> {
     let parent = target.parent()?;
-    let stem = target.file_stem()?.to_str()?;
-    let candidates = [
+    [
         parent.join("App").join("AppInfo").join("appicon.ico"),
         parent.join("AppInfo").join("appicon.ico"),
-        parent.join(format!("{stem}.ico")),
-    ];
-    candidates.into_iter().find(|p| p.is_file())
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
+fn find_stem_sidecar_ico(target: &Path) -> Option<PathBuf> {
+    let parent = target.parent()?;
+    let stem = target.file_stem()?.to_str()?;
+    let cand = parent.join(format!("{stem}.ico"));
+    cand.is_file().then_some(cand)
 }
 
 fn extract_via_shell_factory(target: &Path) -> SlingResult<Option<Vec<u8>>> {
@@ -136,7 +150,7 @@ fn extract_via_pe_icon_fallback(target: &Path) -> SlingResult<Option<Vec<u8>>> {
     // SAFETY: Valid HSTRING path and 1-element output slice; HICON and HBITMAPs are RAII-guarded.
     unsafe {
         let extracted = ExtractIconExW(&wide, 0, Some(large.as_mut_ptr()), None, 1);
-        if extracted == 0 || large[0].is_invalid() {
+        if extracted == 0 || extracted == u32::MAX || large[0].is_invalid() {
             return Ok(None);
         }
         let icon_guard = HIconGuard(large[0]);

@@ -95,8 +95,11 @@ jobs:
           $sums | Set-Content -Path (Join-Path $dist "SHA256SUMS.txt") -Encoding ascii
           Get-Content (Join-Path $dist "SHA256SUMS.txt")
 
+          $stdHash = (Get-FileHash -Algorithm SHA256 $stdZip).Hash.ToUpperInvariant()
           $portHash = (Get-FileHash -Algorithm SHA256 $portZip).Hash.ToLowerInvariant()
           $repo = "${{ github.repository }}"
+          $releaseDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
+
           $scoop = Get-Content "packaging/scoop/sling.json" -Raw | ConvertFrom-Json
           $scoop.version = $ver
           $scoop.homepage = "https://github.com/$repo"
@@ -104,6 +107,21 @@ jobs:
           $scoop.architecture.'64bit'.hash = $portHash
           $scoop.autoupdate.architecture.'64bit'.url = "https://github.com/$repo/releases/download/v`$version/sling-v`$version-windows-x64-portable.zip"
           $scoop | ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path $dist "sling.json") -Encoding utf8
+
+          # Stamp WinGet portable manifests using the Standard ZIP (preserves %LOCALAPPDATA%\Sling on upgrade).
+          $wingetDist = Join-Path $dist "winget"
+          New-Item -ItemType Directory -Force -Path $wingetDist | Out-Null
+          $stdUrl = "https://github.com/$repo/releases/download/$tag/sling-$tag-windows-x64.zip"
+          foreach ($src in Get-ChildItem "packaging/winget/*.yaml") {
+            $body = (Get-Content $src.FullName -Raw) -replace "`r`n", "`n"
+            $body = $body -replace '(?m)^PackageVersion: .*$', "PackageVersion: $ver"
+            $body = $body -replace '(?m)^ReleaseDate: .*$', "ReleaseDate: $releaseDate"
+            $body = $body -replace '(?m)^(\s*)InstallerUrl: .*$', "`$1InstallerUrl: $stdUrl"
+            $body = $body -replace '(?m)^(\s*)InstallerSha256: .*$', "`$1InstallerSha256: $stdHash"
+            $body = $body -replace '(?m)https://github\.com/[^/\s]+/Sling(?=/|$)', "https://github.com/$repo"
+            $body = $body -replace '(?m)^ReleaseNotesUrl: .*$', "ReleaseNotesUrl: https://github.com/$repo/releases/tag/$tag"
+            $body | Set-Content -Path (Join-Path $wingetDist $src.Name) -Encoding utf8NoBOM -NoNewline
+          }
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -114,4 +132,5 @@ jobs:
             dist/sling-*-windows-x64.zip
             dist/sling-*-windows-x64-portable.zip
             dist/sling.json
+            dist/winget/*.yaml
             dist/SHA256SUMS.txt

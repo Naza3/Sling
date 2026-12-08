@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.10.0.schema.json
+
+PackageIdentifier: Sling.Sling
+PackageVersion: 0.1.0
+PackageLocale: zh-CN
+Publisher: Sling Contributors
+PublisherUrl: https://github.com/Naza3/Sling
+PublisherSupportUrl: https://github.com/Naza3/Sling/issues
+PackageName: Sling
+PackageUrl: https://github.com/Naza3/Sling
+License: MIT OR Apache-2.0
+LicenseUrl: https://github.com/Naza3/Sling/blob/main/LICENSE-MIT
+ShortDescription: 基于 Rust + GPUI 的轻量高性能 Windows 原生应用与便携软件启动器
+Description: >-
+  Sling 是一款面向 Windows 10/11 的单进程原生 GPU 启动器，专为“已安装应用 + 便携软件工具箱”场景打造，
+  内置纯只读 PE 启发式发现引擎、U 盘卷序列号重定位、中文拼音与功能搜索、详情/简洁双形态以及便携分类网格抽屉。
+Tags:
+  - 启动器
+  - 便携软件
+  - 效率工具
+  - launcher
+  - portable
+ReleaseNotesUrl: https://github.com/Naza3/Sling/releases/tag/v0.1.0
+ManifestType: locale
+ManifestVersion: 1.10.0

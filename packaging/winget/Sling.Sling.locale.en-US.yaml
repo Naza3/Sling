@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+
+PackageIdentifier: Sling.Sling
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: Sling Contributors
+PublisherUrl: https://github.com/Naza3/Sling
+PublisherSupportUrl: https://github.com/Naza3/Sling/issues
+PackageName: Sling
+PackageUrl: https://github.com/Naza3/Sling
+License: MIT OR Apache-2.0
+LicenseUrl: https://github.com/Naza3/Sling/blob/main/LICENSE-MIT
+ShortDescription: Lightweight, native GPU Windows app & portable-package launcher built with Rust + GPUI
+Description: >-
+  Sling is a single-process, GPU-accelerated Windows 10/11 application and portable-package
+  launcher written in Rust. It combines read-only PE heuristic discovery, USB volume-serial
+  rebinding, Chinese Pinyin and functional search, dual Standard/Compact layouts, and a
+  Portable Category Grid drawer.
+Moniker: sling
+Tags:
+  - launcher
+  - portable
+  - productivity
+  - rust
+  - gpui
+  - windows
+ReleaseNotesUrl: https://github.com/Naza3/Sling/releases/tag/v0.1.0
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

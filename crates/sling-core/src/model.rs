@@ -64,6 +64,13 @@ impl SourceKind {
             Self::Command => "快捷命令",
         }
     }
+
+    pub fn label_for(self, lang: crate::UiLanguage) -> &'static str {
+        match lang {
+            crate::UiLanguage::ZhCn => self.label_zh(),
+            crate::UiLanguage::EnUs => self.label(),
+        }
+    }
 }
 
 /// Content-addressed icon cache identifier (typically `hash(path + mtime)`).

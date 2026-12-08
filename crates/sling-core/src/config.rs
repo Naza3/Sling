@@ -15,6 +15,62 @@ pub enum ThemePreference {
     System,
 }
 
+/// Active resolved UI language (always concrete: Simplified Chinese or English).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UiLanguage {
+    #[default]
+    ZhCn,
+    EnUs,
+}
+
+impl UiLanguage {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::ZhCn => "zh-CN",
+            Self::EnUs => "en-US",
+        }
+    }
+}
+
+/// User-configured UI language preference (`Auto` follows OS locale).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LanguagePreference {
+    #[default]
+    Auto,
+    ZhCn,
+    EnUs,
+}
+
+impl LanguagePreference {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::ZhCn, Self::EnUs];
+
+    /// Resolves `Auto` against a BCP-47 locale tag (e.g. `"zh-CN"`, `"zh-Hans"`, `"en-US"`).
+    pub fn resolve(self, system_locale: &str) -> UiLanguage {
+        match self {
+            Self::ZhCn => UiLanguage::ZhCn,
+            Self::EnUs => UiLanguage::EnUs,
+            Self::Auto => {
+                let lower = system_locale.trim().to_ascii_lowercase();
+                if lower.starts_with("zh") {
+                    UiLanguage::ZhCn
+                } else {
+                    UiLanguage::EnUs
+                }
+            }
+        }
+    }
+
+    pub fn label(self, lang: UiLanguage) -> &'static str {
+        match (self, lang) {
+            (Self::Auto, UiLanguage::ZhCn) => "跟随系统",
+            (Self::Auto, UiLanguage::EnUs) => "Auto (System)",
+            (Self::ZhCn, _) => "简体中文",
+            (Self::EnUs, _) => "English",
+        }
+    }
+}
+
 /// Window backdrop material (Win11 Acrylic default; Win10 falls back gracefully to Blur).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +101,19 @@ impl BackdropStyle {
             Self::Solid => "纯实色",
         }
     }
+
+    pub fn label(self, lang: UiLanguage) -> &'static str {
+        match lang {
+            UiLanguage::ZhCn => self.label_zh(),
+            UiLanguage::EnUs => match self {
+                Self::Acrylic => "Acrylic",
+                Self::Mica => "Mica",
+                Self::MicaAlt => "Mica Alt",
+                Self::Blur => "Classic Blur",
+                Self::Solid => "Solid",
+            },
+        }
+    }
 }
 
 /// User-session residency mode (Direction ADR-08; live-switchable with zero service install).
@@ -65,6 +134,17 @@ impl ResidencyMode {
             Self::Tray => "系统托盘常驻",
             Self::BackgroundSilent => "无托盘静默常驻",
             Self::OnDemand => "按需退出（不常驻）",
+        }
+    }
+
+    pub fn label(self, lang: UiLanguage) -> &'static str {
+        match lang {
+            UiLanguage::ZhCn => self.label_zh(),
+            UiLanguage::EnUs => match self {
+                Self::Tray => "System Tray",
+                Self::BackgroundSilent => "Silent Resident",
+                Self::OnDemand => "On-Demand (Exit)",
+            },
         }
     }
 
@@ -95,6 +175,16 @@ impl LauncherLayoutMode {
         match self {
             Self::Standard => "详情模式",
             Self::Compact => "简洁模式",
+        }
+    }
+
+    pub fn label(self, lang: UiLanguage) -> &'static str {
+        match lang {
+            UiLanguage::ZhCn => self.label_zh(),
+            UiLanguage::EnUs => match self {
+                Self::Standard => "Expanded",
+                Self::Compact => "Compact",
+            },
         }
     }
 }
@@ -128,6 +218,7 @@ impl Default for AiConfig {
 #[serde(default)]
 pub struct SlingConfig {
     pub hotkey: String,
+    pub language: LanguagePreference,
     pub theme: ThemePreference,
     pub ui_scale_percent: u16,
     pub font_size_px: u8,
@@ -150,6 +241,7 @@ impl Default for SlingConfig {
     fn default() -> Self {
         Self {
             hotkey: "Alt+Space".to_string(),
+            language: LanguagePreference::Auto,
             theme: ThemePreference::Dark,
             ui_scale_percent: 100,
             font_size_px: 16,
@@ -325,5 +417,19 @@ mod tests {
         let loaded = SlingConfig::load_or_default(&cfg_path).unwrap();
         assert_eq!(loaded, SlingConfig::default());
         assert!(tmp.path().join("config.toml.corrupt").is_file());
+    }
+
+    #[test]
+    fn language_preference_resolves_system_locale() {
+        assert_eq!(LanguagePreference::Auto.resolve("zh-CN"), UiLanguage::ZhCn);
+        assert_eq!(
+            LanguagePreference::Auto.resolve("ZH-Hans-SG"),
+            UiLanguage::ZhCn
+        );
+        assert_eq!(LanguagePreference::Auto.resolve("en-US"), UiLanguage::EnUs);
+        assert_eq!(LanguagePreference::Auto.resolve("ja-JP"), UiLanguage::EnUs);
+        assert_eq!(LanguagePreference::Auto.resolve(""), UiLanguage::EnUs);
+        assert_eq!(LanguagePreference::ZhCn.resolve("en-US"), UiLanguage::ZhCn);
+        assert_eq!(LanguagePreference::EnUs.resolve("zh-CN"), UiLanguage::EnUs);
     }
 }

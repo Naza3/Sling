@@ -11,6 +11,15 @@ pub enum StorageMode {
     Standard,
 }
 
+impl StorageMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Portable => "portable",
+            Self::Standard => "standard",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoragePaths {
     pub mode: StorageMode,
@@ -18,6 +27,7 @@ pub struct StoragePaths {
     pub config_file: PathBuf,
     pub database_file: PathBuf,
     pub icon_cache_dir: PathBuf,
+    pub logs_dir: PathBuf,
 }
 
 impl StoragePaths {
@@ -52,18 +62,25 @@ impl StoragePaths {
         let config_file = root_dir.join("config.toml");
         let database_file = root_dir.join("sling.db");
         let icon_cache_dir = root_dir.join("cache").join("icons");
+        let logs_dir = root_dir.join("logs");
         Self {
             mode,
             root_dir,
             config_file,
             database_file,
             icon_cache_dir,
+            logs_dir,
         }
     }
 
-    /// Ensures the root data directory and icon cache directory exist on disk.
+    /// Primary rolling log file path (`<root_dir>/logs/sling.log`).
+    pub fn log_file(&self) -> PathBuf {
+        self.logs_dir.join("sling.log")
+    }
+
+    /// Ensures the root data, icon cache, and log directories exist on disk.
     pub fn ensure_dirs(&self) -> SlingResult<()> {
-        for dir in [&self.root_dir, &self.icon_cache_dir] {
+        for dir in [&self.root_dir, &self.icon_cache_dir, &self.logs_dir] {
             fs::create_dir_all(dir).map_err(|source| SlingError::IoPath {
                 path: dir.clone(),
                 source,
@@ -123,8 +140,14 @@ mod tests {
             paths.icon_cache_dir,
             exe_dir.join("data").join("cache").join("icons")
         );
+        assert_eq!(paths.logs_dir, exe_dir.join("data").join("logs"));
+        assert_eq!(
+            paths.log_file(),
+            exe_dir.join("data").join("logs").join("sling.log")
+        );
 
         paths.ensure_dirs().unwrap();
         assert!(paths.icon_cache_dir.is_dir());
+        assert!(paths.logs_dir.is_dir());
     }
 }

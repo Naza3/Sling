@@ -1,13 +1,19 @@
 //! Pure Rust core domain models, platform traits, self-portable storage paths, and config schema.
 
 mod config;
+mod diagnostics;
 mod error;
 mod model;
 mod storage;
 mod traits;
 
 pub use config::{
-    AiConfig, BackdropStyle, LauncherLayoutMode, ResidencyMode, SlingConfig, ThemePreference,
+    AiConfig, BackdropStyle, LanguagePreference, LauncherLayoutMode, ResidencyMode, SlingConfig,
+    ThemePreference, UiLanguage,
+};
+pub use diagnostics::{
+    DiagnosticSummaryInput, MAX_LOG_BYTES, RollingFileLogger, format_diagnostic_summary,
+    format_utc_timestamp, init_file_logger, install_panic_hook, log_error, log_info, log_warn,
 };
 pub use error::{SlingError, SlingResult};
 pub use model::{

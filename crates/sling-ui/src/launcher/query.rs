@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use gpui_kit::{App, Context};
 use sling_core::{AppId, SourceKind, UiLanguage, ViewMode};
-use sling_engine::{IndexSnapshot, SlingEngine};
+use sling_engine::{IndexSnapshot, SlingEngine, eval_quick_calc};
 
 use super::{ListRow, MAX_RENDERED_ITEMS, SlingLauncher};
 use crate::{
@@ -121,8 +121,25 @@ impl SlingLauncher {
         )
     }
 
+    pub(super) fn active_provider_count(&self, query: &str) -> usize {
+        if self.view_mode != ViewMode::SearchList
+            || self.is_file_search_active()
+            || eval_quick_calc(query).is_some()
+        {
+            return 0;
+        }
+        self.engine.query_custom_providers(query).len()
+    }
+
     pub(super) fn selected_item_index(&self, cx: &App) -> Option<usize> {
+        if self.is_file_search_active() {
+            return None;
+        }
         let q = self.query(cx);
+        let p_len = self.active_provider_count(&q);
+        if self.view_mode == ViewMode::SearchList && self.selected_idx < p_len {
+            return None;
+        }
         let sel_items: Vec<usize> = match self.view_mode {
             ViewMode::SearchList => self.build_rows(&q).1,
             ViewMode::CategoryGrid => {
@@ -133,7 +150,12 @@ impl SlingLauncher {
         if sel_items.is_empty() {
             None
         } else {
-            Some(sel_items[self.selected_idx.min(sel_items.len() - 1)])
+            let app_idx = if self.view_mode == ViewMode::SearchList {
+                self.selected_idx.saturating_sub(p_len)
+            } else {
+                self.selected_idx
+            };
+            Some(sel_items[app_idx.min(sel_items.len() - 1)])
         }
     }
 
@@ -156,11 +178,24 @@ impl SlingLauncher {
             }
             return;
         }
+        if self.is_file_search_active() {
+            let len = self.file_search_items().len();
+            if len == 0 {
+                return;
+            }
+            let cur = self.selected_idx.min(len - 1);
+            let next = (cur as isize + delta).rem_euclid(len as isize) as usize;
+            self.selected_idx = next;
+            self.scroll_handle.scroll_to_item(next + 1);
+            cx.notify();
+            return;
+        }
         let q = self.query(cx);
         match self.view_mode {
             ViewMode::SearchList => {
+                let p_len = self.active_provider_count(&q);
                 let (_, sel_items, row_positions, _) = self.build_rows(&q);
-                let len = sel_items.len();
+                let len = p_len + sel_items.len();
                 if len == 0 {
                     return;
                 }
@@ -168,8 +203,10 @@ impl SlingLauncher {
                 let next = (cur as isize + delta).rem_euclid(len as isize) as usize;
                 self.selected_idx = next;
                 self.reset_inspector_scroll();
-                if let Some(&row_ix) = row_positions.get(next) {
-                    self.scroll_handle.scroll_to_item(row_ix);
+                if next < p_len {
+                    self.scroll_handle.scroll_to_item(next);
+                } else if let Some(&row_ix) = row_positions.get(next - p_len) {
+                    self.scroll_handle.scroll_to_item(p_len + row_ix);
                 }
             }
             ViewMode::CategoryGrid => {
@@ -220,6 +257,7 @@ impl SlingLauncher {
         self.has_portable_roots = !cfg.portable_roots.is_empty();
         self.portable_root_label = format_root_summary(&cfg, self.lang);
         self.deduplication_policy = cfg.deduplication_policy;
+        self.double_tap_modifier = cfg.double_tap_modifier;
         self.is_scanning = false;
         cx.notify();
     }

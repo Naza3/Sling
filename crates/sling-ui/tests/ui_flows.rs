@@ -997,6 +997,7 @@ fn language_switching_about_diagnostics_and_portable_onboarding_flow(cx: &mut Te
             .bounds();
         for tab_id in [
             "settings-tab-general",
+            "settings-tab-extensions",
             "settings-tab-ai",
             "settings-tab-about",
             "settings-toggle-autostart",
@@ -1107,26 +1108,26 @@ fn language_switching_about_diagnostics_and_portable_onboarding_flow(cx: &mut Te
     .unwrap();
 }
 
-struct DemoWebProvider;
-impl sling_core::ResultProvider for DemoWebProvider {
+struct DemoWikiProvider;
+impl sling_core::ResultProvider for DemoWikiProvider {
     fn name(&self) -> &'static str {
-        "demo-web"
+        "demo-wiki"
     }
 
     fn query(&self, input: &str) -> Vec<sling_core::ProviderResult> {
-        let Some(term) = input.trim().strip_prefix("gh ").map(str::trim) else {
+        let Some(term) = input.trim().strip_prefix("wiki ").map(str::trim) else {
             return Vec::new();
         };
         if term.is_empty() {
             return Vec::new();
         }
-        let url = format!("https://github.com/search?q={term}");
-        vec![sling_core::ProviderResult {
-            id: "web::github".into(),
-            title: format!("Search GitHub for \"{term}\""),
-            subtitle: url.clone(),
-            copy_text: Some(url),
-        }]
+        let url = format!("https://en.wikipedia.org/wiki/{term}");
+        vec![sling_core::ProviderResult::copy(
+            "wiki::page",
+            format!("Wikipedia: \"{term}\""),
+            url.clone(),
+            url,
+        )]
     }
 }
 
@@ -1135,7 +1136,7 @@ fn registered_custom_result_provider_renders_live_card_and_copies_on_enter(
     cx: &mut TestAppContext,
 ) {
     let (_tmp, engine) = setup_engine();
-    engine.register_provider(Arc::new(DemoWebProvider));
+    engine.register_provider(Arc::new(DemoWikiProvider));
 
     let executor = Arc::new(RecordingExecutor::default());
     let callbacks = LauncherCallbacks {
@@ -1150,17 +1151,17 @@ fn registered_custom_result_provider_renders_live_card_and_copies_on_enter(
     );
 
     cx.update_window(handle, |_, window, cx| {
-        window.input("gh sling", cx);
+        window.input("wiki sling", cx);
         window.render_frame(cx);
         assert!(
-            window.try_find("provider-card-web::github").is_some(),
+            window.try_find("provider-card-wiki::page").is_some(),
             "custom ResultProvider card must render in live list"
         );
         window.press("enter", cx);
         window.render_frame(cx);
         assert_eq!(
             launcher.read(cx).status_toast_text(),
-            Some("Copied provider result: https://github.com/search?q=sling")
+            Some("Copied provider result: https://en.wikipedia.org/wiki/sling")
         );
     })
     .unwrap();
@@ -1169,18 +1170,18 @@ fn registered_custom_result_provider_renders_live_card_and_copies_on_enter(
         cx.read_from_clipboard()
             .and_then(|item| item.text())
             .as_deref(),
-        Some("https://github.com/search?q=sling")
+        Some("https://en.wikipedia.org/wiki/sling")
     );
     assert!(
         executor.launched.lock().unwrap().is_empty(),
-        "confirming a provider card must not launch an underlying app"
+        "confirming a copy-only provider card must not launch an underlying app"
     );
 
     // Unregistering immediately removes the live card on next frame.
-    assert!(engine.unregister_provider("demo-web"));
+    assert!(engine.unregister_provider("demo-wiki"));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("provider-card-web::github").is_none());
+        assert!(window.try_find("provider-card-wiki::page").is_none());
     })
     .unwrap();
 }
@@ -1316,7 +1317,7 @@ fn main_ui_pointer_interactions_and_mouse_buttons_never_steal_search_focus(
     cx: &mut TestAppContext,
 ) {
     let (_tmp, engine) = setup_engine();
-    engine.register_provider(Arc::new(DemoWebProvider));
+    engine.register_provider(Arc::new(DemoWikiProvider));
     let executor = Arc::new(RecordingExecutor::default());
 
     let (handle, launcher) = open_launcher(
@@ -1354,12 +1355,12 @@ fn main_ui_pointer_interactions_and_mouse_buttons_never_steal_search_focus(
 
         // 3. Clicking custom ResultProvider card keeps search focus alive.
         window.press("escape", cx);
-        window.input("gh ok", cx);
+        window.input("wiki ok", cx);
         window.render_frame(cx);
-        window.click("provider-card-web::github", cx);
+        window.click("provider-card-wiki::page", cx);
         window.render_frame(cx);
         window.input("!", cx);
-        assert_eq!(launcher.read(cx).query(cx), "gh ok!");
+        assert_eq!(launcher.read(cx).query(cx), "wiki ok!");
 
         // 4. Clicking blank areas in list/inspector, right/middle clicking search header,
         // toggling header buttons/grid, and dismissing actions popover never break typing.
@@ -1737,4 +1738,290 @@ fn deduplication_policy_selector_persists_triggers_rescan_and_collapses_live_dup
     .unwrap();
     cx.run_until_parked();
     assert_eq!(rescan_calls.load(Ordering::SeqCst), 3);
+}
+
+struct MockEverythingBackend {
+    available: bool,
+}
+impl sling_core::FileSearchBackend for MockEverythingBackend {
+    fn search_files(&self, query: &str, _max_results: usize) -> sling_core::FileSearchOutcome {
+        if !self.available {
+            return sling_core::FileSearchOutcome {
+                available: false,
+                total_count: 0,
+                items: Vec::new(),
+            };
+        }
+        sling_core::FileSearchOutcome {
+            available: true,
+            total_count: 24,
+            items: vec![
+                sling_core::FileSearchItem {
+                    name: format!("{query}_summary.pdf"),
+                    path: PathBuf::from(format!(r"D:\Docs\{query}_summary.pdf")),
+                    is_folder: false,
+                    size_bytes: Some(18_432),
+                },
+                sling_core::FileSearchItem {
+                    name: format!("{query}_folder"),
+                    path: PathBuf::from(format!(r"D:\Projects\{query}_folder")),
+                    is_folder: true,
+                    size_bytes: None,
+                },
+            ],
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn web_search_shortcuts_direct_urls_and_extensions_tab_flow(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "en-US".to_string(),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    // 1. Built-in `gh sling` opens GitHub search URL in default browser.
+    cx.update_window(handle, |_, window, cx| {
+        window.input("gh sling launcher", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("provider-card-web::gh").is_some());
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    {
+        let launched = executor.launched.lock().unwrap();
+        assert_eq!(launched.len(), 1);
+        assert_eq!(
+            launched[0].target_path,
+            PathBuf::from("https://github.com/search?q=sling%20launcher")
+        );
+    }
+
+    // 2. Direct `https://` URL opens directly and Extensions tab allows adding custom prefixes.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.prepare_for_show(window, cx));
+        window.input("https://rust-lang.org", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("provider-card-web::direct").is_some());
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        executor.launched.lock().unwrap()[1].target_path,
+        PathBuf::from("https://rust-lang.org")
+    );
+
+    // 3. Open Settings -> Extensions tab -> verify controls render & custom shortcut works live.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.open_settings(window, cx));
+        window.render_frame(cx);
+        window.click("settings-tab-extensions", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-toggle-everything").is_some());
+        assert!(window.try_find("settings-toggle-web-shortcuts").is_some());
+        assert!(window.try_find("settings-add-web-shortcut").is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(launcher.read(cx).is_search_input_focused(window, cx));
+    })
+    .unwrap();
+
+    engine
+        .upsert_web_shortcut(sling_core::WebShortcut {
+            keyword: "mdn".into(),
+            name: "MDN".into(),
+            url_template: "https://developer.mozilla.org/search?q={query}".into(),
+            enabled: true,
+        })
+        .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.prepare_for_show(window, cx));
+        window.input("mdn grid", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("provider-card-web::mdn").is_some());
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        executor.launched.lock().unwrap()[2].target_path,
+        PathBuf::from("https://developer.mozilla.org/search?q=grid")
+    );
+}
+
+#[gpui_kit::test]
+fn everything_async_file_search_navigation_actions_and_unavailable_state(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "en-US".to_string(),
+            file_search_backend: Some(Arc::new(MockEverythingBackend { available: true })),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    // 1. Typing `f report` triggers async debounced file search and renders file + folder rows.
+    cx.update_window(handle, |_, window, cx| {
+        window.input("f report", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(80));
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("file-hit-0").is_some());
+        assert!(window.try_find("file-hit-1").is_some());
+
+        // Move down to the second item (folder), press Ctrl+K (must NOT stick actions menu),
+        // copy its path, reveal folder, then open it.
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.render_frame(cx);
+        window.press("ctrl-shift-c", cx);
+        window.render_frame(cx);
+        window.press("ctrl-o", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some(r"D:\Projects\report_folder")
+    );
+    assert_eq!(
+        executor.opened_folders.lock().unwrap().as_slice(),
+        &[PathBuf::from(r"D:\Projects\report_folder")]
+    );
+    {
+        let launched = executor.launched.lock().unwrap();
+        assert_eq!(
+            launched.len(),
+            1,
+            "pressing Enter must launch the selected file exactly once"
+        );
+        assert_eq!(
+            launched[0].target_path,
+            PathBuf::from(r"D:\Projects\report_folder")
+        );
+    }
+
+    // 2. When Everything is not running, a clean notice renders without blocking or crashing.
+    let (_tmp2, engine2) = setup_engine();
+    let executor2 = Arc::new(RecordingExecutor::default());
+    let (handle2, _) = open_launcher(
+        cx,
+        engine2,
+        executor2 as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "en-US".to_string(),
+            file_search_backend: Some(Arc::new(MockEverythingBackend { available: false })),
+            ..LauncherCallbacks::default()
+        },
+    );
+    cx.update_window(handle2, |_, window, cx| {
+        window.input("f invoice", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(80));
+    cx.run_until_parked();
+    cx.update_window(handle2, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("file-search-notice").is_some());
+    })
+    .unwrap();
+
+    // Ensure `launcher` stays live through both checks.
+    let _ = launcher;
+}
+
+#[gpui_kit::test]
+fn double_tap_modifier_and_dedup_merge_audit_persist_in_settings(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = StoragePaths::from_root(StorageMode::Portable, tmp.path().join("data"));
+    let engine = Arc::new(SlingEngine::bootstrap(paths.clone()).unwrap());
+    engine.refresh_from(&[&DuplicateWeChatDiscoverer]).unwrap();
+
+    let executor = Arc::new(RecordingExecutor::default());
+    let dt_calls = Arc::new(Mutex::new(Vec::<sling_core::DoubleTapModifier>::new()));
+    let dt_w = Arc::clone(&dt_calls);
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        executor as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "en-US".to_string(),
+            on_double_tap_change: Arc::new(move |m| dt_w.lock().unwrap().push(m)),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.open_settings(window, cx));
+        window.render_frame(cx);
+        // Scroll to Double-Tap section and toggle Double Ctrl.
+        window.scroll(
+            "settings-scroll-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-360.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        window.click("double-tap-ctrl", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            launcher.read(cx).double_tap_modifier(),
+            sling_core::DoubleTapModifier::Ctrl
+        );
+
+        // Scroll further down to verify the deduplication merge audit list is rendered.
+        window.scroll(
+            "settings-scroll-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-420.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            window.try_find("settings-dedup-merges").is_some(),
+            "merged duplicates audit list must render in Settings"
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(
+        dt_calls.lock().unwrap().as_slice(),
+        &[sling_core::DoubleTapModifier::Ctrl]
+    );
+    assert_eq!(
+        sling_core::SlingConfig::load_or_default(&paths.config_file)
+            .unwrap()
+            .double_tap_modifier,
+        sling_core::DoubleTapModifier::Ctrl
+    );
 }

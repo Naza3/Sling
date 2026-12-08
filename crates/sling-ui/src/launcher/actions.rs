@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    AppContext as _, ClipboardItem, Context, Window,
+    AppContext as _, ClipboardItem, Context, Focusable as _, Window,
     component::{Theme, ThemeMode, input::InputState},
 };
 use sling_core::{LaunchSpec, ResidencyMode, SourceKind, ThemePreference, UiLanguage};
@@ -27,6 +27,30 @@ impl SlingLauncher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_file_search_active() {
+            match kind {
+                AppActionKind::Open => self.activate_file_search_item(self.selected_idx, cx),
+                AppActionKind::OpenFolder => self.open_file_search_folder(self.selected_idx, cx),
+                AppActionKind::CopyPath => self.copy_file_search_path(self.selected_idx, cx),
+                _ => {}
+            }
+            return;
+        }
+        if matches!(kind, AppActionKind::CopyPath) {
+            let q = self.query(cx);
+            let p_len = self.active_provider_count(&q);
+            if p_len > 0 && self.selected_idx < p_len {
+                if let Some(res) = self
+                    .engine
+                    .query_custom_providers(&q)
+                    .into_iter()
+                    .nth(self.selected_idx)
+                {
+                    self.copy_provider_result(&res, cx);
+                }
+                return;
+            }
+        }
         let Some(item_idx) = self.selected_item_index(cx) else {
             return;
         };
@@ -336,6 +360,16 @@ impl SlingLauncher {
             }
             if modal.active_tab == crate::settings_modal::SettingsTab::Ai {
                 self.save_ai_settings(window, cx);
+            } else if modal.active_tab == crate::settings_modal::SettingsTab::Extensions {
+                if modal
+                    .everything_prefix_input
+                    .focus_handle(cx)
+                    .is_focused(window)
+                {
+                    self.save_everything_prefix(window, cx);
+                } else {
+                    self.add_web_shortcut_from_settings(window, cx);
+                }
             } else if modal.active_tab == crate::settings_modal::SettingsTab::General {
                 self.add_root_from_settings(window, cx);
             }
@@ -346,6 +380,10 @@ impl SlingLauncher {
             return;
         }
         if self.is_compact_collapsed(cx) {
+            return;
+        }
+        if self.is_file_search_active() {
+            self.activate_file_search_item(self.selected_idx, cx);
             return;
         }
         if self.show_actions {
@@ -366,15 +404,10 @@ impl SlingLauncher {
             cx.notify();
             return;
         }
-        if let Some(first) = self.engine.query_custom_providers(&q).into_iter().next() {
-            let payload = first.copy_text.unwrap_or(first.title);
-            cx.write_to_clipboard(ClipboardItem::new_string(payload.clone()));
-            let msg = match self.lang {
-                UiLanguage::ZhCn => format!("已复制扩展结果: {payload}"),
-                UiLanguage::EnUs => format!("Copied provider result: {payload}"),
-            };
-            self.status_toast = Some((msg.into(), true));
-            cx.notify();
+        let providers = self.engine.query_custom_providers(&q);
+        if !providers.is_empty() && self.selected_idx < providers.len() {
+            let chosen = providers[self.selected_idx].clone();
+            self.activate_provider_result(chosen, cx);
             return;
         }
         self.run_action_kind(AppActionKind::Open, window, cx);

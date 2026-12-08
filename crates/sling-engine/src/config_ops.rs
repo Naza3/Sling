@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use sling_core::{AppEntry, PortableRoot, SlingConfig, SlingResult};
+use sling_core::{
+    AppEntry, PortableRoot, SlingConfig, SlingResult, WebShortcut, default_web_shortcuts,
+};
 
 use crate::{AiEnrichmentRecord, SlingEngine, lookup_offline_catalog};
 
@@ -119,6 +121,46 @@ impl SlingEngine {
             .filter(|r| r.enabled && r.path.is_dir())
             .map(|r| r.path.clone())
             .collect()
+    }
+
+    /// Adds or replaces a web search shortcut (matched case-insensitively by `keyword`) and persists.
+    pub fn upsert_web_shortcut(&self, shortcut: WebShortcut) -> SlingResult<SlingConfig> {
+        self.update_config(|cfg| {
+            if let Some(existing) = cfg
+                .web_shortcuts
+                .iter_mut()
+                .find(|s| s.keyword.eq_ignore_ascii_case(&shortcut.keyword))
+            {
+                *existing = shortcut;
+            } else {
+                cfg.web_shortcuts.push(shortcut);
+            }
+        })
+    }
+
+    pub fn remove_web_shortcut(&self, keyword: &str) -> SlingResult<SlingConfig> {
+        self.update_config(|cfg| {
+            cfg.web_shortcuts
+                .retain(|s| !s.keyword.eq_ignore_ascii_case(keyword));
+        })
+    }
+
+    pub fn toggle_web_shortcut(&self, keyword: &str) -> SlingResult<SlingConfig> {
+        self.update_config(|cfg| {
+            if let Some(s) = cfg
+                .web_shortcuts
+                .iter_mut()
+                .find(|s| s.keyword.eq_ignore_ascii_case(keyword))
+            {
+                s.enabled = !s.enabled;
+            }
+        })
+    }
+
+    pub fn reset_web_shortcuts(&self) -> SlingResult<SlingConfig> {
+        self.update_config(|cfg| {
+            cfg.web_shortcuts = default_web_shortcuts();
+        })
     }
 }
 

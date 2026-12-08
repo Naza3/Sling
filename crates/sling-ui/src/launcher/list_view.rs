@@ -7,6 +7,8 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 
+use sling_core::ProviderResult;
+
 use super::{ListRow, SlingLauncher};
 use crate::{
     i18n::strings,
@@ -16,20 +18,27 @@ use crate::{
 };
 
 impl SlingLauncher {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_list_body(
         &self,
         rows: Vec<ListRow>,
         query: &str,
         calc_result: Option<String>,
+        provider_results: Vec<ProviderResult>,
         sel_idx: usize,
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        if self.is_file_search_active() {
+            return self
+                .render_file_search_body(sel_idx, p, cx)
+                .into_any_element();
+        }
         let t = strings(self.lang);
         let lang = self.lang;
-        let provider_results = self.engine.query_custom_providers(query);
-        let has_top_card = calc_result.is_some() || !provider_results.is_empty();
         let has_calc = calc_result.is_some();
+        let p_len = if has_calc { 0 } else { provider_results.len() };
+        let has_top_card = has_calc || !provider_results.is_empty();
         let show_onboarding = !self.has_portable_roots
             && !self.is_scanning
             && query.trim().is_empty()
@@ -64,7 +73,13 @@ impl SlingLauncher {
                                 this.child(self.render_calc_card(query, &ans, p, cx))
                             })
                             .children(provider_results.into_iter().enumerate().map(|(ix, res)| {
-                                self.render_provider_card(res, ix == 0 && !has_calc, p, cx)
+                                self.render_provider_card(
+                                    res,
+                                    ix,
+                                    !has_calc && sel_idx == ix,
+                                    p,
+                                    cx,
+                                )
                             }))
                             .when(rows.is_empty() && !has_top_card, |this| {
                                 this.child(
@@ -113,7 +128,8 @@ impl SlingLauncher {
                                         matched_indices,
                                     } => {
                                         let item = &self.items[item_idx];
-                                        let selected = selectable_idx == sel_idx && !has_top_card;
+                                        let unified_idx = p_len + selectable_idx;
+                                        let selected = !has_calc && unified_idx == sel_idx;
                                         let hover_bg = p.row_hover_bg;
                                         let title_color = if selected {
                                             p.text_primary
@@ -145,12 +161,12 @@ impl SlingLauncher {
                                             .on_hover(cx.listener(
                                                 move |this, hovered: &bool, _, cx| {
                                                     if *hovered {
-                                                        this.select_index(selectable_idx, cx);
+                                                        this.select_index(unified_idx, cx);
                                                     }
                                                 },
                                             ))
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.selected_idx = selectable_idx;
+                                                this.selected_idx = unified_idx;
                                                 this.run_action_kind(
                                                     AppActionKind::Open,
                                                     window,
@@ -162,7 +178,7 @@ impl SlingLauncher {
                                                 cx.listener(
                                                     move |this, ev: &MouseDownEvent, _, cx| {
                                                         this.open_context_menu_for(
-                                                            selectable_idx,
+                                                            unified_idx,
                                                             Some(ev.position),
                                                             cx,
                                                         );
@@ -232,6 +248,7 @@ impl SlingLauncher {
                     )
                     .child(Scrollbar::vertical(&self.scroll_handle)),
             )
+            .into_any_element()
     }
 
     fn render_portable_onboarding_banner(

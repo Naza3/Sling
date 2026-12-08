@@ -2,6 +2,7 @@
 
 mod app_icon;
 pub mod autostart;
+pub mod everything;
 mod executor;
 mod hotkey;
 pub mod http;
@@ -28,6 +29,7 @@ use sling_core::{
 
 pub use app_icon::init_process_app_identity;
 pub use autostart::{is_autostart_enabled, set_autostart_enabled};
+pub use everything::EverythingClient;
 pub use http::WinHttpClient;
 pub use locale::detect_system_locale;
 pub use scoop::scoop_roots;

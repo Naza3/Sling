@@ -127,6 +127,12 @@ impl SlingLauncher {
                                 cx.stop_propagation();
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
+                                if this.current_actions(cx).is_empty() {
+                                    this.show_actions = false;
+                                    this.actions_anchor = None;
+                                    cx.notify();
+                                    return;
+                                }
                                 this.show_actions = !this.show_actions;
                                 this.actions_anchor = None;
                                 this.action_idx = 0;

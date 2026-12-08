@@ -32,7 +32,7 @@ impl SlingLauncher {
         modal.active_tab = tab;
         self.cancel_hotkey_recording(cx);
         match tab {
-            SettingsTab::General | SettingsTab::About => {
+            SettingsTab::General | SettingsTab::Extensions | SettingsTab::About => {
                 self.focus_modal_container(window, cx);
             }
             SettingsTab::Ai => {
@@ -83,6 +83,8 @@ impl SlingLauncher {
         let cfg = self.engine.config();
         self.current_hotkey = cfg.hotkey;
         self.deduplication_policy = cfg.deduplication_policy;
+        self.double_tap_modifier = cfg.double_tap_modifier;
+        let ev_prefix = cfg.everything.prefix;
         let ai_base_url = cfg.ai.base_url;
         let ai_model = cfg.ai.model;
         let has_key_hint = self.has_ai_key;
@@ -91,6 +93,18 @@ impl SlingLauncher {
             cx.new(|cx| InputState::new(window, cx).placeholder(t.roots_path_placeholder));
         let root_label_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(t.roots_label_placeholder));
+        let everything_prefix_input = cx.new(|cx| {
+            let mut st =
+                InputState::new(window, cx).placeholder(t.ext_everything_prefix_placeholder);
+            st.set_value(ev_prefix, window, cx);
+            st
+        });
+        let web_keyword_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t.ext_web_kw_placeholder));
+        let web_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t.ext_web_name_placeholder));
+        let web_url_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t.ext_web_url_placeholder));
         let ai_base_url_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder(t.ai_url_placeholder);
             st.set_value(ai_base_url, window, cx);
@@ -162,12 +176,17 @@ impl SlingLauncher {
         self.settings_modal = Some(SettingsModalState {
             active_tab: SettingsTab::General,
             general_scroll_handle,
+            extensions_scroll_handle: ScrollHandle::new(),
             ai_scroll_handle: ScrollHandle::new(),
             about_scroll_handle: ScrollHandle::new(),
             recording_hotkey: false,
             hotkey_hint: None,
             root_path_input,
             root_label_input,
+            everything_prefix_input,
+            web_keyword_input,
+            web_name_input,
+            web_url_input,
             ai_base_url_input,
             ai_model_input,
             ai_api_key_input,

@@ -15,7 +15,7 @@ pub(super) enum FocusDomain {
     /// Main launcher (SearchList or CategoryGrid, Standard or Compact) — `search_input` is the
     /// sole valid keyboard focus owner.
     MainSearch,
-    /// Settings modal active tab (`General` / `Ai` / `About`).
+    /// Settings modal active tab (`General` / `Extensions` / `Ai` / `About`).
     Settings(SettingsTab),
     /// Settings global-hotkey recorder armed — modal container holds focus so keystrokes never
     /// leak into text boxes.
@@ -82,6 +82,22 @@ impl SlingLauncher {
                     || self.settings_modal.as_ref().is_some_and(|modal| {
                         modal.root_path_input.focus_handle(cx).is_focused(window)
                             || modal.root_label_input.focus_handle(cx).is_focused(window)
+                    });
+                if !valid {
+                    window.focus(&self.modal_focus_handle, cx);
+                }
+                self.schedule_ensure_keyboard_focus(cx);
+            }
+            FocusDomain::Settings(SettingsTab::Extensions) => {
+                let valid = self.modal_focus_handle.is_focused(window)
+                    || self.settings_modal.as_ref().is_some_and(|modal| {
+                        modal
+                            .everything_prefix_input
+                            .focus_handle(cx)
+                            .is_focused(window)
+                            || modal.web_keyword_input.focus_handle(cx).is_focused(window)
+                            || modal.web_name_input.focus_handle(cx).is_focused(window)
+                            || modal.web_url_input.focus_handle(cx).is_focused(window)
                     });
                 if !valid {
                     window.focus(&self.modal_focus_handle, cx);

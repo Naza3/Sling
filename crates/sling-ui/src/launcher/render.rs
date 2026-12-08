@@ -4,7 +4,7 @@ use gpui_kit::{
     component::{h_flex, v_flex},
     prelude::FluentBuilder as _,
 };
-use sling_core::{AppId, LauncherLayoutMode, StorageMode, ViewMode};
+use sling_core::{LauncherLayoutMode, StorageMode, ViewMode};
 use sling_engine::eval_quick_calc;
 
 use super::{
@@ -19,7 +19,6 @@ use crate::{
     grid_view::{group_grid_items, render_category_grid},
     inspector::render_inspector,
     model::{AppActionKind, FilterTab, actions_for},
-    settings_modal::{SettingsModalProps, render_settings_modal},
     theme::Palette,
 };
 
@@ -53,16 +52,31 @@ impl Render for SlingLauncher {
             }
         };
 
-        let sel_idx = if sel_items.is_empty() {
-            0
+        let file_mode = self.is_file_search_active();
+        let provider_results = if compact_collapsed
+            || file_mode
+            || calc_result.is_some()
+            || self.view_mode != ViewMode::SearchList
+        {
+            Vec::new()
         } else {
-            self.selected_idx.min(sel_items.len() - 1)
+            self.engine.query_custom_providers(&query)
         };
-        let active_item = if compact_collapsed {
-            None
+        let p_len = provider_results.len();
+        let total_selectable = if file_mode {
+            self.file_search_items().len()
         } else {
-            sel_items.get(sel_idx).map(|&idx| self.items[idx].clone())
+            p_len + sel_items.len()
         };
+        let sel_idx = self.selected_idx.min(total_selectable.saturating_sub(1));
+        let active_item =
+            if compact_collapsed || file_mode || calc_result.is_some() || sel_idx < p_len {
+                None
+            } else {
+                sel_items
+                    .get(sel_idx - p_len)
+                    .map(|&idx| self.items[idx].clone())
+            };
         let active_actions = active_item
             .as_ref()
             .map(|item| actions_for(item, self.lang))
@@ -76,8 +90,11 @@ impl Render for SlingLauncher {
         let header = self.render_header(&query, compact_collapsed, &p, cx);
         let filter_bar = (!compact_collapsed).then(|| self.render_filter_bar(&p, cx));
         let main_body = (!compact_collapsed).then(|| match self.view_mode {
+            ViewMode::SearchList if !file_mode => self
+                .render_list_body(rows, &query, calc_result, provider_results, sel_idx, &p, cx)
+                .into_any_element(),
             ViewMode::SearchList => self
-                .render_list_body(rows, &query, calc_result, sel_idx, &p, cx)
+                .render_file_search_body(sel_idx, &p, cx)
                 .into_any_element(),
             ViewMode::CategoryGrid => render_category_grid(
                 &self.items,
@@ -210,6 +227,12 @@ impl Render for SlingLauncher {
                     || this.settings_modal.is_some()
                     || this.is_compact_collapsed(cx)
                 {
+                    return;
+                }
+                if this.current_actions(cx).is_empty() {
+                    this.show_actions = false;
+                    this.actions_anchor = None;
+                    cx.notify();
                     return;
                 }
                 this.show_actions = !this.show_actions;
@@ -395,46 +418,7 @@ impl Render for SlingLauncher {
                 ))
             })
             .when_some(self.settings_modal.as_ref(), |this, modal| {
-                let cfg = self.engine.config();
-                let paths = self.engine.paths();
-                let storage_root = paths.root_dir.display().to_string();
-                let log_file_path = paths.log_file().display().to_string();
-                let hidden_items: Vec<(AppId, String)> = self
-                    .items
-                    .iter()
-                    .filter(|i| i.hidden)
-                    .map(|i| (i.id.clone(), i.name.clone()))
-                    .collect();
-                let props = SettingsModalProps {
-                    config: &cfg,
-                    storage_mode: paths.mode,
-                    storage_root: &storage_root,
-                    log_file_path: &log_file_path,
-                    indexed_count: self.items.len(),
-                    hidden_items: &hidden_items,
-                    autostart_on: self.autostart_enabled,
-                    dark_mode: self.dark_mode,
-                    ui_scale_percent: self.ui_scale_percent,
-                    font_size_px: self.font_size_px,
-                    always_on_top: self.always_on_top,
-                    backdrop: self.backdrop,
-                    window_opacity_percent: self.window_opacity_percent,
-                    residency_mode: self.residency_mode,
-                    layout_mode: self.layout_mode,
-                    deduplication_policy: self.deduplication_policy,
-                    language_pref: self.language_pref,
-                    lang: self.lang,
-                    current_hotkey: &self.current_hotkey,
-                    has_ai_key: self.has_ai_key,
-                    ai_running: self.ai_running,
-                };
-                this.child(render_settings_modal(
-                    modal,
-                    &self.modal_focus_handle,
-                    &props,
-                    &p,
-                    cx,
-                ))
+                this.child(self.render_settings_overlay(modal, &p, cx))
             })
     }
 }

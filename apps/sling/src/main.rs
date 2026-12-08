@@ -13,14 +13,14 @@ use gpui_kit::{
 };
 use raw_window_handle::HasWindowHandle;
 use sling_core::{
-    AppExecutor, JsonHttpClient, SecretStore as _, StorageMode, StoragePaths, ThemePreference,
-    init_file_logger, install_panic_hook, log_error, log_info, log_warn,
+    AppExecutor, FileSearchBackend, JsonHttpClient, SecretStore as _, StorageMode, StoragePaths,
+    ThemePreference, init_file_logger, install_panic_hook, log_error, log_info, log_warn,
 };
 use sling_engine::{EngineVolumeMount, SlingEngine};
 use sling_ui::{LauncherCallbacks, SlingAssets, SlingLauncher, gpui_backdrop};
 use sling_win::{
-    DpapiSecretStore, NativeWindowHandle, ShellCommand, SingleInstanceGuard, WinHttpClient,
-    WinShellHost, WindowsPlatform, detect_system_locale, enumerate_drive_volumes,
+    DpapiSecretStore, EverythingClient, NativeWindowHandle, ShellCommand, SingleInstanceGuard,
+    WinHttpClient, WinShellHost, WindowsPlatform, detect_system_locale, enumerate_drive_volumes,
     init_process_app_identity, is_autostart_enabled, set_autostart_enabled, volume_serial_for_path,
 };
 
@@ -81,6 +81,7 @@ fn main() {
     let initial_lang = initial_cfg.language.resolve(&system_locale);
     let shell_host = WinShellHost::start(
         &initial_cfg.hotkey,
+        initial_cfg.double_tap_modifier,
         initial_cfg.residency_mode.shows_tray(),
         initial_lang,
         move |cmd| {
@@ -141,6 +142,7 @@ fn main() {
             let focus_window_slot = Arc::clone(&native_hwnd_slot);
             let host_for_hk = shell_host_for_app.clone();
             let host_for_hk_suspend = shell_host_for_app.clone();
+            let host_for_double_tap = shell_host_for_app.clone();
             let host_for_residency = shell_host_for_app.clone();
             let host_for_lang = shell_host_for_app.clone();
             let watcher_for_cb = watcher_for_app.clone();
@@ -149,6 +151,7 @@ fn main() {
             let secret_load = Arc::clone(&secret_store);
             let secret_save = Arc::clone(&secret_store);
             let http_client: Arc<dyn JsonHttpClient> = Arc::new(WinHttpClient::new());
+            let file_search: Arc<dyn FileSearchBackend> = Arc::new(EverythingClient::new());
 
             let callbacks = LauncherCallbacks {
                 system_locale: system_locale.clone(),
@@ -170,6 +173,11 @@ fn main() {
                 on_hotkey_suspend: Arc::new(move |suspended| {
                     if let Some(host) = host_for_hk_suspend.as_ref() {
                         host.set_hotkey_suspended(suspended);
+                    }
+                }),
+                on_double_tap_change: Arc::new(move |modifier| {
+                    if let Some(host) = host_for_double_tap.as_ref() {
+                        host.update_double_tap(modifier);
                     }
                 }),
                 on_backdrop_change: Arc::new(move |style, dark| {
@@ -228,6 +236,7 @@ fn main() {
                         w.watch_dir(dir);
                     }
                 }),
+                file_search_backend: Some(file_search),
                 ai_http_client: Some(http_client),
                 has_ai_key: Arc::new(move || secret_has.has_secret(AI_API_KEY_SECRET_NAME)),
                 load_ai_key: Arc::new(move || {

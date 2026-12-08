@@ -1,6 +1,7 @@
 mod about;
 mod ai_section;
 mod appearance;
+mod extensions;
 mod footer;
 mod roots;
 
@@ -16,14 +17,16 @@ use gpui_kit::{
     div, point, px, rgba,
 };
 use sling_core::{
-    AppId, BackdropStyle, DeduplicationPolicy, LanguagePreference, LauncherLayoutMode,
-    ResidencyMode, SlingConfig, StorageMode, UiLanguage,
+    AppId, BackdropStyle, DeduplicationPolicy, DoubleTapModifier, LanguagePreference,
+    LauncherLayoutMode, ResidencyMode, SlingConfig, StorageMode, UiLanguage,
 };
+use sling_engine::DedupMergeRecord;
 
 use self::{
     about::render_about_section,
     ai_section::render_ai_section,
     appearance::render_appearance_section,
+    extensions::render_extensions_section,
     footer::{render_hotkey_and_toggles_row, render_storage_footer_bar},
     roots::{
         render_deduplication_section, render_hidden_items_section, render_portable_roots_section,
@@ -40,6 +43,7 @@ use crate::{
 pub enum SettingsTab {
     #[default]
     General,
+    Extensions,
     Ai,
     About,
 }
@@ -47,12 +51,17 @@ pub enum SettingsTab {
 pub struct SettingsModalState {
     pub active_tab: SettingsTab,
     pub general_scroll_handle: ScrollHandle,
+    pub extensions_scroll_handle: ScrollHandle,
     pub ai_scroll_handle: ScrollHandle,
     pub about_scroll_handle: ScrollHandle,
     pub recording_hotkey: bool,
     pub hotkey_hint: Option<SharedString>,
     pub root_path_input: Entity<InputState>,
     pub root_label_input: Entity<InputState>,
+    pub everything_prefix_input: Entity<InputState>,
+    pub web_keyword_input: Entity<InputState>,
+    pub web_name_input: Entity<InputState>,
+    pub web_url_input: Entity<InputState>,
     pub ai_base_url_input: Entity<InputState>,
     pub ai_model_input: Entity<InputState>,
     pub ai_api_key_input: Entity<InputState>,
@@ -66,7 +75,9 @@ pub struct SettingsModalProps<'a> {
     pub storage_root: &'a str,
     pub log_file_path: &'a str,
     pub indexed_count: usize,
+    pub is_scanning: bool,
     pub hidden_items: &'a [(AppId, String)],
+    pub dedup_merges: &'a [DedupMergeRecord],
     pub autostart_on: bool,
     pub dark_mode: bool,
     pub ui_scale_percent: u16,
@@ -75,6 +86,7 @@ pub struct SettingsModalProps<'a> {
     pub backdrop: BackdropStyle,
     pub window_opacity_percent: u8,
     pub residency_mode: ResidencyMode,
+    pub double_tap_modifier: DoubleTapModifier,
     pub layout_mode: LauncherLayoutMode,
     pub deduplication_policy: DeduplicationPolicy,
     pub language_pref: LanguagePreference,
@@ -90,7 +102,7 @@ pub fn render_settings_modal(
     props: &SettingsModalProps<'_>,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let config = props.config;
     let autostart_on = props.autostart_on;
     let dark_mode = props.dark_mode;
@@ -198,6 +210,15 @@ pub fn render_settings_modal(
                                     }),
                                 ))
                                 .child(settings_tab_btn(
+                                    "settings-tab-extensions",
+                                    t.settings_tab_extensions,
+                                    state.active_tab == SettingsTab::Extensions,
+                                    p,
+                                    cx.listener(|this, _, window, cx| {
+                                        this.set_settings_tab(SettingsTab::Extensions, window, cx);
+                                    }),
+                                ))
+                                .child(settings_tab_btn(
                                     "settings-tab-ai",
                                     t.settings_tab_ai,
                                     state.active_tab == SettingsTab::Ai,
@@ -244,6 +265,7 @@ pub fn render_settings_modal(
                                     props.backdrop,
                                     props.window_opacity_percent,
                                     props.residency_mode,
+                                    props.double_tap_modifier,
                                     props.language_pref,
                                     lang,
                                     p,
@@ -254,12 +276,24 @@ pub fn render_settings_modal(
                                 .child(div().h(px(1.0)).w_full().bg(p.divider))
                                 .child(render_deduplication_section(
                                     props.deduplication_policy,
+                                    props.dedup_merges,
+                                    props.is_scanning,
                                     lang,
                                     p,
                                     cx,
                                 ))
                                 .child(div().h(px(1.0)).w_full().bg(p.divider))
                                 .child(render_hidden_items_section(hidden_items, lang, p, cx))
+                                .into_any_element(),
+                            SettingsTab::Extensions => v_flex()
+                                .id("settings-extensions-body")
+                                .test_support()
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&state.extensions_scroll_handle)
+                                .gap(s(10.0))
+                                .pr(s(8.0))
+                                .child(render_extensions_section(state, config, lang, p, cx))
                                 .into_any_element(),
                             SettingsTab::Ai => v_flex()
                                 .id("settings-ai-body")
@@ -301,6 +335,7 @@ pub fn render_settings_modal(
                         })
                         .child(Scrollbar::vertical(match state.active_tab {
                             SettingsTab::General => &state.general_scroll_handle,
+                            SettingsTab::Extensions => &state.extensions_scroll_handle,
                             SettingsTab::Ai => &state.ai_scroll_handle,
                             SettingsTab::About => &state.about_scroll_handle,
                         })),
@@ -336,6 +371,8 @@ fn settings_tab_btn(
     div()
         .id(id)
         .test_support()
+        .flex_none()
+        .whitespace_nowrap()
         .px(s(9.0))
         .py(s(3.0))
         .rounded(s(6.0))

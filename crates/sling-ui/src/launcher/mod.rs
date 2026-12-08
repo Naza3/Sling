@@ -4,6 +4,9 @@ mod appearance_ops;
 mod callbacks;
 mod chrome;
 mod diagnostics_ops;
+mod extensions_ops;
+mod file_search_ops;
+mod file_search_view;
 mod focus_ops;
 mod footer;
 mod hotkey_ops;
@@ -28,12 +31,13 @@ use gpui_kit::{
     point, px,
 };
 use sling_core::{
-    AppExecutor, AppId, BackdropStyle, DeduplicationPolicy, LanguagePreference, LauncherLayoutMode,
-    ResidencyMode, SlingConfig, ThemePreference, UiLanguage, ViewMode,
+    AppExecutor, AppId, BackdropStyle, DeduplicationPolicy, DoubleTapModifier, LanguagePreference,
+    LauncherLayoutMode, ResidencyMode, SlingConfig, ThemePreference, UiLanguage, ViewMode,
 };
 use sling_engine::{IndexSnapshot, SlingEngine};
 
 pub use self::callbacks::LauncherCallbacks;
+use self::file_search_ops::FileSearchUiState;
 use self::focus_ops::FocusDomain;
 pub use self::keybindings::*;
 use self::query::project_items;
@@ -91,11 +95,14 @@ pub struct SlingLauncher {
     backdrop: BackdropStyle,
     window_opacity_percent: u8,
     residency_mode: ResidencyMode,
+    double_tap_modifier: DoubleTapModifier,
     layout_mode: LauncherLayoutMode,
     deduplication_policy: DeduplicationPolicy,
     language_pref: LanguagePreference,
     lang: UiLanguage,
     current_hotkey: String,
+    file_search_state: FileSearchUiState,
+    file_search_gen: Arc<AtomicU64>,
     last_window_size: (u32, u32),
     resize_gen: Arc<AtomicU64>,
     backdrop_gen: Arc<AtomicU64>,
@@ -139,20 +146,18 @@ impl SlingLauncher {
         let sub = cx.subscribe_in(
             &search_input,
             window,
-            |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => {
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
                     this.selected_idx = 0;
                     this.show_actions = false;
                     this.actions_anchor = None;
                     this.scroll_handle.scroll_to_item(0);
                     this.reset_inspector_scroll();
+                    let q = this.query(cx);
+                    this.sync_file_search_for_query(&q, cx);
                     this.sync_window_size(window, cx);
                     cx.notify();
                 }
-                InputEvent::PressEnter { .. } => {
-                    this.confirm_current(window, cx);
-                }
-                _ => {}
             },
         );
 
@@ -255,11 +260,14 @@ impl SlingLauncher {
                 SlingConfig::MAX_OPACITY_PERCENT,
             ),
             residency_mode: cfg.residency_mode,
+            double_tap_modifier: cfg.double_tap_modifier,
             layout_mode: cfg.layout_mode,
             deduplication_policy: cfg.deduplication_policy,
             language_pref,
             lang,
             current_hotkey: cfg.hotkey.clone(),
+            file_search_state: FileSearchUiState::Inactive,
+            file_search_gen: Arc::new(AtomicU64::new(0)),
             last_window_size: (init_w.round() as u32, init_h.round() as u32),
             resize_gen: Arc::new(AtomicU64::new(0)),
             backdrop_gen: Arc::new(AtomicU64::new(0)),
@@ -295,6 +303,9 @@ impl SlingLauncher {
             self.view_mode = ViewMode::SearchList;
         }
         self.selected_idx = 0;
+        self.file_search_gen
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.file_search_state = FileSearchUiState::Inactive;
         self.scroll_handle.scroll_to_item(0);
         self.reset_inspector_scroll();
         self.search_input

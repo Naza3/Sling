@@ -8,6 +8,7 @@ mod icons;
 pub mod providers;
 mod store;
 mod watcher;
+mod web_provider;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,7 +26,7 @@ use self::config_ops::build_offline_catalog_records;
 
 pub use ai::{AiEnrichReport, is_loopback_url};
 pub use catalog::{CatalogEntry, lookup_offline_catalog};
-pub use dedup::{DedupResult, deduplicate_entries};
+pub use dedup::{DedupMergeRecord, DedupResult, deduplicate_entries};
 pub use icons::{IconCache, compute_icon_key};
 pub use providers::{
     CMD_EMPTY_RECYCLE_ID, CMD_GRID_ID, CMD_LOCK_ID, CMD_RESCAN_ID, CMD_RESTART_EXPLORER_ID,
@@ -35,6 +36,7 @@ pub use sling_portable::VolumeMount as EngineVolumeMount;
 pub use sling_search::eval_quick_calc;
 pub use store::{AiEnrichmentRecord, IndexedApp};
 pub use watcher::DirectoryWatcher;
+pub use web_provider::WebSearchProvider;
 
 /// Immutable snapshot read lock-free by `sling-ui` on every keystroke.
 ///
@@ -47,6 +49,7 @@ pub struct IndexSnapshot {
     pub entries: Vec<IndexedApp>,
     pub search_docs: Vec<SearchDocument>,
     pub query_memory: QueryMemoryMap,
+    pub dedup_merges: Vec<DedupMergeRecord>,
 }
 
 impl IndexSnapshot {
@@ -55,6 +58,7 @@ impl IndexSnapshot {
         scan_duration_ms: u64,
         entries: Vec<IndexedApp>,
         query_memory: QueryMemoryMap,
+        dedup_merges: Vec<DedupMergeRecord>,
     ) -> Self {
         let search_docs = entries
             .iter()
@@ -79,6 +83,7 @@ impl IndexSnapshot {
             entries,
             search_docs,
             query_memory,
+            dedup_merges,
         }
     }
 }
@@ -87,12 +92,13 @@ impl IndexSnapshot {
 /// user overrides, async icon caching, and immutable `Arc<IndexSnapshot>` publication.
 pub struct SlingEngine {
     pub(crate) paths: StoragePaths,
-    pub(crate) config: RwLock<SlingConfig>,
+    pub(crate) config: Arc<RwLock<SlingConfig>>,
     pub(crate) config_io_lock: Mutex<()>,
     store: Mutex<store::Store>,
     icons: IconCache,
     search: SearchEngine,
     providers: RwLock<Arc<[Arc<dyn ResultProvider>]>>,
+    last_dedup_merges: RwLock<Vec<DedupMergeRecord>>,
     snapshot: RwLock<Arc<IndexSnapshot>>,
 }
 
@@ -116,21 +122,25 @@ impl SlingEngine {
             0,
             cached_entries,
             query_memory,
+            Vec::new(),
         ));
 
+        let shared_config = Arc::new(RwLock::new(config));
         let default_providers: Arc<[Arc<dyn ResultProvider>]> = Arc::from(vec![
             Arc::new(CalculatorProvider) as Arc<dyn ResultProvider>,
             Arc::new(SystemCommandProvider) as Arc<dyn ResultProvider>,
+            Arc::new(WebSearchProvider::new(Arc::clone(&shared_config))) as Arc<dyn ResultProvider>,
         ]);
 
         Ok(Self {
             paths,
-            config: RwLock::new(config),
+            config: shared_config,
             config_io_lock: Mutex::new(()),
             store: Mutex::new(store),
             icons,
             search: SearchEngine::new(),
             providers: RwLock::new(default_providers),
+            last_dedup_merges: RwLock::new(Vec::new()),
             snapshot: RwLock::new(initial_snapshot),
         })
     }
@@ -317,6 +327,7 @@ impl SlingEngine {
         store.migrate_merged_user_data(&deduped.merged_ids)?;
         store.replace_discovered(&deduped.entries)?;
         store.sync_offline_catalog_enrichments(&offline_rows)?;
+        *self.last_dedup_merges.write() = deduped.merges;
         let snap = self.publish_locked(&store, elapsed_ms)?;
         drop(store);
         self.warm_icons_from_disk(&snap);
@@ -401,12 +412,14 @@ impl SlingEngine {
     ) -> SlingResult<Arc<IndexSnapshot>> {
         let entries = store.load_indexed_apps()?;
         let query_memory = store.load_query_memory()?;
+        let dedup_merges = self.last_dedup_merges.read().clone();
         let mut guard = self.snapshot.write();
         let next = Arc::new(IndexSnapshot::from_data(
             guard.generation + 1,
             scan_duration_ms,
             entries,
             query_memory,
+            dedup_merges,
         ));
         *guard = Arc::clone(&next);
         Ok(next)
@@ -808,22 +821,22 @@ mod tests {
     }
     impl ResultProvider for StubPrefixProvider {
         fn name(&self) -> &'static str {
-            "stub-web"
+            "stub-wiki"
         }
 
         fn query(&self, input: &str) -> Vec<ProviderResult> {
-            let Some(term) = input.trim().strip_prefix("gh ").map(str::trim) else {
+            let Some(term) = input.trim().strip_prefix("wiki ").map(str::trim) else {
                 return Vec::new();
             };
             if term.is_empty() {
                 return Vec::new();
             }
-            vec![ProviderResult {
-                id: "web::github".into(),
-                title: format!("{}: {term}", self.label),
-                subtitle: format!("https://github.com/search?q={term}"),
-                copy_text: Some(format!("https://github.com/search?q={term}")),
-            }]
+            vec![ProviderResult::copy(
+                "wiki::result",
+                format!("{}: {term}", self.label),
+                format!("https://en.wikipedia.org/wiki/{term}"),
+                format!("https://en.wikipedia.org/wiki/{term}"),
+            )]
         }
     }
 
@@ -835,34 +848,39 @@ mod tests {
 
         assert_eq!(
             engine.provider_names(),
-            vec!["calculator", "system-commands"]
+            vec!["calculator", "system-commands", "web-search"]
         );
 
-        engine.register_provider(Arc::new(StubPrefixProvider { label: "GitHub v1" }));
+        // Built-in WebSearchProvider resolves `gh sling` out of the box.
+        let built_in_web = engine.query_custom_providers("gh sling");
+        assert_eq!(built_in_web.len(), 1);
+        assert_eq!(built_in_web[0].title, "GitHub: sling");
+
+        engine.register_provider(Arc::new(StubPrefixProvider { label: "Wiki v1" }));
         assert_eq!(
             engine.provider_names(),
-            vec!["calculator", "system-commands", "stub-web"]
+            vec!["calculator", "system-commands", "web-search", "stub-wiki"]
         );
-        let hits = engine.query_providers("gh sling");
+        let hits = engine.query_providers("wiki rust");
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].title, "GitHub v1: sling");
+        assert_eq!(hits[0].title, "Wiki v1: rust");
 
         // Re-registering the same provider name replaces in place without duplicates.
-        engine.register_provider(Arc::new(StubPrefixProvider { label: "GitHub v2" }));
-        assert_eq!(engine.provider_names().len(), 3);
-        let hits_v2 = engine.query_custom_providers("gh sling");
+        engine.register_provider(Arc::new(StubPrefixProvider { label: "Wiki v2" }));
+        assert_eq!(engine.provider_names().len(), 4);
+        let hits_v2 = engine.query_custom_providers("wiki rust");
         assert_eq!(hits_v2.len(), 1);
-        assert_eq!(hits_v2[0].title, "GitHub v2: sling");
+        assert_eq!(hits_v2[0].title, "Wiki v2: rust");
         assert!(engine.query_custom_providers("128 * 4").is_empty());
 
         // Unregister removes the custom provider cleanly and returns false when absent.
-        assert!(engine.unregister_provider("stub-web"));
-        assert!(!engine.unregister_provider("stub-web"));
+        assert!(engine.unregister_provider("stub-wiki"));
+        assert!(!engine.unregister_provider("stub-wiki"));
         assert_eq!(
             engine.provider_names(),
-            vec!["calculator", "system-commands"]
+            vec!["calculator", "system-commands", "web-search"]
         );
-        assert!(engine.query_custom_providers("gh sling").is_empty());
+        assert!(engine.query_custom_providers("wiki rust").is_empty());
     }
 
     struct CrossSourceDuplicateDiscoverer;
@@ -942,6 +960,9 @@ mod tests {
             .filter(|e| e.entry.source != SourceKind::Command)
             .collect();
         assert_eq!(non_cmd.len(), 1);
+        assert_eq!(snap1.dedup_merges.len(), 1);
+        assert_eq!(snap1.dedup_merges[0].winner_id, port_id);
+        assert_eq!(snap1.dedup_merges[0].loser_name, "微信");
         let winner = non_cmd[0];
         assert_eq!(winner.entry.id, port_id);
         assert!(winner.pinned);

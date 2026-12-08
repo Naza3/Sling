@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::{AppEntry, AppId, IconKey, LaunchSpec, PortableRoot, SlingError, SlingResult};
 
@@ -145,18 +145,102 @@ pub trait AppExecutor: Send + Sync {
     }
 }
 
-/// Lightweight extension point for built-in micro-tools (calculator, system commands) and V2 providers.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Action performed when a user activates a [`ProviderResult`] card (Enter or click).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ProviderAction {
+    /// Copy `copy_text` (falling back to `title`) to the system clipboard.
+    #[default]
+    Copy,
+    /// Open a validated `http://` or `https://` URL in the default browser.
+    OpenUrl(String),
+    /// Open a local file or directory path via the OS shell.
+    OpenPath(PathBuf),
+}
+
+/// Lightweight extension point for built-in micro-tools (calculator, web search, system commands)
+/// and V2 custom providers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProviderResult {
     pub id: String,
     pub title: String,
     pub subtitle: String,
     pub copy_text: Option<String>,
+    pub action: ProviderAction,
+}
+
+impl ProviderResult {
+    pub fn copy(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        copy_text: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            subtitle: subtitle.into(),
+            copy_text: Some(copy_text.into()),
+            action: ProviderAction::Copy,
+        }
+    }
+
+    pub fn open_url(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        url: impl Into<String>,
+    ) -> Self {
+        let url = url.into();
+        Self {
+            id: id.into(),
+            title: title.into(),
+            subtitle: subtitle.into(),
+            copy_text: Some(url.clone()),
+            action: ProviderAction::OpenUrl(url),
+        }
+    }
+
+    pub fn open_path(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        path: PathBuf,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            subtitle: subtitle.into(),
+            copy_text: Some(path.display().to_string()),
+            action: ProviderAction::OpenPath(path),
+        }
+    }
 }
 
 pub trait ResultProvider: Send + Sync {
     fn name(&self) -> &'static str;
     fn query(&self, input: &str) -> Vec<ProviderResult>;
+}
+
+/// Single file or directory match returned by an external instant file-search backend (e.g. Everything IPC).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileSearchItem {
+    pub name: String,
+    pub path: PathBuf,
+    pub is_folder: bool,
+    pub size_bytes: Option<u64>,
+}
+
+/// Result batch from a non-blocking external file search query.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileSearchOutcome {
+    pub available: bool,
+    pub total_count: u32,
+    pub items: Vec<FileSearchItem>,
+}
+
+/// Platform-isolated instant file search backend (implemented via pure-Win32 Everything IPC in `sling-win`).
+pub trait FileSearchBackend: Send + Sync {
+    fn search_files(&self, query: &str, max_results: usize) -> FileSearchOutcome;
 }
 
 /// Ranked search hit returned by `sling-search`.

@@ -10,9 +10,9 @@ use windows::core::{HSTRING, PCWSTR};
 use crate::start_menu::ComApartmentGuard;
 use crate::sys_commands;
 
-/// Launches an application via `ShellExecuteExW`, guaranteeing portable-safe working
-/// directory (`CWD = target parent`) unless explicitly overridden, and supporting UWP
-/// (`shell:AppsFolder\...`) and UAC elevation (`runas`).
+/// Launches an application or validated `http(s)://` URL via `ShellExecuteExW`, guaranteeing
+/// portable-safe working directory (`CWD = target parent`) unless explicitly overridden, and
+/// supporting UWP (`shell:AppsFolder\...`) and UAC elevation (`runas`).
 pub fn launch_app(spec: &LaunchSpec) -> SlingResult<()> {
     let target_str = spec.target_path.to_string_lossy();
     if target_str.is_empty() {
@@ -23,7 +23,8 @@ pub fn launch_app(spec: &LaunchSpec) -> SlingResult<()> {
     }
 
     let is_shell_uri = target_str.to_ascii_lowercase().starts_with("shell:");
-    if !is_shell_uri && !spec.target_path.exists() {
+    let is_web_url = sling_core::is_safe_web_url(&target_str);
+    if !is_shell_uri && !is_web_url && !spec.target_path.exists() {
         return Err(SlingError::Platform(format!(
             "target does not exist: {}",
             spec.target_path.display()
@@ -31,11 +32,19 @@ pub fn launch_app(spec: &LaunchSpec) -> SlingResult<()> {
     }
 
     let _com = ComApartmentGuard::enter();
-    let verb = HSTRING::from(if spec.run_as_admin { "runas" } else { "open" });
+    let verb = HSTRING::from(if spec.run_as_admin && !is_web_url {
+        "runas"
+    } else {
+        "open"
+    });
     let file = HSTRING::from(spec.target_path.as_os_str());
-    let params_str = format_args(&spec.args);
+    let params_str = if is_web_url {
+        String::new()
+    } else {
+        format_args(&spec.args)
+    };
     let params = (!params_str.is_empty()).then(|| HSTRING::from(params_str));
-    let cwd = if is_shell_uri {
+    let cwd = if is_shell_uri || is_web_url {
         None
     } else {
         spec.effective_working_dir()
@@ -164,5 +173,16 @@ mod tests {
             format_args(&args),
             r#"--profile "My Profile" plain "say \"hi\"" "C:\My Dir\\""#
         );
+    }
+
+    #[test]
+    fn rejects_non_http_url_schemes_as_missing_targets() {
+        let spec = LaunchSpec {
+            target_path: Path::new("javascript:alert(1)").to_path_buf(),
+            working_dir: None,
+            args: Vec::new(),
+            run_as_admin: false,
+        };
+        assert!(launch_app(&spec).is_err());
     }
 }

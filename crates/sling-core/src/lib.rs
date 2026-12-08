@@ -2,10 +2,12 @@
 
 mod config;
 mod diagnostics;
+mod double_tap;
 mod error;
 mod model;
 mod storage;
 mod traits;
+mod web_shortcuts;
 
 pub use config::{
     AiConfig, BackdropStyle, DeduplicationPolicy, LanguagePreference, LauncherLayoutMode,
@@ -15,6 +17,7 @@ pub use diagnostics::{
     DiagnosticSummaryInput, MAX_LOG_BYTES, RollingFileLogger, format_diagnostic_summary,
     format_utc_timestamp, init_file_logger, install_panic_hook, log_error, log_info, log_warn,
 };
+pub use double_tap::{DoubleTapDetector, DoubleTapKeyEvent, DoubleTapModifier, ModifierKey};
 pub use error::{SlingError, SlingResult};
 pub use model::{
     AppEntry, AppId, IconKey, LaunchSpec, PortableRoot, ScoreBreakdown, SourceKind, UserOverride,
@@ -22,8 +25,14 @@ pub use model::{
 };
 pub use storage::{StorageMode, StoragePaths};
 pub use traits::{
-    AppDiscoverer, AppExecutor, IconExtractor, JsonHttpClient, ProviderResult, ResultProvider,
-    SearchHit, SecretStore, UninstallKind, UninstallOutcome,
+    AppDiscoverer, AppExecutor, FileSearchBackend, FileSearchItem, FileSearchOutcome,
+    IconExtractor, JsonHttpClient, ProviderAction, ProviderResult, ResultProvider, SearchHit,
+    SecretStore, UninstallKind, UninstallOutcome,
+};
+pub use web_shortcuts::{
+    EverythingConfig, ResolvedWebQuery, WebShortcut, WebShortcutError, default_web_shortcuts,
+    is_safe_local_file_path, is_safe_web_url, match_everything_query, match_web_query,
+    percent_encode_query, validate_web_shortcut,
 };
 
 #[cfg(test)]

@@ -4,7 +4,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{PortableRoot, SlingError, SlingResult, ViewMode};
+use crate::{
+    DoubleTapModifier, EverythingConfig, PortableRoot, SlingError, SlingResult, ViewMode,
+    WebShortcut, default_web_shortcuts,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -263,6 +266,7 @@ impl Default for AiConfig {
 #[serde(default)]
 pub struct SlingConfig {
     pub hotkey: String,
+    pub double_tap_modifier: DoubleTapModifier,
     pub language: LanguagePreference,
     pub theme: ThemePreference,
     pub ui_scale_percent: u16,
@@ -280,6 +284,9 @@ pub struct SlingConfig {
     pub portable_roots: Vec<PortableRoot>,
     pub ignored_dirs: Vec<String>,
     pub ignored_file_patterns: Vec<String>,
+    pub web_shortcuts_enabled: bool,
+    pub web_shortcuts: Vec<WebShortcut>,
+    pub everything: EverythingConfig,
     pub ai: AiConfig,
 }
 
@@ -287,6 +294,7 @@ impl Default for SlingConfig {
     fn default() -> Self {
         Self {
             hotkey: "Alt+Space".to_string(),
+            double_tap_modifier: DoubleTapModifier::Disabled,
             language: LanguagePreference::Auto,
             theme: ThemePreference::Dark,
             ui_scale_percent: 100,
@@ -324,6 +332,9 @@ impl Default for SlingConfig {
                 "elevate*".into(),
                 "bugreport*".into(),
             ],
+            web_shortcuts_enabled: true,
+            web_shortcuts: default_web_shortcuts(),
+            everything: EverythingConfig::default(),
             ai: AiConfig::default(),
         }
     }
@@ -500,5 +511,30 @@ mod tests {
                 .deduplication_policy,
             DeduplicationPolicy::InstalledFirst
         );
+    }
+
+    #[test]
+    fn m6_config_fields_default_on_legacy_toml_and_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("legacy-m6.toml");
+        fs::write(&cfg_path, "hotkey = \"Alt+Space\"\n").unwrap();
+        let mut cfg = SlingConfig::load_or_default(&cfg_path).unwrap();
+        assert_eq!(cfg.double_tap_modifier, DoubleTapModifier::Disabled);
+        assert!(cfg.web_shortcuts_enabled);
+        assert!(!cfg.web_shortcuts.is_empty());
+        assert!(cfg.everything.enabled);
+        assert_eq!(cfg.everything.prefix, "f");
+
+        cfg.double_tap_modifier = DoubleTapModifier::Ctrl;
+        cfg.everything.prefix = "file".into();
+        cfg.everything.max_results = 20;
+        cfg.web_shortcuts.push(WebShortcut {
+            keyword: "mdn".into(),
+            name: "MDN".into(),
+            url_template: "https://developer.mozilla.org/search?q={query}".into(),
+            enabled: true,
+        });
+        cfg.save(&cfg_path).unwrap();
+        assert_eq!(SlingConfig::load_or_default(&cfg_path).unwrap(), cfg);
     }
 }

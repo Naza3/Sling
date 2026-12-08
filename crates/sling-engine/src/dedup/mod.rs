@@ -9,12 +9,24 @@ use sling_core::{AppEntry, AppId, DeduplicationPolicy, SourceKind};
 
 use self::signals::{EditionQualifiers, extract_signals, is_boilerplate_desc};
 
+/// Transparent audit record describing a duplicate source folded into a winning entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DedupMergeRecord {
+    pub winner_id: AppId,
+    pub winner_name: String,
+    pub winner_source: SourceKind,
+    pub loser_name: String,
+    pub loser_source: SourceKind,
+}
+
 /// Result of canonical cross-source deduplication ready for SQLite persistence.
 #[derive(Clone, Debug, Default)]
 pub struct DedupResult {
     pub entries: Vec<AppEntry>,
     /// Direct `(loser_id, winner_id)` pairs for lossless SQLite user-equity migration.
     pub merged_ids: Vec<(AppId, AppId)>,
+    /// Human-readable merge records surfaced in Settings so users can audit collapsed duplicates.
+    pub merges: Vec<DedupMergeRecord>,
 }
 
 /// Runs Sling's 3-stage canonical deduplication pipeline:
@@ -37,6 +49,7 @@ pub fn deduplicate_entries(entries: Vec<AppEntry>, policy: DeduplicationPolicy) 
         return DedupResult {
             entries: unique,
             merged_ids: Vec::new(),
+            merges: Vec::new(),
         };
     }
 
@@ -109,6 +122,7 @@ pub fn deduplicate_entries(entries: Vec<AppEntry>, policy: DeduplicationPolicy) 
     let mut slots: Vec<Option<AppEntry>> = unique.into_iter().map(Some).collect();
     let mut out_entries = Vec::with_capacity(cluster_order.len());
     let mut merged_ids = Vec::new();
+    let mut merges = Vec::new();
 
     for root in cluster_order {
         let Some(mut members) = clusters.remove(&root) else {
@@ -133,6 +147,13 @@ pub fn deduplicate_entries(entries: Vec<AppEntry>, policy: DeduplicationPolicy) 
         for &loser_idx in &members[1..] {
             if let Some(loser) = slots[loser_idx].take() {
                 fuse_loser_into_winner(&mut winner, &loser);
+                merges.push(DedupMergeRecord {
+                    winner_id: winner.id.clone(),
+                    winner_name: winner.name.clone(),
+                    winner_source: winner.source,
+                    loser_name: loser.name,
+                    loser_source: loser.source,
+                });
                 merged_ids.push((loser.id, winner.id.clone()));
             }
         }
@@ -142,6 +163,7 @@ pub fn deduplicate_entries(entries: Vec<AppEntry>, policy: DeduplicationPolicy) 
     DedupResult {
         entries: out_entries,
         merged_ids,
+        merges,
     }
 }
 

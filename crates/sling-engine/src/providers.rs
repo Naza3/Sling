@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use sling_core::{AppEntry, AppId, ProviderResult, ResultProvider, SourceKind};
+use sling_core::{AppEntry, AppId, ProviderAction, ProviderResult, ResultProvider, SourceKind};
 use sling_search::eval_quick_calc;
 
 pub const CMD_RESCAN_ID: &str = "cmd::rescan";
@@ -29,6 +29,7 @@ impl ResultProvider for CalculatorProvider {
             title: format!("= {ans}"),
             subtitle: format!("即时计算 · {}", input.trim()),
             copy_text: Some(ans),
+            action: ProviderAction::Copy,
         }]
     }
 }
@@ -151,6 +152,7 @@ impl ResultProvider for SystemCommandProvider {
                 title: e.name,
                 subtitle: e.subtitle,
                 copy_text: None,
+                action: ProviderAction::Copy,
             })
             .collect()
     }

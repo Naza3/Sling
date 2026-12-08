@@ -7,6 +7,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 use sling_core::{AppId, DeduplicationPolicy, SlingConfig, UiLanguage};
+use sling_engine::DedupMergeRecord;
 
 use super::{
     SettingsModalState,
@@ -211,6 +212,8 @@ pub(super) fn render_portable_roots_section(
 
 pub(super) fn render_deduplication_section(
     policy: DeduplicationPolicy,
+    dedup_merges: &[DedupMergeRecord],
+    is_scanning: bool,
     lang: UiLanguage,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
@@ -220,6 +223,10 @@ pub(super) fn render_deduplication_section(
         DeduplicationPolicy::PortableFirst => t.app_dedup_portable_hint,
         DeduplicationPolicy::InstalledFirst => t.app_dedup_installed_hint,
         DeduplicationPolicy::ExactPathOnly => t.app_dedup_exact_hint,
+    };
+    let merge_heading = match lang {
+        UiLanguage::ZhCn => format!("本次扫描跨来源合并明细 ({} 项)", dedup_merges.len()),
+        UiLanguage::EnUs => format!("Merged Duplicates in Latest Scan ({})", dedup_merges.len()),
     };
     v_flex()
         .gap(s(5.0))
@@ -246,6 +253,58 @@ pub(super) fn render_deduplication_section(
                 .text_size(s(10.0))
                 .text_color(p.text_muted)
                 .child(hint),
+        )
+        .child(
+            v_flex()
+                .mt(s(2.0))
+                .px(s(8.0))
+                .py(s(6.0))
+                .gap(s(4.0))
+                .rounded(s(7.0))
+                .bg(p.card_bg)
+                .border_1()
+                .border_color(p.card_border)
+                .child(
+                    div()
+                        .text_size(s(10.0))
+                        .font_semibold()
+                        .text_color(p.text_secondary)
+                        .child(merge_heading),
+                )
+                .when(dedup_merges.is_empty(), |this| {
+                    this.child(div().text_size(s(10.0)).text_color(p.text_muted).child(
+                        if is_scanning {
+                            t.dedup_merges_scanning
+                        } else {
+                            t.dedup_merges_empty
+                        },
+                    ))
+                })
+                .when(!dedup_merges.is_empty(), |this| {
+                    this.child(
+                        v_flex()
+                            .id("settings-dedup-merges")
+                            .test_support()
+                            .max_h(s(76.0))
+                            .overflow_y_scroll()
+                            .gap(s(3.0))
+                            .children(dedup_merges.iter().enumerate().map(|(ix, rec)| {
+                                let line = format!(
+                                    "{} ({})  ←  {} ({})",
+                                    rec.winner_name,
+                                    rec.winner_source.label_for(lang),
+                                    rec.loser_name,
+                                    rec.loser_source.label_for(lang)
+                                );
+                                div()
+                                    .id(("dedup-merge", ix))
+                                    .truncate()
+                                    .text_size(s(10.0))
+                                    .text_color(p.text_muted)
+                                    .child(line)
+                            })),
+                    )
+                }),
         )
 }
 

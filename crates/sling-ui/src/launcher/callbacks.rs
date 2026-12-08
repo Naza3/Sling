@@ -1,7 +1,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use sling_core::{BackdropStyle, JsonHttpClient, ResidencyMode, UiLanguage};
+use sling_core::{
+    BackdropStyle, DoubleTapModifier, FileSearchBackend, JsonHttpClient, ResidencyMode, UiLanguage,
+};
 
 /// Volume serial resolver callback injected by `apps/sling`.
 pub type VolumeSerialResolver = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
@@ -33,6 +35,9 @@ pub type ResizeClientCallback = Arc<dyn Fn(f32, f32) + Send + Sync>;
 /// Win32 keyboard focus guard callback injected by `apps/sling` (`ensure_keyboard_focus` / `focus_if_visible`).
 pub type WindowFocusCallback = Arc<dyn Fn() + Send + Sync>;
 
+/// Double-tap modifier shortcut sync callback injected by `apps/sling`.
+pub type DoubleTapChangeCallback = Arc<dyn Fn(DoubleTapModifier) + Send + Sync>;
+
 /// Host callbacks injected by `apps/sling` (keeps `sling-ui` decoupled from `sling-win`).
 pub struct LauncherCallbacks {
     pub system_locale: String,
@@ -40,6 +45,7 @@ pub struct LauncherCallbacks {
     pub on_hide: Arc<dyn Fn() + Send + Sync>,
     pub on_hotkey_change: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     pub on_hotkey_suspend: Arc<dyn Fn(bool) + Send + Sync>,
+    pub on_double_tap_change: DoubleTapChangeCallback,
     pub on_backdrop_change: BackdropChangeCallback,
     pub on_always_on_top_change: AlwaysOnTopChangeCallback,
     pub on_resize_client: Option<ResizeClientCallback>,
@@ -51,6 +57,7 @@ pub struct LauncherCallbacks {
     pub set_autostart_enabled: Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
     pub resolve_volume_serial: VolumeSerialResolver,
     pub on_watch_dir: WatchDirCallback,
+    pub file_search_backend: Option<Arc<dyn FileSearchBackend>>,
     pub ai_http_client: Option<Arc<dyn JsonHttpClient>>,
     pub has_ai_key: Arc<dyn Fn() -> bool + Send + Sync>,
     pub load_ai_key: LoadSecretCallback,
@@ -65,6 +72,7 @@ impl Default for LauncherCallbacks {
             on_hide: Arc::new(|| {}),
             on_hotkey_change: Arc::new(|_| true),
             on_hotkey_suspend: Arc::new(|_| {}),
+            on_double_tap_change: Arc::new(|_| {}),
             on_backdrop_change: Arc::new(|_, _| true),
             on_always_on_top_change: Arc::new(|_| {}),
             on_resize_client: None,
@@ -76,6 +84,7 @@ impl Default for LauncherCallbacks {
             set_autostart_enabled: Arc::new(|_| Ok(())),
             resolve_volume_serial: Arc::new(|_| None),
             on_watch_dir: Arc::new(|_| {}),
+            file_search_backend: None,
             ai_http_client: None,
             has_ai_key: Arc::new(|| false),
             load_ai_key: Arc::new(|| None),

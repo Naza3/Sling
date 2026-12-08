@@ -259,6 +259,18 @@ impl SlingLauncher {
             modal.root_label_input.update(cx, |i, cx| {
                 i.set_placeholder(t.roots_label_placeholder, window, cx)
             });
+            modal.everything_prefix_input.update(cx, |i, cx| {
+                i.set_placeholder(t.ext_everything_prefix_placeholder, window, cx)
+            });
+            modal.web_keyword_input.update(cx, |i, cx| {
+                i.set_placeholder(t.ext_web_kw_placeholder, window, cx)
+            });
+            modal.web_name_input.update(cx, |i, cx| {
+                i.set_placeholder(t.ext_web_name_placeholder, window, cx)
+            });
+            modal.web_url_input.update(cx, |i, cx| {
+                i.set_placeholder(t.ext_web_url_placeholder, window, cx)
+            });
             modal.ai_base_url_input.update(cx, |i, cx| {
                 i.set_placeholder(t.ai_url_placeholder, window, cx)
             });

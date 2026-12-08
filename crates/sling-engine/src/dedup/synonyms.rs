@@ -114,12 +114,26 @@ pub(super) fn canonical_synonym_id(
     exe_stem: Option<&str>,
     norm_name: Option<&str>,
 ) -> Option<&'static str> {
+    let spaced_stem = exe_stem.map(normalize_sep_spaces);
     for &(id, aliases) in CANONICAL_APP_SYNONYMS {
         if exe_stem.is_some_and(|st| aliases.contains(&st))
+            || spaced_stem
+                .as_deref()
+                .is_some_and(|st| aliases.contains(&st))
             || norm_name.is_some_and(|nm| aliases.contains(&nm))
         {
             return Some(id);
         }
     }
     None
+}
+
+fn normalize_sep_spaces(input: &str) -> String {
+    input
+        .chars()
+        .map(|c| if matches!(c, '_' | '-') { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }

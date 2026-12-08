@@ -331,17 +331,42 @@ impl Store {
                 }
             }
 
-            // 4) Carry over LLM-generated AI enrichment if winner has none yet.
-            tx.execute(
-                "INSERT OR IGNORE INTO ai_enrichment (
-                    app_id, category, summary, keywords_json, source_model, updated_at
-                 )
-                 SELECT ?1, category, summary, keywords_json, source_model, updated_at
-                 FROM ai_enrichment
-                 WHERE app_id = ?2 AND source_model != 'offline-catalog'",
-                params![w_id, l_id],
-            )
-            .map_err(db_err)?;
+            // 4) Carry over LLM-generated AI enrichment if winner has none or only `offline-catalog`,
+            //    and remove the migrated loser LLM row so repeated rescans remain strictly idempotent.
+            let loser_ai: Option<(Option<String>, String, String, String, i64)> = tx
+                .query_row(
+                    "SELECT category, summary, keywords_json, source_model, updated_at
+                     FROM ai_enrichment
+                     WHERE app_id = ?1 AND source_model != 'offline-catalog'",
+                    params![l_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .optional()
+                .map_err(db_err)?;
+            if let Some((ai_cat, ai_sum, ai_kw, ai_model, ai_ts)) = loser_ai {
+                let changed = tx
+                    .execute(
+                        "INSERT INTO ai_enrichment (
+                            app_id, category, summary, keywords_json, source_model, updated_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                         ON CONFLICT(app_id) DO UPDATE SET
+                            category = excluded.category,
+                            summary = excluded.summary,
+                            keywords_json = excluded.keywords_json,
+                            source_model = excluded.source_model,
+                            updated_at = excluded.updated_at
+                         WHERE ai_enrichment.source_model = 'offline-catalog'",
+                        params![w_id, ai_cat, ai_sum, ai_kw, ai_model, ai_ts],
+                    )
+                    .map_err(db_err)?;
+                if changed > 0 {
+                    tx.execute(
+                        "DELETE FROM ai_enrichment WHERE app_id = ?1 AND source_model != 'offline-catalog'",
+                        params![l_id],
+                    )
+                    .map_err(db_err)?;
+                }
+            }
         }
         tx.commit().map_err(db_err)?;
         Ok(())
@@ -414,5 +439,36 @@ mod tests {
             .unwrap();
         assert_eq!(l_pinned, 0);
         assert_eq!(l_hidden, 1);
+
+        // LLM enrichment on loser must upgrade an `offline-catalog` row on winner.
+        store
+            .upsert_ai_enrichments(&[
+                crate::AiEnrichmentRecord {
+                    app_id: winner.clone(),
+                    category: Some("即时通讯".into()),
+                    summary: "offline catalog summary".into(),
+                    keywords: vec!["chat".into()],
+                    source_model: "offline-catalog".into(),
+                },
+                crate::AiEnrichmentRecord {
+                    app_id: loser.clone(),
+                    category: Some("社交沟通".into()),
+                    summary: "custom LLM summary".into(),
+                    keywords: vec!["wechat".into()],
+                    source_model: "qwen2.5:3b".into(),
+                },
+            ])
+            .unwrap();
+        store.migrate_merged_user_data(&merges).unwrap();
+        let (w_model, w_summary): (String, String) = store
+            .conn
+            .query_row(
+                "SELECT source_model, summary FROM ai_enrichment WHERE app_id = ?1",
+                params![winner.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(w_model, "qwen2.5:3b");
+        assert_eq!(w_summary, "custom LLM summary");
     }
 }

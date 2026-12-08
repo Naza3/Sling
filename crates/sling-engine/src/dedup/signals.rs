@@ -11,6 +11,7 @@ use super::synonyms::{GENERIC_NAMES, GENERIC_STEMS, canonical_synonym_id};
 pub(super) struct EditionQualifiers {
     pub channel: Option<&'static str>,
     pub explicit_version: Option<String>,
+    pub metadata_version: Option<String>,
 }
 
 impl EditionQualifiers {
@@ -25,8 +26,14 @@ impl EditionQualifiers {
     }
 
     pub fn merge_from(&mut self, other: &Self) {
+        if self.channel.is_none() {
+            self.channel = other.channel;
+        }
         if self.explicit_version.is_none() {
             self.explicit_version = other.explicit_version.clone();
+        }
+        if self.metadata_version.is_none() {
+            self.metadata_version = other.metadata_version.clone();
         }
     }
 }
@@ -56,7 +63,7 @@ pub(super) fn extract_signals(
         ""
     };
 
-    let qualifiers = extract_qualifiers(&entry.name, raw_stem);
+    let qualifiers = extract_qualifiers(&entry.name, raw_stem, entry.version.as_deref());
     let exe_stem = canonical_exe_stem(raw_stem);
     let norm_name = normalize_display_name(&entry.name);
     let canonical_app = canonical_synonym_id(exe_stem.as_deref(), norm_name.as_deref());
@@ -93,11 +100,7 @@ pub(super) fn normalize_physical_path(
     let resolved = if let Some(cached) = canon_cache.get(path) {
         cached.clone()
     } else {
-        let canon = if path.exists() {
-            std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-        } else {
-            path.to_path_buf()
-        };
+        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         canon_cache.insert(path.to_path_buf(), canon.clone());
         canon
     };
@@ -228,10 +231,17 @@ pub(super) fn normalize_display_name(raw_name: &str) -> Option<String> {
         "(桌面版)",
         "(便携版)",
         "(绿色版)",
+        "(免安装版)",
+        "(单文件版)",
         "(64位)",
         "(32位)",
+        "（x64）",
+        "（x86）",
+        "（桌面版）",
         "（便携版）",
         "（绿色版）",
+        "（免安装版）",
+        "（单文件版）",
         "（64位）",
         "（32位）",
     ];
@@ -286,18 +296,26 @@ pub(super) fn is_boilerplate_desc(desc: &str) -> bool {
         || trimmed.eq_ignore_ascii_case("Start Menu application")
         || trimmed.eq_ignore_ascii_case("Windows Start Menu application")
         || trimmed.eq_ignore_ascii_case("Windows App Paths registered executable")
+        || trimmed.starts_with("Registered in Windows App Paths")
         || trimmed.eq_ignore_ascii_case("Scoop managed application")
         || trimmed.eq_ignore_ascii_case("Scoop command shim")
         || trimmed.eq_ignore_ascii_case("Microsoft Store / UWP Application")
+        || trimmed.starts_with("Windows Store / MSIX packaged app")
         || trimmed.starts_with("Portable app discovered in ")
 }
 
-fn extract_qualifiers(name: &str, raw_stem: &str) -> EditionQualifiers {
+fn extract_qualifiers(
+    name: &str,
+    raw_stem: &str,
+    entry_version: Option<&str>,
+) -> EditionQualifiers {
     let channel = find_channel(name).or_else(|| find_channel(raw_stem));
     let explicit_version = find_explicit_version(name).or_else(|| find_explicit_version(raw_stem));
+    let metadata_version = entry_version.and_then(find_explicit_version);
     EditionQualifiers {
         channel,
         explicit_version,
+        metadata_version,
     }
 }
 
@@ -439,30 +457,37 @@ mod tests {
 
     #[test]
     fn qualifiers_separate_channels_and_conflicting_versions_while_allowing_omitted_version() {
-        let stable = extract_qualifiers("Visual Studio Code", "Code");
-        let insiders = extract_qualifiers("Visual Studio Code - Insiders", "Code - Insiders");
+        let stable = extract_qualifiers("Visual Studio Code", "Code", None);
+        let insiders = extract_qualifiers("Visual Studio Code - Insiders", "Code - Insiders", None);
         assert!(!stable.compatible_with(&insiders));
 
-        let py311 = extract_qualifiers("Python 3.11 (64-bit)", "python");
-        let py312 = extract_qualifiers("Python 3.12 (64-bit)", "python");
+        let py311 = extract_qualifiers("Python 3.11 (64-bit)", "python", None);
+        let py312 = extract_qualifiers("Python 3.12 (64-bit)", "python", Some("3.12.4"));
         assert!(!py311.compatible_with(&py312));
+        assert_eq!(py312.metadata_version.as_deref(), Some("3.12"));
 
-        let rufus_plain = extract_qualifiers("Rufus", "rufus");
-        let rufus_ver = extract_qualifiers("Rufus 4.5", "rufus-4.5p");
+        let rufus_plain = extract_qualifiers("Rufus", "rufus", None);
+        let rufus_ver = extract_qualifiers("Rufus 4.5", "rufus-4.5p", None);
         assert!(rufus_plain.compatible_with(&rufus_ver));
 
         // Ensure standalone word boundaries prevent matching `dev` inside `DevToys`.
-        assert_eq!(extract_qualifiers("DevToys", "DevToys").channel, None);
+        assert_eq!(extract_qualifiers("DevToys", "DevToys", None).channel, None);
         assert_eq!(
-            extract_qualifiers("Microsoft Edge Dev", "msedge").channel,
+            extract_qualifiers("Microsoft Edge Dev", "msedge", None).channel,
             Some("dev")
         );
     }
 
     #[test]
-    fn canonical_synonyms_bridge_bilingual_names_without_cross_app_collisions() {
+    fn canonical_synonyms_bridge_bilingual_and_hyphenated_stems_without_cross_app_collisions() {
         assert_eq!(canonical_synonym_id(None, Some("微信")), Some("wechat"));
         assert_eq!(canonical_synonym_id(Some("wechat"), None), Some("wechat"));
+        assert_eq!(
+            canonical_synonym_id(Some("clash-verge"), None),
+            Some("clash-verge")
+        );
+        assert_eq!(canonical_synonym_id(Some("7-zip"), None), Some("7zip"));
+        assert_eq!(canonical_synonym_id(Some("cpu-z"), None), Some("cpuz"));
         assert_ne!(
             canonical_synonym_id(Some("wechat"), None),
             canonical_synonym_id(Some("qq"), None)
@@ -479,5 +504,12 @@ mod tests {
             canonical_synonym_id(Some("qrcodegen"), Some("qr code generator")),
             None
         );
+        assert!(is_boilerplate_desc(
+            "Registered in Windows App Paths (WeChat.exe)"
+        ));
+        assert!(is_boilerplate_desc(
+            "Windows Store / MSIX packaged app (Tencent.WeChat_8wekyb3d8bbwe!App)"
+        ));
+        assert!(!is_boilerplate_desc("Fast NTFS local file search tool"));
     }
 }

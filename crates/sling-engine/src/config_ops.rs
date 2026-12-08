@@ -129,7 +129,7 @@ pub(crate) fn build_offline_catalog_records(entries: &[AppEntry]) -> Vec<AiEnric
             continue;
         }
         let stem = entry
-            .target_path
+            .effective_target_path()
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or_default();

@@ -150,9 +150,70 @@ fn merge_compatible_buckets(dsu: &mut ClusterDsu, buckets: impl Iterator<Item = 
     lists.sort_by_key(|b| b[0]);
     for mut bucket in lists {
         bucket.sort_unstable();
-        for i in 0..bucket.len() {
-            for j in (i + 1)..bucket.len() {
-                dsu.try_union_compatible(bucket[i], bucket[j]);
+        // Partition by release channel first (`None`, `Some("insiders")`, `Some("canary")`, ...).
+        let mut by_channel: HashMap<Option<&'static str>, Vec<usize>> = HashMap::new();
+        for idx in bucket {
+            let ch = dsu.qualifiers_of(idx).channel;
+            by_channel.entry(ch).or_default().push(idx);
+        }
+        let mut channel_groups: Vec<Vec<usize>> =
+            by_channel.into_values().filter(|g| g.len() > 1).collect();
+        channel_groups.sort_by_key(|g| g[0]);
+
+        for group in channel_groups {
+            let mut by_ver: HashMap<String, Vec<usize>> = HashMap::new();
+            let mut unversioned: Vec<usize> = Vec::new();
+            for idx in group {
+                if let Some(ver) = dsu.qualifiers_of(idx).explicit_version.clone() {
+                    by_ver.entry(ver).or_default().push(idx);
+                } else {
+                    unversioned.push(idx);
+                }
+            }
+
+            if by_ver.len() <= 1 {
+                // Unambiguous (0 or 1 explicit version in this channel, e.g. `Rufus` + `Rufus 4.5`).
+                let mut all: Vec<usize> =
+                    by_ver.into_values().flatten().chain(unversioned).collect();
+                all.sort_unstable();
+                if let Some(&anchor) = all.first() {
+                    for &other in &all[1..] {
+                        dsu.try_union_compatible(anchor, other);
+                    }
+                }
+                continue;
+            }
+
+            // Multiple side-by-side explicit versions exist (e.g. `Python 3.11` & `Python 3.12`):
+            // 1) Merge entries sharing the same explicit version.
+            let mut ver_anchors: HashMap<String, usize> = HashMap::new();
+            let mut ver_pairs: Vec<(String, Vec<usize>)> = by_ver.into_iter().collect();
+            ver_pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            for (ver, members) in ver_pairs {
+                let anchor = members[0];
+                for &other in &members[1..] {
+                    dsu.try_union_compatible(anchor, other);
+                }
+                ver_anchors.insert(ver, anchor);
+            }
+
+            // 2) Match unversioned entries ONLY when their `metadata_version` (`entry.version`)
+            //    unambiguously matches one of the explicit versions; otherwise keep ambiguous
+            //    unversioned entries separate so they never overwrite the wrong side-by-side version.
+            let mut ambiguous: Vec<usize> = Vec::new();
+            for idx in unversioned {
+                if let Some(meta_ver) = dsu.qualifiers_of(idx).metadata_version.clone()
+                    && let Some(&anchor) = ver_anchors.get(&meta_ver)
+                {
+                    dsu.try_union_compatible(anchor, idx);
+                } else {
+                    ambiguous.push(idx);
+                }
+            }
+            if let Some(&anchor) = ambiguous.first() {
+                for &other in &ambiguous[1..] {
+                    dsu.try_union_compatible(anchor, other);
+                }
             }
         }
     }
@@ -292,6 +353,11 @@ impl ClusterDsu {
             x = gp;
         }
         x
+    }
+
+    fn qualifiers_of(&mut self, x: usize) -> &EditionQualifiers {
+        let r = self.find(x);
+        &self.qualifiers[r]
     }
 
     fn union_unconditional(&mut self, a: usize, b: usize) {
@@ -500,11 +566,18 @@ mod tests {
             "Python 3.12 (64-bit)",
             r"C:\Python312\python.exe",
         );
-        let py_generic = mk(
+        let mut py_generic = mk(
             "scoop::python::python.exe",
             SourceKind::Scoop,
             "Python",
             r"C:\scoop\apps\python\current\python.exe",
+        );
+        py_generic.version = Some("3.12.4".into());
+        let py_ambiguous = mk(
+            "portable::r1::py/python.exe",
+            SourceKind::Portable,
+            "Python",
+            r"D:\Portable\Python\python.exe",
         );
 
         let fs_viewer = mk(
@@ -527,28 +600,66 @@ mod tests {
                 yt_pwa,
                 py311.clone(),
                 py312.clone(),
-                py_generic,
+                py_generic.clone(),
+                py_ambiguous.clone(),
                 fs_viewer,
                 fs_capture,
             ],
             DeduplicationPolicy::PortableFirst,
         );
-        // Chrome + Canary + YouTube PWA (3) + Python 3.11 & 3.12 (2; generic merges with 3.11 but NEVER bridges 3.11 & 3.12!) + 2 FastStone tools = 7
-        assert_eq!(res.entries.len(), 7);
+        // Chrome + Canary + YouTube PWA (3)
+        // + Python 3.11 (untouched!) + Python 3.12 (merged with Scoop 3.12.4 via metadata_version!)
+        // + ambiguous unversioned Portable Python (kept separate, never overwrites 3.11!)
+        // + 2 FastStone tools = 8
+        assert_eq!(res.entries.len(), 8);
         assert!(res.entries.iter().any(|e| e.name.contains("Canary")));
         assert!(res.entries.iter().any(|e| e.name == "YouTube"));
+        assert!(res.entries.iter().any(|e| e.id == py311.id));
+        assert!(res.entries.iter().any(|e| e.id == py_generic.id));
+        assert!(res.entries.iter().any(|e| e.id == py_ambiguous.id));
+        assert!(!res.entries.iter().any(|e| e.id == py312.id));
         assert!(
             res.entries
                 .iter()
                 .any(|e| e.name == "FastStone Image Viewer")
         );
         assert!(res.entries.iter().any(|e| e.name == "FastStone Capture"));
-        assert!(
-            res.entries
-                .iter()
-                .filter(|e| e.name.contains("Python"))
-                .count()
-                == 2
+    }
+
+    #[test]
+    fn registry_and_uwp_boilerplate_never_overwrite_winner_description() {
+        let mut portable = mk(
+            "portable::r1::wechat/wechat.exe",
+            SourceKind::Portable,
+            "WeChat",
+            r"D:\Portable\WeChat\WeChat.exe",
+        );
+        portable.description = "Portable app discovered in Apps".into();
+        let mut reg = mk(
+            "apppath::wechat.exe",
+            SourceKind::Installed,
+            "Wechat",
+            r"C:\Program Files\Tencent\WeChat\WeChat.exe",
+        );
+        reg.description = "Registered in Windows App Paths (WeChat.exe)".into();
+        let mut uwp = mk(
+            "uwp::tencent.wechat",
+            SourceKind::Uwp,
+            "微信",
+            r"shell:AppsFolder\Tencent.WeChat_8wekyb3d8bbwe!App",
+        );
+        uwp.description =
+            "Windows Store / MSIX packaged app (Tencent.WeChat_8wekyb3d8bbwe!App)".into();
+
+        let res = deduplicate_entries(
+            vec![portable.clone(), reg, uwp],
+            DeduplicationPolicy::PortableFirst,
+        );
+        assert_eq!(res.entries.len(), 1);
+        assert_eq!(res.entries[0].id, portable.id);
+        assert_eq!(
+            res.entries[0].description,
+            "Portable app discovered in Apps"
         );
     }
 

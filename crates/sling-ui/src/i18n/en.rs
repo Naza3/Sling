@@ -106,6 +106,10 @@ pub const EN: Strings = Strings {
     app_residency_ondemand_hint: "Zero background residency: exits immediately after launch or Esc.",
     app_language_heading: "Interface Language (Live, including System Tray menu)",
     app_language_hint: "Auto detects your Windows display locale; or pin Simplified Chinese / English.",
+    app_dedup_heading: "Duplicate App Deduplication (merges duplicates & keeps pins/history)",
+    app_dedup_portable_hint: "Recommended: keeps Portable when the same app exists in Start Menu & Portable (Portable > Scoop > Start Menu > Store).",
+    app_dedup_installed_hint: "Prefers installed entries (Start Menu > Store > Scoop > Portable) while fusing aliases for search.",
+    app_dedup_exact_hint: "Only collapses shortcuts pointing to the exact same executable path; copies in different folders both appear.",
 
     roots_heading: "Portable App Roots (or drag & drop folders onto Sling)",
     roots_empty: "No portable roots configured — enter a folder path below or drag & drop it here",

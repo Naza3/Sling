@@ -6,9 +6,12 @@ use gpui_kit::{
     div,
     prelude::FluentBuilder as _,
 };
-use sling_core::{AppId, SlingConfig, UiLanguage};
+use sling_core::{AppId, DeduplicationPolicy, SlingConfig, UiLanguage};
 
-use super::SettingsModalState;
+use super::{
+    SettingsModalState,
+    appearance::{option_chip, section_heading},
+};
 use crate::{
     i18n::strings,
     launcher::SlingLauncher,
@@ -204,6 +207,51 @@ pub(super) fn render_portable_roots_section(
                         ),
                 ),
         )
+}
+
+pub(super) fn render_deduplication_section(
+    policy: DeduplicationPolicy,
+    lang: UiLanguage,
+    p: &Palette,
+    cx: &mut Context<SlingLauncher>,
+) -> impl IntoElement {
+    let t = strings(lang);
+    let hint = match policy {
+        DeduplicationPolicy::PortableFirst => t.app_dedup_portable_hint,
+        DeduplicationPolicy::InstalledFirst => t.app_dedup_installed_hint,
+        DeduplicationPolicy::ExactPathOnly => t.app_dedup_exact_hint,
+    };
+    v_flex()
+        .gap(s(5.0))
+        .child(section_heading(t.app_dedup_heading, p))
+        .child(h_flex().flex_wrap().gap(s(5.0)).children(
+            DeduplicationPolicy::ALL.into_iter().map(|opt| {
+                let active = policy == opt;
+                option_chip(
+                    SharedString::from(dedup_dom_id(opt)),
+                    opt.label(lang),
+                    active,
+                    p,
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_deduplication_policy(opt, cx);
+                    }),
+                )
+            }),
+        ))
+        .child(
+            div()
+                .text_size(s(10.0))
+                .text_color(p.text_muted)
+                .child(hint),
+        )
+}
+
+fn dedup_dom_id(policy: DeduplicationPolicy) -> &'static str {
+    match policy {
+        DeduplicationPolicy::PortableFirst => "dedup-portable-first",
+        DeduplicationPolicy::InstalledFirst => "dedup-installed-first",
+        DeduplicationPolicy::ExactPathOnly => "dedup-exact-path",
+    }
 }
 
 pub(super) fn render_hidden_items_section(

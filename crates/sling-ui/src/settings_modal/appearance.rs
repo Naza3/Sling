@@ -302,7 +302,7 @@ pub fn render_appearance_section(
         )
 }
 
-fn section_heading(title: impl Into<SharedString>, p: &Palette) -> impl IntoElement {
+pub(super) fn section_heading(title: impl Into<SharedString>, p: &Palette) -> impl IntoElement {
     div()
         .text_size(s(11.0))
         .font_semibold()
@@ -310,7 +310,7 @@ fn section_heading(title: impl Into<SharedString>, p: &Palette) -> impl IntoElem
         .child(title.into())
 }
 
-fn option_chip(
+pub(super) fn option_chip(
     id: SharedString,
     label: impl Into<SharedString>,
     active: bool,

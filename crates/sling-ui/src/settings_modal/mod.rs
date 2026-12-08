@@ -16,8 +16,8 @@ use gpui_kit::{
     div, point, px, rgba,
 };
 use sling_core::{
-    AppId, BackdropStyle, LanguagePreference, LauncherLayoutMode, ResidencyMode, SlingConfig,
-    StorageMode, UiLanguage,
+    AppId, BackdropStyle, DeduplicationPolicy, LanguagePreference, LauncherLayoutMode,
+    ResidencyMode, SlingConfig, StorageMode, UiLanguage,
 };
 
 use self::{
@@ -25,7 +25,9 @@ use self::{
     ai_section::render_ai_section,
     appearance::render_appearance_section,
     footer::{render_hotkey_and_toggles_row, render_storage_footer_bar},
-    roots::{render_hidden_items_section, render_portable_roots_section},
+    roots::{
+        render_deduplication_section, render_hidden_items_section, render_portable_roots_section,
+    },
 };
 use crate::{
     i18n::strings,
@@ -74,6 +76,7 @@ pub struct SettingsModalProps<'a> {
     pub window_opacity_percent: u8,
     pub residency_mode: ResidencyMode,
     pub layout_mode: LauncherLayoutMode,
+    pub deduplication_policy: DeduplicationPolicy,
     pub language_pref: LanguagePreference,
     pub lang: UiLanguage,
     pub current_hotkey: &'a str,
@@ -248,6 +251,13 @@ pub fn render_settings_modal(
                                 ))
                                 .child(div().h(px(1.0)).w_full().bg(p.divider))
                                 .child(render_portable_roots_section(state, config, lang, p, cx))
+                                .child(div().h(px(1.0)).w_full().bg(p.divider))
+                                .child(render_deduplication_section(
+                                    props.deduplication_policy,
+                                    lang,
+                                    p,
+                                    cx,
+                                ))
                                 .child(div().h(px(1.0)).w_full().bg(p.divider))
                                 .child(render_hidden_items_section(hidden_items, lang, p, cx))
                                 .into_any_element(),

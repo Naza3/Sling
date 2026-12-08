@@ -28,8 +28,8 @@ use gpui_kit::{
     point, px,
 };
 use sling_core::{
-    AppExecutor, AppId, BackdropStyle, LanguagePreference, LauncherLayoutMode, ResidencyMode,
-    SlingConfig, ThemePreference, UiLanguage, ViewMode,
+    AppExecutor, AppId, BackdropStyle, DeduplicationPolicy, LanguagePreference, LauncherLayoutMode,
+    ResidencyMode, SlingConfig, ThemePreference, UiLanguage, ViewMode,
 };
 use sling_engine::{IndexSnapshot, SlingEngine};
 
@@ -92,6 +92,7 @@ pub struct SlingLauncher {
     window_opacity_percent: u8,
     residency_mode: ResidencyMode,
     layout_mode: LauncherLayoutMode,
+    deduplication_policy: DeduplicationPolicy,
     language_pref: LanguagePreference,
     lang: UiLanguage,
     current_hotkey: String,
@@ -255,6 +256,7 @@ impl SlingLauncher {
             ),
             residency_mode: cfg.residency_mode,
             layout_mode: cfg.layout_mode,
+            deduplication_policy: cfg.deduplication_policy,
             language_pref,
             lang,
             current_hotkey: cfg.hotkey.clone(),

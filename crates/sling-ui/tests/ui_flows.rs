@@ -1562,3 +1562,179 @@ fn hotkey_recorder_metadata_editor_and_cancelled_uninstall_reconcile_focus(
         "external uninstaller in OnDemand mode must keep HWND_TOPMOST suspended until Sling reactivates"
     );
 }
+
+struct DuplicateWeChatDiscoverer;
+
+impl AppDiscoverer for DuplicateWeChatDiscoverer {
+    fn source_name(&self) -> &'static str {
+        "dup-wechat"
+    }
+
+    fn discover(&self) -> SlingResult<Vec<AppEntry>> {
+        Ok(vec![
+            AppEntry {
+                id: AppId::new("lnk::wechat"),
+                name: "微信".into(),
+                subtitle: r"Start Menu · C:\Program Files\Tencent\WeChat\WeChat.exe".into(),
+                description: "Tencent WeChat desktop client".into(),
+                source: SourceKind::Installed,
+                target_path: PathBuf::from(r"C:\Program Files\Tencent\WeChat\WeChat.exe"),
+                working_dir: PathBuf::from(r"C:\Program Files\Tencent\WeChat"),
+                version: None,
+                category: Some("Installed".into()),
+                aliases: vec!["wechat".into()],
+                tags: vec!["installed".into(), "start-menu".into()],
+                icon_key: None,
+                usb_relative: false,
+                score: None,
+                resolved_target: None,
+                distinct_instance: false,
+            },
+            AppEntry {
+                id: AppId::new("portable::usb::wechat/wechat.exe"),
+                name: "WeChat".into(),
+                subtitle: r"D:\Portable\WeChat\WeChat.exe".into(),
+                description: "Portable WeChat".into(),
+                source: SourceKind::Portable,
+                target_path: PathBuf::from(r"D:\Portable\WeChat\WeChat.exe"),
+                working_dir: PathBuf::from(r"D:\Portable\WeChat"),
+                version: Some("3.9.10".into()),
+                category: Some("Portable".into()),
+                aliases: Vec::new(),
+                tags: vec!["portable".into()],
+                icon_key: None,
+                usb_relative: true,
+                score: None,
+                resolved_target: None,
+                distinct_instance: false,
+            },
+        ])
+    }
+}
+
+#[gpui_kit::test]
+fn deduplication_policy_selector_persists_triggers_rescan_and_collapses_live_duplicates(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = StoragePaths::from_root(StorageMode::Portable, tmp.path().join("data"));
+    let engine = Arc::new(SlingEngine::bootstrap(paths.clone()).unwrap());
+    engine.refresh_from(&[&DuplicateWeChatDiscoverer]).unwrap();
+
+    let executor = Arc::new(RecordingExecutor::default());
+    let rescan_calls = Arc::new(AtomicUsize::new(0));
+    let rescan_flag = Arc::clone(&rescan_calls);
+    let callbacks = LauncherCallbacks {
+        on_rescan: Arc::new(move || {
+            rescan_flag.fetch_add(1, Ordering::SeqCst);
+        }),
+        ..LauncherCallbacks::default()
+    };
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        callbacks,
+    );
+
+    // 1. Default PortableFirst shows 1 deduplicated WeChat (Portable winner) searchable by `wx`.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            launcher.read(cx).deduplication_policy(),
+            sling_core::DeduplicationPolicy::PortableFirst
+        );
+        window.input("wx", cx);
+        window.render_frame(cx);
+        let non_cmd_hits: Vec<_> = engine
+            .search("wx")
+            .into_iter()
+            .filter(|h| !h.app_id.as_str().starts_with("cmd::"))
+            .collect();
+        assert_eq!(non_cmd_hits.len(), 1);
+        assert_eq!(
+            non_cmd_hits[0].app_id.as_str(),
+            "portable::usb::wechat/wechat.exe"
+        );
+        assert_eq!(
+            engine
+                .snapshot()
+                .entries
+                .iter()
+                .filter(|e| e.entry.source != SourceKind::Command)
+                .count(),
+            1
+        );
+
+        // 2. Open Settings at Portable Roots and scroll down to reveal Deduplication Policy.
+        window.press("escape", cx);
+        launcher.update(cx, |l, cx| l.open_settings_at_roots(window, cx));
+        window.render_frame(cx);
+        window.scroll(
+            "settings-scroll-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-220.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.try_find("dedup-portable-first").is_some());
+        assert!(window.try_find("dedup-installed-first").is_some());
+        assert!(window.try_find("dedup-exact-path").is_some());
+
+        // Switch to InstalledFirst -> triggers rescan & updates in-memory policy immediately.
+        window.click("dedup-installed-first", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            launcher.read(cx).deduplication_policy(),
+            sling_core::DeduplicationPolicy::InstalledFirst
+        );
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+    assert_eq!(rescan_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        sling_core::SlingConfig::load_or_default(&paths.config_file)
+            .unwrap()
+            .deduplication_policy,
+        sling_core::DeduplicationPolicy::InstalledFirst
+    );
+
+    // Apply refreshed snapshot and confirm Start Menu now wins, then switch to ExactPathOnly.
+    let snap_inst = engine.refresh_from(&[&DuplicateWeChatDiscoverer]).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.apply_snapshot(snap_inst, cx));
+        window.render_frame(cx);
+        let hits = engine.search("wechat");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].app_id.as_str(), "lnk::wechat");
+
+        window.click("dedup-exact-path", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            launcher.read(cx).deduplication_policy(),
+            sling_core::DeduplicationPolicy::ExactPathOnly
+        );
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+    assert_eq!(rescan_calls.load(Ordering::SeqCst), 2);
+    let snap_exact = engine.refresh_from(&[&DuplicateWeChatDiscoverer]).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.apply_snapshot(snap_exact, cx));
+        window.render_frame(cx);
+        assert_eq!(engine.search("wechat").len(), 2);
+
+        // Switching back to PortableFirst collapses duplicates again.
+        window.click("dedup-portable-first", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            launcher.read(cx).deduplication_policy(),
+            sling_core::DeduplicationPolicy::PortableFirst
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(rescan_calls.load(Ordering::SeqCst), 3);
+}

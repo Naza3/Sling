@@ -1,6 +1,7 @@
 use gpui_kit::{Context, Window};
 use sling_core::{
-    BackdropStyle, LanguagePreference, LauncherLayoutMode, ResidencyMode, SlingConfig, UiLanguage,
+    BackdropStyle, DeduplicationPolicy, LanguagePreference, LauncherLayoutMode, ResidencyMode,
+    SlingConfig, UiLanguage,
 };
 
 use super::{SlingLauncher, project_items};
@@ -36,6 +37,10 @@ impl SlingLauncher {
 
     pub fn layout_mode(&self) -> LauncherLayoutMode {
         self.layout_mode
+    }
+
+    pub fn deduplication_policy(&self) -> DeduplicationPolicy {
+        self.deduplication_policy
     }
 
     pub fn language_preference(&self) -> LanguagePreference {
@@ -282,6 +287,35 @@ impl SlingLauncher {
             match next_lang {
                 UiLanguage::ZhCn => format!("界面语言已切换为 {}", pref.label(next_lang)),
                 UiLanguage::EnUs => format!("Language switched to {}", pref.label(next_lang)),
+            }
+            .into(),
+            true,
+        ));
+        cx.notify();
+    }
+
+    /// Switches cross-source duplicate collapsing policy, persists to config.toml,
+    /// and triggers a background rescan so the live list updates immediately.
+    pub fn set_deduplication_policy(
+        &mut self,
+        policy: DeduplicationPolicy,
+        cx: &mut Context<Self>,
+    ) {
+        if self.deduplication_policy == policy {
+            return;
+        }
+        self.deduplication_policy = policy;
+        self.persist_config_change(|c| c.deduplication_policy = policy, cx);
+        self.is_scanning = true;
+        (self.callbacks.on_rescan)();
+        self.status_toast = Some((
+            match self.lang {
+                UiLanguage::ZhCn => {
+                    format!("重复程序去重已切换为 {}，正在重新索引...", policy.label(self.lang))
+                }
+                UiLanguage::EnUs => {
+                    format!("Deduplication set to {}, rescanning...", policy.label(self.lang))
+                }
             }
             .into(),
             true,

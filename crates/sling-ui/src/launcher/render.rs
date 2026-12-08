@@ -421,6 +421,7 @@ impl Render for SlingLauncher {
                     window_opacity_percent: self.window_opacity_percent,
                     residency_mode: self.residency_mode,
                     layout_mode: self.layout_mode,
+                    deduplication_policy: self.deduplication_policy,
                     language_pref: self.language_pref,
                     lang: self.lang,
                     current_hotkey: &self.current_hotkey,

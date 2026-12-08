@@ -114,6 +114,10 @@ pub struct Strings {
     pub app_residency_ondemand_hint: &'static str,
     pub app_language_heading: &'static str,
     pub app_language_hint: &'static str,
+    pub app_dedup_heading: &'static str,
+    pub app_dedup_portable_hint: &'static str,
+    pub app_dedup_installed_hint: &'static str,
+    pub app_dedup_exact_hint: &'static str,
 
     pub roots_heading: &'static str,
     pub roots_empty: &'static str,

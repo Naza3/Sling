@@ -106,6 +106,10 @@ pub const ZH: Strings = Strings {
     app_residency_ondemand_hint: "零后台驻留：启动程序或按 Esc 失焦后自动退出进程。",
     app_language_heading: "界面语言（实时生效，含系统托盘菜单）",
     app_language_hint: "跟随系统将自动检测 Windows 区域设置，也可手动固定中/英文界面。",
+    app_dedup_heading: "重复程序去重策略（自动合并并无损保留置顶与使用记录）",
+    app_dedup_portable_hint: "推荐：同名程序同时存在于便携包与开始菜单时仅显示便携版（便携 > Scoop > 开始菜单 > 商店）。",
+    app_dedup_installed_hint: "优先保留已安装版本（开始菜单 > 商店 > Scoop > 便携），并自动融合中英文别名检索。",
+    app_dedup_exact_hint: "仅合并指向完全相同物理可执行文件的快捷方式，不同目录中的便携版与安装版将同时显示。",
 
     roots_heading: "便携软件根目录（也可直接将文件夹拖入主窗口）",
     roots_empty: "尚未配置便携根目录 — 在下方输入路径或直接拖拽目录即可收录",

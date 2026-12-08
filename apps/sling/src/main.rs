@@ -80,6 +80,7 @@ fn main() {
         .start_watcher(platform.watched_system_dirs(), move || {
             watcher_signal.trigger();
         })
+        .inspect_err(|err| log_warn(&format!("failed to start directory watcher: {err}")))
         .ok()
         .map(Arc::new);
 
@@ -97,6 +98,11 @@ fn main() {
             shell_queue_tx.push(cmd);
         },
     )
+    .inspect_err(|err| {
+        log_error(&format!(
+            "failed to start WinShellHost (global hotkey/tray): {err}"
+        ));
+    })
     .ok()
     .map(Arc::new);
 

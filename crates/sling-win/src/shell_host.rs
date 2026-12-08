@@ -284,12 +284,16 @@ fn run_shell_loop(state: Arc<ShellThreadState>, ready_tx: mpsc::Sender<Result<is
         let initial_label = {
             let active = state.active_hotkey.lock();
             if let Some((hk, ref label)) = *active {
-                let _ = RegisterHotKey(
+                if let Err(err) = RegisterHotKey(
                     Some(hwnd),
                     HOTKEY_ID,
                     HOT_KEY_MODIFIERS(hk.modifiers),
                     hk.vk,
-                );
+                ) {
+                    sling_core::log_warn(&format!(
+                        "failed to register initial global hotkey '{label}' (possibly in use): {err}"
+                    ));
+                }
                 label.clone()
             } else {
                 "Alt+Space".to_string()

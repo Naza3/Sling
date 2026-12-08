@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Web Search Prefixes, Direct URLs & Actionable Provider Cards (M6.1)**: Extended `ProviderResult` with `ProviderAction::{Copy, OpenUrl, OpenPath}`, added live-configurable `WebSearchProvider` (`g` / `bd` / `bi` / `gh` / `b` / `zh` / `cr` defaults + direct `http(s)://` URL detection with strict scheme/host guards), and unified keyboard navigation (`↑`/`↓`, `Enter`, `Ctrl+Shift+C`) across provider cards and app rows.
+- **Asynchronous Raw Input Double-Tap Wake (M6.2)**: Added optional `DoubleTapModifier` (`Off / Ctrl / Alt / Shift`) backed by zero-lag Win32 Raw Input (`RIDEV_INPUTSINK` registered only when enabled; `RIDEV_REMOVE` when off) and a pure-Rust `DoubleTapDetector` state machine guarding auto-repeat, `Ctrl+C`, `Alt+Shift`, `AltGr`, fast `Ctrl+Click`, UAC-swallowed key-ups, and sleep resume (`WM_POWERBROADCAST`).
+- **Zero-DLL Pure-Win32 Everything File Search (M6.3)**: Implemented native `WM_COPYDATA` Everything IPC (`QUERY2W` with distinct-token `QUERYW` fallback across Everything 1.4 & 1.5a) behind a 45 ms debounced non-blocking background worker triggered by `<prefix> <query>` (default `f `), supporting `↑`/`↓` navigation, `Enter` open, `Ctrl+O` Explorer reveal, and `Ctrl+Shift+C` path copy.
+- **Settings Extensions Tab & Deduplication Merge Audit (M6.4)**: Added `SettingsTab::Extensions` (`Everything` toggle/prefix + Web Shortcut add/toggle/delete/reset with collision warnings) and surfaced live `IndexSnapshot.dedup_merges` audit rows under Settings → Deduplication Policy, verified across **153 passing automated tests** (18 headless GPUI UI flow tests).
+
+### Fixed
+- **Eliminated Duplicate `Enter` Activation**: Removed redundant `InputEvent::PressEnter` handling in `SlingLauncher` so pressing `Enter` in search dispatches `ConfirmItem` exactly once.
+- **Guarded Empty Actions Popover & Grid/File-Search Transitions**: Prevented `Ctrl+K` / footer Actions button from sticking invisible state on Web/File/Calc results, and scoped active Everything file search strictly to `ViewMode::SearchList`.
+
 ## [0.1.0] - 2026-12-08
 
 ### Added

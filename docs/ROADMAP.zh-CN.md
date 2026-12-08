@@ -85,3 +85,21 @@
 ### Milestone 5 自动化验收汇总
 - `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（**0 条模块化软告警**、Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、`cargo fmt`、`clippy -D warnings` 全绿）。
 - `cargo test --workspace`：**138 项全通过 / 0 失败**（`core` 17、`portable` 16、`search` 14、`win` 40、`engine` 28、`ui` 8 单元 + 15 无头 GPUI 集成测试）。
+
+## Milestone 6 — 网页直达前缀、双击修饰键、免 DLL Everything 文件检索与去重审计（`[已完成]` · `v0.2.0` 路线）
+- [x] **M6.1 — 网页直达、自定义搜索前缀与可执行 `ResultProvider` 卡片**：
+  - 在 `sling-core` 为 `ProviderResult` 扩展 `ProviderAction::{Copy, OpenUrl, OpenPath}`，实现 RFC 3986 百分号编码、严格 `http(s)://` 安全网址校验（`is_safe_web_url`，拒收首尾空白、空主机与非 HTTP 协议）、强类型 `WebShortcutError` 及 `SlingConfig.web_shortcuts`（默认 `g` / `bd` / `bi` / `gh` / `b` / `zh` / `cr`）。
+  - 在 `sling-engine` 实现共享实时配置的 `WebSearchProvider`（零重启生效），并在 `sling-ui` 打通顶部扩展卡片与列表的统一键盘导航（`↑`/`↓`、`Enter`、`Ctrl+Shift+C`），同时根治 `InputEvent::PressEnter` 与 `ConfirmItem` 双重触发 `Enter` 的潜伏缺陷。
+- [x] **M6.2 — 异步 Win32 Raw Input 双击修饰键全局唤起**：
+  - 在 `sling-core::double_tap` 实现纯 Rust `DoubleTapModifier`（`关闭 / 双击 Ctrl / 双击 Alt / 双击 Shift`）与确定性 `DoubleTapDetector` 状态机，精准拒绝长按自动连发、`Ctrl+C`、`Alt+Shift` 切换输入法、`AltGr`、极速 `Ctrl+点击` 与三击双触发，并内置 `1500 ms` UAC/锁屏丢抬起自愈与 `WM_POWERBROADCAST` 休眠复位。
+  - 在 `sling-win::shell_host::raw_input` 采用零堆分配栈缓冲 `WM_INPUT`（仅启用时注册 `RIDEV_INPUTSINK`，关闭时 `RIDEV_REMOVE` 保持零后台消息唤醒），支持在设置页实时热切换。
+- [x] **M6.3 — 免 DLL 原生 Win32 Everything 全盘文件秒搜（`WM_COPYDATA`）**：
+  - 在 `crates/sling-win/src/everything/{mod,protocol}.rs` 实现零第三方 DLL 的纯 Win32 `EverythingClient`，支持 Everything IPC v2（`QUERY2W`）与自动 v1（`QUERYW`）降级，兼容 Everything 1.4 与 1.5 Alpha（`EVERYTHING_TASKBAR_NOTIFICATION_(1.5a)`），配备 UIPI 消息放行、`ReplyWindowGuard`（`Box<RefCell<ReplySlot>>` 防释放序 UAF 与重入 UB）、非死锁 `SMTO_ABORTIFHUNG` 与全量边界/条数上限校验。
+  - 在 `sling-ui::launcher::file_search_{ops,view}` 实现 `45 ms` 防抖的非阻塞后台查询（默认输入 `f 关键词` 触发），支持 `↑`/`↓` 选择、`Enter` 打开、`Ctrl+O` 资源管理器定位、`Ctrl+Shift+C` 复制路径及未运行友好提示。
+- [x] **M6.4 — 设置页「扩展与检索」标签页与跨来源去重透明审计**：
+  - 在设置弹窗新增第 4 个标签页 `SettingsTab::Extensions`（通过 `22 px` 最大字号防溢出校验并纳入 `FocusDomain` 单一焦点管理），支持 Everything 开关/触发前缀配置、网页前缀增删启停/恢复默认与同名冲突提醒。
+  - 在 `IndexSnapshot.dedup_merges` 中原子发布（`store.lock()` 内）最近一次扫描的跨来源合并记录（`DedupMergeRecord`），在设置页去重策略下方直观展示 `胜出者 (来源) ← 合并项 (来源)` 审计明细。
+
+### Milestone 6 自动化验收汇总
+- `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（**0 条模块化软告警**、Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、`cargo fmt`、`clippy -D warnings` 全绿）。
+- `cargo test --workspace`：**153 项全通过 / 0 失败**（`core` 24、`portable` 16、`search` 14、`win` 44、`engine` 29、`ui` 8 单元 + 18 无头 GPUI 集成测试）。

@@ -85,3 +85,21 @@ Each milestone is independently buildable, testable (`cargo test --workspace`), 
 ### Milestone 5 Automated Verification Summary
 - `pwsh -File scripts/check-guardrails.ps1`: **ALL SLING GUARDRAILS PASSED** (**0 modularity warnings**, Workspace DAG, `unsafe` isolated to `sling-win` with `undocumented_unsafe_blocks = "deny"`, `cargo fmt`, `clippy -D warnings`).
 - `cargo test --workspace`: **138 passed / 0 failed** (`core` 17, `portable` 16, `search` 14, `win` 40, `engine` 28, `ui` 8 unit + 15 headless GPUI integration tests).
+
+## Milestone 6 — Web Search, Double-Tap Wake, Zero-DLL Everything IPC & Dedup Audit (`[Done]` · `v0.2.0` Track)
+- [x] **M6.1 — Web Search Shortcuts, Direct URLs & Actionable `ResultProvider` Cards**:
+  - Added `ProviderAction::{Copy, OpenUrl, OpenPath}` to `ProviderResult` in `sling-core`, plus RFC 3986 percent-encoding, strict `http(s)://` URL safety validation (`is_safe_web_url`, rejecting untrimmed whitespace, empty hosts, and non-HTTP schemes), typed `WebShortcutError`, and `SlingConfig.web_shortcuts` (default `g` / `bd` / `bi` / `gh` / `b` / `zh` / `cr`).
+  - Implemented live-config `WebSearchProvider` in `sling-engine` (`Arc<RwLock<SlingConfig>>` with zero re-registration) and unified keyboard navigation (`↑`/`↓`, `Enter`, `Ctrl+Shift+C`) across provider cards and app rows in `sling-ui`, eliminating a pre-existing double-`Enter` launch path (`InputEvent::PressEnter` vs. `ConfirmItem`).
+- [x] **M6.2 — Asynchronous Win32 Raw Input Double-Tap Modifier Wake**:
+  - Added pure-Rust `DoubleTapModifier` (`Disabled` / `Ctrl` / `Alt` / `Shift`) and deterministic `DoubleTapDetector` state machine in `sling-core::double_tap` rejecting key auto-repeat, `Ctrl+C`, `Alt+Shift`, `AltGr`, fast `Ctrl+Click`, and triple-tap double-fires while recovering cleanly from UAC/sleep-swallowed key-ups (`1500 ms` invalidation timeout + `WM_POWERBROADCAST`).
+  - Integrated zero-allocation stack-buffered `WM_INPUT` (`RIDEV_INPUTSINK` registered strictly when enabled, `RIDEV_REMOVE` when off for zero idle wakeups) in `sling-win::shell_host::raw_input` with live hot-switching in Settings → General.
+- [x] **M6.3 — Zero-DLL Pure-Win32 Everything Instant File Search (`WM_COPYDATA`)**:
+  - Built pure-Win32 `EverythingClient` (`crates/sling-win/src/everything/{mod,protocol}.rs`) speaking official Everything IPC v2 (`EVERYTHING_IPC_COPYDATA_QUERY2W`) with automatic v1 (`QUERYW`) fallback, supporting both Everything 1.4 (`EVERYTHING_TASKBAR_NOTIFICATION`) and Everything 1.5a (`EVERYTHING_TASKBAR_NOTIFICATION_(1.5a)`), UIPI `ChangeWindowMessageFilterEx`, `ReplyWindowGuard` (`Box<RefCell<ReplySlot>>`), non-deadlocking `SMTO_ABORTIFHUNG`, and fully bounds/count-capped safe decoders.
+  - Wired debounced (`45 ms`) non-blocking background worker in `sling-ui::launcher::file_search_{ops,view}` triggered by `<prefix> <query>` (default `f `), supporting `↑`/`↓` selection, `Enter` open, `Ctrl+O` Explorer reveal, `Ctrl+Shift+C` path copy, and graceful unavailable notice.
+- [x] **M6.4 — Settings Extensions Tab & Transparent Cross-Source Dedup Audit**:
+  - Added 4th Settings tab (`SettingsTab::Extensions` — responsive at `12–22 px` font size with `FocusDomain` reconciliation) to toggle/edit Everything trigger prefix and manage/add/toggle/delete/reset Web Search prefixes with prefix-collision notices.
+  - Surfaced `DedupMergeRecord` in `IndexSnapshot.dedup_merges` (published atomically inside `store.lock()`) and rendered a live scrollable audit list (`settings-dedup-merges`) under Settings → Deduplication Policy.
+
+### Milestone 6 Automated Verification Summary
+- `pwsh -File scripts/check-guardrails.ps1`: **ALL SLING GUARDRAILS PASSED** (**0 modularity warnings**, strict Workspace DAG, `unsafe` isolated to `sling-win` with `undocumented_unsafe_blocks = "deny"`, `cargo fmt`, `clippy -D warnings`).
+- `cargo test --workspace`: **153 passed / 0 failed** (`core` 24, `portable` 16, `search` 14, `win` 44, `engine` 29, `ui` 8 unit + 18 headless GPUI integration tests).

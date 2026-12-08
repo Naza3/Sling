@@ -32,8 +32,8 @@
 - **U 盘换盘符不丢数据**：基于 Windows 磁盘卷序列号（Volume Serial）+ 规范化相对路径生成稳定 `AppId`，便携盘换盘符后置顶、别名、分类与使用热度自动重绑定。
 - **便携安全启动**：默认将工作目录（`CWD`）绑定至目标 `.exe` 所在目录（除非用户或 `.lnk` 显式覆盖），支持 `Ctrl+Shift+Enter` 管理员提权（`runas`）。
 - **双形态布局 & 便携分类网格**：支持 **详情模式**（最近常用置顶 + 右侧检视栏）、**Raycast 风格简洁单栏**，以及 **便携分类网格抽屉（`Ctrl+G`）**（支持拖入 `.exe` 或目录一键收录）。
-- **中文拼音 & 功能搜索**：支持全拼、首字母、多音字（如 `wyy` → 网易云音乐、`suoping` → 锁定屏幕）、即时计算器（`128 * 4`），以及隐私优先的“内置离线词库 + 可选 OpenAI 兼容 API”功能标签检索。
-- **真 Win10 / Win11 原生毛玻璃与浮窗体验**：支持 Acrylic / Mica / MicaAlt / Blur / Solid 材质与 `10%–100%` 连续透明度调节、`75%–150%` 矢量缩放、`12–22 px` 独立字号、不进任务栏/不污染 `Alt+Tab` 的标准浮窗（`WS_EX_TOOLWINDOW`），以及鼠标按下即录制的全局热键。
+- **中文拼音、网页直达与免 DLL Everything 文件秒搜**：支持全拼、首字母、多音字（如 `wyy` → 网易云音乐、`suoping` → 锁定屏幕）、即时计算器（`128 * 4`）、可自定义网页搜索前缀（`g`/`gh`/`bd`/`bi`/`b`/`zh`/`cr`）与 `https://` 网址直达、零第三方 DLL 原生 Everything IPC 全盘文件检索（`f 关键词`，兼容 1.4 / 1.5a），以及隐私优先的离线词库 + 可选 OpenAI 兼容 AI 功能检索。
+- **真 Win10 / Win11 原生毛玻璃与浮窗体验**：支持 Acrylic / Mica / MicaAlt / Blur / Solid 材质与 `10%–100%` 连续透明度调节、`75%–150%` 矢量缩放、`12–22 px` 独立字号、不进任务栏/不污染 `Alt+Tab` 的标准浮窗（`WS_EX_TOOLWINDOW`）、鼠标按下即录制的全局热键，以及可选异步 Raw Input 双击 `Ctrl`/`Alt`/`Shift` 快捷唤起。
 - **双语界面与本地诊断**：支持 `跟随系统 / 简体中文 / English` 实时热切换（自动探测 Windows 区域设置并同步系统托盘菜单），内置有界滚动日志与崩溃捕获（`logs/sling.log`），设置页内置「关于与诊断」可一键打开数据/日志目录并复制脱敏诊断报告。
 - **5A 自身便携模式**：在 `sling.exe` 同级目录新建空白 `portable` 文件或 `data/` 目录，所有配置、数据库、图标缓存与滚动日志即完全自包含；否则默认存放在 `%LOCALAPPDATA%\Sling`。
 
@@ -48,7 +48,7 @@
 | **UWP / MSIX** | `shell:AppsFolder`（`IShellItem`） | 完整支持微软商店与现代打包应用 |
 | **Scoop** | `apps/` & `shims/` + `manifest.json` | 支持用户级与全局 Scoop 安装 |
 | **注册表 `App Paths`** | `HKLM` / `HKCU` App Paths | 覆盖传统 Win32 注册程序 |
-| **内置微命令** | `ResultProvider` Trait | 即时计算器、系统命令（锁屏/休眠/重启资源管理器/清空回收站）、重建索引 |
+| **内置扩展与检索** | `ResultProvider` & Everything IPC | 即时计算器、可配置网页前缀（`g`/`gh`/`bd`…）、`http(s)://` 网址直达、免 DLL Everything 文件检索（`f `）与系统命令 |
 
 ---
 

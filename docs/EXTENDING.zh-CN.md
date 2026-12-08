@@ -11,12 +11,21 @@ Sling 坚持轻量克制的核心定位，同时通过 [`ResultProvider`](../cra
 接口定义位于 `crates/sling-core/src/traits.rs`：
 
 ```rust
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ProviderAction {
+    #[default]
+    Copy,
+    OpenUrl(String),
+    OpenPath(PathBuf),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProviderResult {
     pub id: String,
     pub title: String,
     pub subtitle: String,
     pub copy_text: Option<String>,
+    pub action: ProviderAction,
 }
 
 pub trait ResultProvider: Send + Sync {
@@ -33,73 +42,59 @@ pub trait ResultProvider: Send + Sync {
 
 ---
 
-## 2. 最小示例：网页快捷搜索前缀 Provider
+## 2. 最小示例：自定义网页快捷搜索前缀 Provider
 
-例如让输入 `gh rust gpui` 时即时返回 GitHub 搜索条目：
+> 内置常用网页快捷搜索（`g`、`bd`、`bi`、`gh`、`b`、`zh`、`cr`）与 `http(s)://` 网址直达已由 `WebSearchProvider`（`crates/sling-engine/src/web_provider.rs`）内置支持，并可在 **设置 → 扩展与搜索** 中直接管理。
+
+例如让输入 `wiki rust` 时即时返回可直接用默认浏览器打开的维基百科搜索卡片（`ProviderAction::OpenUrl`）：
 
 ```rust
-use sling_core::{ProviderResult, ResultProvider};
+use sling_core::{percent_encode_query, ProviderResult, ResultProvider};
 
 #[derive(Clone, Debug, Default)]
-pub struct WebSearchProvider;
+pub struct WikiSearchProvider;
 
-impl ResultProvider for WebSearchProvider {
+impl ResultProvider for WikiSearchProvider {
     fn name(&self) -> &'static str {
-        "web-search"
+        "wiki-search"
     }
 
     fn query(&self, input: &str) -> Vec<ProviderResult> {
         let trimmed = input.trim();
-        let Some(term) = trimmed.strip_prefix("gh ").map(str::trim) else {
+        let Some(term) = trimmed.strip_prefix("wiki ").map(str::trim) else {
             return Vec::new();
         };
         if term.is_empty() {
             return Vec::new();
         }
         let encoded = percent_encode_query(term);
-        let url = format!("https://github.com/search?q={encoded}");
-        vec![ProviderResult {
-            id: "web::github".into(),
-            title: format!("Search GitHub for \"{term}\""),
-            subtitle: url.clone(),
-            copy_text: Some(url),
-        }]
+        let url = format!("https://en.wikipedia.org/wiki/Special:Search?search={encoded}");
+        vec![ProviderResult::open_url(
+            "wiki::search",
+            format!("Search Wikipedia for \"{term}\""),
+            url.clone(),
+            url,
+        )]
     }
-}
-
-fn percent_encode_query(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for byte in raw.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char);
-            }
-            b' ' => out.push('+'),
-            _ => {
-                use std::fmt::Write as _;
-                let _ = write!(out, "%{byte:02X}");
-            }
-        }
-    }
-    out
 }
 ```
 
-### 两种推荐集成模式
+### 三种推荐集成模式
 
 | 模式 | 适用场景 | 仓库内参考实现 |
 | :--- | :--- | :--- |
-| **动态 `ResultProvider::query`** | 根据实时输入即时计算的结果（算式、前缀直达、单位换算） | `CalculatorProvider`（`crates/sling-engine/src/providers.rs`） |
+| **动态 `ResultProvider::query`** | 根据实时输入即时计算并可触发动作的卡片（`Copy` / `OpenUrl` / `OpenPath`） | `CalculatorProvider`（`crates/sling-engine/src/providers.rs`）、`WebSearchProvider`（`crates/sling-engine/src/web_provider.rs`） |
 | **索引化 `SourceKind::Command` 目录** | 需要享受模糊/拼音搜索、Frecency 排序与右侧详情栏展示的命令 | `SystemCommandProvider::catalog_entries()`（`crates/sling-engine/src/providers.rs`） |
+| **异步平台后端 Trait** | 涉及进程间通信或外部检索、必须在后台线程防抖执行的能力 | `FileSearchBackend` / `EverythingClient`（`crates/sling-win/src/everything/`） |
 
 ---
 
 ## 3. 接入与验收清单
 
 1. **实现并注册 Provider**：
-   - 将纯 Rust Provider 实现放在 `crates/sling-engine/src/providers.rs`（或拆分为 `providers/` 子模块，保持所有生产文件 `<= 450` 行）。
-   - 启动时通过 `engine.register_provider(Arc::new(WebSearchProvider))` 注册（按 `ResultProvider::name()` 幂等替换，支持 `engine.unregister_provider(name)` 动态卸载，读路径采用零堆分配 `Arc<[Arc<dyn ResultProvider>]>` 不可变切片快照）。
-   - 注册后的自定义 Provider 会自动经 `engine.query_custom_providers(query)` 渲染为列表顶部交互卡片（`provider-card-<id>`），点击或回车即可复制 `copy_text` 并弹出双语反馈提示。
+   - 将纯 Rust Provider 实现放在 `crates/sling-engine/src/providers.rs`（或独立模块如 `web_provider.rs`，保持所有生产文件 `<= 450` 行）。
+   - 启动时通过 `engine.register_provider(Arc::new(WikiSearchProvider))` 注册（按 `ResultProvider::name()` 幂等替换，支持 `engine.unregister_provider(name)` 动态卸载，读路径采用零堆分配 `Arc<[Arc<dyn ResultProvider>]>` 不可变切片快照）。
+   - 注册后的自定义 Provider 会自动经 `engine.query_custom_providers(query)` 渲染为列表顶部交互卡片（`provider-card-<id>`），并与下方应用列表共享统一 `↑`/`↓` 键盘焦点。点击或回车会自动执行 `ProviderAction::Copy`（复制 `copy_text`）、`ProviderAction::OpenUrl`（经 `is_safe_web_url` 校验后浏览器直达）或 `ProviderAction::OpenPath`（经 `is_safe_local_file_path` 校验后打开本地路径）并给出双语状态反馈。
 2. **补齐双语词条**：在 `crates/sling-ui/src/i18n/`（`mod.rs`、`zh.rs`、`en.rs` 或 `commands.rs`）中同步补充中文与英文文案。
 3. **补充纯核心单测**：在 `crates/sling-engine` 覆盖前缀边界、空输入与异常输入。
 4. **补充无头 UI 集成测试**：在 `crates/sling-ui/tests/ui_flows.rs` 验证键盘唤起、`Esc` 返回及中英双语切换表现。

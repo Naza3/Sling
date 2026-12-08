@@ -12,6 +12,9 @@ use crate::{
 /// Maximum active log file size before rotating `sling.log` -> `sling.log.1` (512 KiB).
 pub const MAX_LOG_BYTES: u64 = 512 * 1024;
 
+/// Maximum UTF-8 byte length of a single formatted log message payload (16 KiB).
+pub const MAX_LOG_MESSAGE_BYTES: usize = 16 * 1024;
+
 static GLOBAL_LOGGER: OnceLock<RollingFileLogger> = OnceLock::new();
 static PANIC_HOOK_ONCE: Once = Once::new();
 
@@ -46,10 +49,12 @@ impl RollingFileLogger {
         self.path.with_file_name(name)
     }
 
-    /// Formats and appends a timestamped log line, rotating the log file if it exceeds `max_bytes`.
+    /// Formats and appends a timestamped single-line log record, rotating `sling.log` ->
+    /// `sling.log.1` when exceeding `max_bytes`. If rotation fails (e.g. `.1` locked by an
+    /// external viewer on Windows), truncates the active file so disk usage stays strictly bounded.
     pub fn write_line(&self, level: &str, message: &str) {
         let ts = format_utc_timestamp(SystemTime::now());
-        let sanitized = message.replace('\r', "");
+        let sanitized = sanitize_log_message(message, MAX_LOG_MESSAGE_BYTES);
         let line = format!("[{ts}] [{level}] {sanitized}\n");
 
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -58,20 +63,38 @@ impl RollingFileLogger {
         }
 
         let current_len = fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+        let mut truncate_active = false;
         if current_len > 0 && current_len.saturating_add(line.len() as u64) > self.max_bytes {
             let backup = self.backup_path();
             let _ = fs::remove_file(&backup);
-            let _ = fs::rename(&self.path, &backup);
+            if fs::rename(&self.path, &backup).is_err() {
+                truncate_active = true;
+            }
         }
 
-        if let Ok(mut file) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-        {
+        let mut opts = OpenOptions::new();
+        opts.create(true);
+        if truncate_active {
+            opts.write(true).truncate(true);
+        } else {
+            opts.append(true);
+        }
+        if let Ok(mut file) = opts.open(&self.path) {
             let _ = file.write_all(line.as_bytes());
         }
     }
+}
+
+fn sanitize_log_message(message: &str, max_bytes: usize) -> String {
+    let single_line = message.replace("\r\n", " | ").replace(['\r', '\n'], " | ");
+    if single_line.len() <= max_bytes {
+        return single_line;
+    }
+    let mut end = max_bytes.saturating_sub(16);
+    while end > 0 && !single_line.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...(truncated)", &single_line[..end])
 }
 
 /// Initializes the process-wide rolling file logger (safe to call multiple times; first wins).
@@ -257,6 +280,54 @@ mod tests {
         );
         let active_text = fs::read_to_string(&log_path).unwrap();
         assert!(active_text.contains("startup-event-29"));
+    }
+
+    #[test]
+    fn rolling_logger_sanitizes_newlines_and_caps_huge_messages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_path = tmp.path().join("sling.log");
+        let logger = RollingFileLogger::new(log_path.clone());
+
+        logger.write_line("WARN", "line1\r\nline2\nline3");
+        let huge = "中".repeat(8_000);
+        logger.write_line("PANIC", &huge);
+
+        let content = fs::read_to_string(&log_path).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(
+            lines.len(),
+            2,
+            "every log record must remain strictly single-line"
+        );
+        assert!(lines[0].contains("line1 | line2 | line3"));
+        assert!(lines[1].ends_with("...(truncated)"));
+        assert!(lines[1].len() <= MAX_LOG_MESSAGE_BYTES + 64);
+    }
+
+    #[test]
+    fn rolling_logger_truncates_active_log_when_backup_rotation_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_path = tmp.path().join("logs").join("sling.log");
+        let logger = RollingFileLogger::with_max_bytes(log_path.clone(), 1024);
+
+        // Place a non-empty directory at `sling.log.1` so remove_file & rename fail deterministically.
+        let blocking_backup = logger.backup_path();
+        fs::create_dir_all(blocking_backup.join("nested")).unwrap();
+
+        for i in 0..30 {
+            logger.write_line(
+                "INFO",
+                &format!("locked-backup-event-{i:02}: {}", "y".repeat(48)),
+            );
+        }
+
+        let active_len = fs::metadata(&log_path).unwrap().len();
+        assert!(
+            active_len <= 1024,
+            "active log must stay bounded ({active_len} > 1024) even when rotation fails"
+        );
+        let active_text = fs::read_to_string(&log_path).unwrap();
+        assert!(active_text.contains("locked-backup-event-29"));
     }
 
     #[test]

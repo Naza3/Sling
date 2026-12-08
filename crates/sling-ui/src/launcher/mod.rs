@@ -4,11 +4,14 @@ mod appearance_ops;
 mod callbacks;
 mod chrome;
 mod diagnostics_ops;
+mod hotkey_ops;
+mod keybindings;
 mod list_view;
 mod metadata_ops;
 mod query;
 mod render;
 mod settings_ops;
+mod window_ops;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,8 +19,8 @@ use std::sync::atomic::AtomicU64;
 use std::time::Instant;
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, KeyBinding, Pixels, Point,
-    ScrollHandle, SharedString, Subscription, Window, actions,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, Pixels, Point, ScrollHandle,
+    SharedString, Subscription, Window,
     component::input::{InputEvent, InputState},
     point, px,
 };
@@ -28,6 +31,7 @@ use sling_core::{
 use sling_engine::{IndexSnapshot, SlingEngine};
 
 pub use self::callbacks::LauncherCallbacks;
+pub use self::keybindings::*;
 use crate::{
     editor_modal::MetadataEditorState,
     i18n::{format_root_summary, strings},
@@ -37,69 +41,6 @@ use crate::{
 };
 
 pub(super) const MAX_RENDERED_ITEMS: usize = 80;
-
-actions!(
-    sling,
-    [
-        SelectUp,
-        SelectDown,
-        SelectLeft,
-        SelectRight,
-        ConfirmItem,
-        RunAsAdminAction,
-        EscapeAction,
-        NextFilter,
-        PrevFilter,
-        ToggleActions,
-        ToggleInspector,
-        ToggleGrid,
-        OpenSettings,
-        TogglePin,
-        ToggleTheme,
-        ZoomIn,
-        ZoomOut,
-        ZoomReset,
-        EditMetadata,
-        OpenFolderAction,
-        HideAppAction,
-        CopyPathAction,
-        UninstallAppAction,
-        QuitApp,
-    ]
-);
-
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("up", SelectUp, Some("SlingLauncher")),
-        KeyBinding::new("down", SelectDown, Some("SlingLauncher")),
-        KeyBinding::new("left", SelectLeft, Some("SlingLauncher")),
-        KeyBinding::new("right", SelectRight, Some("SlingLauncher")),
-        KeyBinding::new("ctrl-shift-enter", RunAsAdminAction, Some("SlingLauncher")),
-        KeyBinding::new("ctrl-p", TogglePin, Some("SlingLauncher")),
-        KeyBinding::new("ctrl-e", EditMetadata, Some("SlingLauncher")),
-        KeyBinding::new("ctrl-o", OpenFolderAction, Some("SlingLauncher")),
-        KeyBinding::new("ctrl-h", HideAppAction, Some("SlingLauncher")),
-        KeyBinding::new("ctrl-shift-c", CopyPathAction, Some("SlingLauncher")),
-        KeyBinding::new(
-            "ctrl-shift-delete",
-            UninstallAppAction,
-            Some("SlingLauncher"),
-        ),
-        KeyBinding::new("ctrl-k", ToggleActions, Some("SlingLauncher")),
-        KeyBinding::new("ctrl-i", ToggleInspector, Some("SlingLauncher")),
-        KeyBinding::new("ctrl-g", ToggleGrid, Some("SlingLauncher")),
-        KeyBinding::new("ctrl-,", OpenSettings, Some("SlingLauncher")),
-        KeyBinding::new("ctrl-t", ToggleTheme, Some("SlingLauncher")),
-        KeyBinding::new("ctrl-=", ZoomIn, Some("SlingLauncher")),
-        KeyBinding::new("ctrl--", ZoomOut, Some("SlingLauncher")),
-        KeyBinding::new("ctrl-0", ZoomReset, Some("SlingLauncher")),
-        KeyBinding::new("tab", NextFilter, Some("SlingLauncher")),
-        KeyBinding::new("shift-tab", PrevFilter, Some("SlingLauncher")),
-        KeyBinding::new("enter", ConfirmItem, Some("SlingLauncher")),
-        KeyBinding::new("escape", EscapeAction, Some("SlingLauncher")),
-        KeyBinding::new("ctrl-q", QuitApp, Some("SlingLauncher")),
-    ]);
-}
 
 pub(super) enum ListRow {
     Heading(&'static str),
@@ -180,7 +121,7 @@ impl SlingLauncher {
         let always_on_top = cfg.always_on_top;
         let language_pref = cfg.language;
         let lang = language_pref.resolve(&callbacks.system_locale);
-        appearance_ops::apply_theme_font_size(font_size_px, ui_scale_percent, window, cx);
+        window_ops::apply_theme_font_size(font_size_px, ui_scale_percent, window, cx);
 
         let search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(strings(lang).search_placeholder));

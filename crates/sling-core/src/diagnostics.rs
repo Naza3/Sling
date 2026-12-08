@@ -5,8 +5,8 @@ use std::sync::{Mutex, Once, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{
-    BackdropStyle, LanguagePreference, LauncherLayoutMode, ResidencyMode, StorageMode,
-    ThemePreference, UiLanguage,
+    BackdropStyle, DeduplicationPolicy, LanguagePreference, LauncherLayoutMode, ResidencyMode,
+    StorageMode, ThemePreference, UiLanguage,
 };
 
 /// Maximum active log file size before rotating `sling.log` -> `sling.log.1` (512 KiB).
@@ -191,6 +191,7 @@ pub struct DiagnosticSummaryInput<'a> {
     pub indexed_entries: usize,
     pub portable_roots: usize,
     pub enabled_portable_roots: usize,
+    pub deduplication_policy: DeduplicationPolicy,
     pub backdrop: BackdropStyle,
     pub layout_mode: LauncherLayoutMode,
     pub residency_mode: ResidencyMode,
@@ -219,7 +220,7 @@ pub fn format_diagnostic_summary(info: &DiagnosticSummaryInput<'_>) -> String {
          - Renderer: {}\n\
          - Platform: {} ({})\n\
          - Storage Mode: {}\n\
-         - Index: {} entries ({}/{} portable roots enabled)\n\
+         - Index: {} entries ({}/{} portable roots enabled, dedup={:?})\n\
          - UI: layout={:?}, backdrop={:?}, theme={:?}, scale={}%, font={}px, topmost={}\n\
          - Residency: {:?}\n\
          - Language: {:?} -> {}\n\
@@ -232,6 +233,7 @@ pub fn format_diagnostic_summary(info: &DiagnosticSummaryInput<'_>) -> String {
         info.indexed_entries,
         info.enabled_portable_roots,
         info.portable_roots,
+        info.deduplication_policy,
         info.layout_mode,
         info.backdrop,
         info.theme,
@@ -339,6 +341,7 @@ mod tests {
             indexed_entries: 142,
             portable_roots: 2,
             enabled_portable_roots: 1,
+            deduplication_policy: DeduplicationPolicy::PortableFirst,
             backdrop: BackdropStyle::Acrylic,
             layout_mode: LauncherLayoutMode::Standard,
             residency_mode: ResidencyMode::Tray,
@@ -357,7 +360,7 @@ mod tests {
         assert!(summary.contains("Version: 0.1.0"));
         assert!(summary.contains("Renderer: gpui-fast"));
         assert!(summary.contains("Storage Mode: portable"));
-        assert!(summary.contains("142 entries (1/2 portable roots enabled)"));
+        assert!(summary.contains("142 entries (1/2 portable roots enabled, dedup=PortableFirst)"));
         assert!(summary.contains("Language: Auto -> en-US"));
         assert!(!summary.contains(":\\"));
     }

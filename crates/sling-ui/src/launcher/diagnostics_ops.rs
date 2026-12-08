@@ -78,6 +78,7 @@ impl SlingLauncher {
             indexed_entries: self.items.len(),
             portable_roots: cfg.portable_roots.len(),
             enabled_portable_roots: enabled_roots,
+            deduplication_policy: self.deduplication_policy,
             backdrop: self.backdrop,
             layout_mode: self.layout_mode,
             residency_mode: self.residency_mode,

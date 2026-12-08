@@ -219,6 +219,7 @@ impl SlingLauncher {
         self.snapshot = snapshot;
         self.has_portable_roots = !cfg.portable_roots.is_empty();
         self.portable_root_label = format_root_summary(&cfg, self.lang);
+        self.deduplication_policy = cfg.deduplication_policy;
         self.is_scanning = false;
         cx.notify();
     }

@@ -82,6 +82,7 @@ impl SlingLauncher {
         self.metadata_editor = None;
         let cfg = self.engine.config();
         self.current_hotkey = cfg.hotkey;
+        self.deduplication_policy = cfg.deduplication_policy;
         let ai_base_url = cfg.ai.base_url;
         let ai_model = cfg.ai.model;
         let has_key_hint = self.has_ai_key;

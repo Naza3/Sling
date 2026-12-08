@@ -33,7 +33,8 @@ Most Windows launchers treat portable software folders (`D:\Portable`, USB drive
 - **Dual Layout & Visual Category Grid** — Switch between **Standard Detail Mode** (with Recent-First ranking + Inspector pane), **Raycast-style Compact Bar**, and **Portable Category Grid (`Ctrl+G`)** with drag-and-drop onboarding.
 - **Chinese Pinyin & Functional Search** — Full Pinyin, initials, polyphones (`wyy` → NetEase Cloud Music, `suoping` → Lock Screen), inline calculator (`128 * 4`), and privacy-first offline + optional OpenAI-compatible AI functional tags.
 - **Native Win10 / Win11 Glass & Floating Ergonomics** — Real Acrylic / Mica / MicaAlt / Blur / Solid backdrops with continuous opacity (`10%–100%`), proportional vector scaling (`75%–150%`), independent font size (`12–22 px`), floating `WS_EX_TOOLWINDOW` (no Taskbar / `Alt+Tab` clutter), and click-to-record global hotkeys.
-- **Self-Portable by Design (5A)** — Drop an empty `portable` file or `data/` folder beside `sling.exe` and all config, SQLite DB, and icon caches stay self-contained; otherwise stores under `%LOCALAPPDATA%\Sling`.
+- **Bilingual UI & Diagnostics Built-In** — Live `Auto / 简体中文 / English` switching (auto-detecting Windows display locale and updating the native system tray menu in real time), bounded rolling logs + crash panic capture (`logs/sling.log`), and a Settings **About & Diagnostics** tab with one-click sanitized report copy.
+- **Self-Portable by Design (5A)** — Drop an empty `portable` file or `data/` folder beside `sling.exe` and all config, SQLite DB, icon caches, and rolling logs stay self-contained; otherwise stores under `%LOCALAPPDATA%\Sling`.
 
 ---
 
@@ -76,9 +77,18 @@ Sling automatically detects its storage mode at startup:
   - `config.toml` — Human-readable settings
   - `sling.db` — SQLite WAL index & user overrides
   - `cache/icons/` — Content-addressed PNG icon cache
+  - `logs/sling.log` — Bounded rolling runtime & crash log (`512 KiB` + `.1` backup)
 - **Standard Mode** *(default)*: Stores the same structure in `%LOCALAPPDATA%\Sling\`.
 
 Pass `--background` to launch pre-warmed and hidden in the system tray (used automatically by the optional Launch-at-Startup setting).
+
+### Installing via Scoop
+
+Each GitHub Release publishes a ready-to-install Scoop manifest (`sling.json`, templated from [`packaging/scoop/sling.json`](./packaging/scoop/sling.json)) that installs the self-portable build and persists `data/` across upgrades:
+
+```powershell
+scoop install https://github.com/<owner>/Sling/releases/latest/download/sling.json
+```
 
 ---
 

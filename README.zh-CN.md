@@ -33,7 +33,8 @@
 - **双形态布局 & 便携分类网格**：支持 **详情模式**（最近常用置顶 + 右侧检视栏）、**Raycast 风格简洁单栏**，以及 **便携分类网格抽屉（`Ctrl+G`）**（支持拖入 `.exe` 或目录一键收录）。
 - **中文拼音 & 功能搜索**：支持全拼、首字母、多音字（如 `wyy` → 网易云音乐、`suoping` → 锁定屏幕）、即时计算器（`128 * 4`），以及隐私优先的“内置离线词库 + 可选 OpenAI 兼容 API”功能标签检索。
 - **真 Win10 / Win11 原生毛玻璃与浮窗体验**：支持 Acrylic / Mica / MicaAlt / Blur / Solid 材质与 `10%–100%` 连续透明度调节、`75%–150%` 矢量缩放、`12–22 px` 独立字号、不进任务栏/不污染 `Alt+Tab` 的标准浮窗（`WS_EX_TOOLWINDOW`），以及鼠标按下即录制的全局热键。
-- **5A 自身便携模式**：在 `sling.exe` 同级目录新建空白 `portable` 文件或 `data/` 目录，所有配置、数据库与图标缓存即完全自包含；否则默认存放在 `%LOCALAPPDATA%\Sling`。
+- **双语界面与本地诊断**：支持 `跟随系统 / 简体中文 / English` 实时热切换（自动探测 Windows 区域设置并同步系统托盘菜单），内置有界滚动日志与崩溃捕获（`logs/sling.log`），设置页内置「关于与诊断」可一键打开数据/日志目录并复制脱敏诊断报告。
+- **5A 自身便携模式**：在 `sling.exe` 同级目录新建空白 `portable` 文件或 `data/` 目录，所有配置、数据库、图标缓存与滚动日志即完全自包含；否则默认存放在 `%LOCALAPPDATA%\Sling`。
 
 ---
 
@@ -76,9 +77,18 @@ Sling 启动时自动探测存储位置：
   - `config.toml` — 可读配置
   - `sling.db` — SQLite WAL 索引与用户覆盖表
   - `cache/icons/` — 内容寻址 PNG 图标缓存
+  - `logs/sling.log` — 有界滚动运行与崩溃日志（单文件 `512 KiB` + `.1` 备份）
 - **标准模式** *（默认）*：使用 `%LOCALAPPDATA%\Sling\`。
 
 使用 `--background` 参数可无窗口静默预热到系统托盘（开启“开机自动启动”时默认使用此参数）。
+
+### 通过 Scoop 安装
+
+每次 GitHub Release 都会基于 [`packaging/scoop/sling.json`](./packaging/scoop/sling.json) 自动生成带 SHA256 校验的 `sling.json`，以自身便携模式安装并在更新时持久化保留 `data/` 目录：
+
+```powershell
+scoop install https://github.com/<owner>/Sling/releases/latest/download/sling.json
+```
 
 ---
 

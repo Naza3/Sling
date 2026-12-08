@@ -61,7 +61,12 @@
   - 集成全新 **弹射弧 · 钛银翡翠（Ceramic Portable）** 品牌图标体系（`assets/icons/sling.{svg,png,ico}`，内含 `16–256px` 7 档多 DPI 帧）、零第三方依赖的 Windows SDK `rc.exe` 单一资源编入（`apps/sling/sling.rc` + `apps/sling/sling.manifest.xml` + `apps/sling/build.rs`，同步写入 `VS_VERSION_INFO` 与 `PerMonitorV2` 清单）、进程级 `SetCurrentProcessExplicitAppUserModelID("Sling.Launcher")`、透明标题栏 `"Sling"` 窗口标题、`SlingShellHost` `WNDCLASSEXW` + `WS_EX_TOOLWINDOW`，以及在显隐与 Win10 边框切换后自动补刷的类/实例双层（`GCLP_HICON`/`GCLP_HICONSM` + `WM_SETICON`）`LR_SHARED` 图标绑定，完整覆盖 `sling.exe`、任务管理器、任务栏/Alt+Tab 与系统托盘。
   - 将 `gpui-kit` 切换为纯净 **`gpui-fast`** 模式（`default-features = false, features = ["gpui-fast", "component", "assets"]`），生产构建与无头 UI 测试全面运行在 `gpui-fast` 后端（不再重复编译 `gpui-pre`，并由宿主 `sling.rc` 统一提供 `PerMonitorV2` / `SegmentHeap` / `Common-Controls 6.0` 清单）。
   - 主启动器窗口切换为标准浮窗形态 **`WS_EX_TOOLWINDOW`**（首次显示前在隐藏态经 `NativeWindowHandle::apply_tool_window_style` 清除 `WS_EX_APPWINDOW` 并启用 `WS_EX_TOOLWINDOW`），呼出/启动均不再出现在任务栏且不污染 `Alt+Tab`，与 PowerToys Run / Flow Launcher / Listary / uTools 保持一致体验。
+- [x] **M5.6 — 面向真实用户的开源就绪：滚动日志诊断、双语界面、关于页与 Scoop 分发（`V2.3`）**：
+  - 新增纯 Rust 有界滚动文件日志（`<data>/logs/sling.log`，单文件上限 `512 KiB` + `.1` 备份）、全局 `std::panic::set_hook` 崩溃记录与脱敏诊断摘要格式化（`sling-core::diagnostics`），替换 Release GUI 无控制台场景下静默丢失的 `eprintln!`。
+  - 新增实时热切换中英双语界面（`跟随系统 / 简体中文 / English`）：在 `SlingConfig` 新增 `LanguagePreference`，通过 `sling-win::locale`（`GetUserDefaultLocaleName`）自动探测 Windows 系统语言，配合零外部依赖编译期强类型 `sling-ui::i18n` 词表实时同步主界面、设置弹窗及原生系统托盘菜单（`WinShellHost::set_language`）。
+  - 在设置页新增「关于与诊断」（`SettingsTab::About`），展示版本、`gpui-fast` 后端、协议、存储模式与路径，并提供后台线程「打开数据目录 / 打开日志目录」及一键「复制脱敏诊断信息」；空便携根目录首次运行时在列表顶部展示可点击的便携目录引导条（`portable-onboarding-banner`）。
+  - 新增标准 Scoop 分发清单 `packaging/scoop/sling.json`（`persist: "data"` 升级无损保留配置与索引），并在 `.github/workflows/release.yml` 自动生成填充真实版本与 SHA256 的 `dist/sling.json`。
 
 ### Milestone 5 自动化验收汇总
-- `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、`cargo fmt`、`clippy -D warnings` 全绿）。
-- `cargo test --workspace`：**104 项全通过 / 0 失败**（`core` 9、`portable` 16、`search` 14、`win` 35、`engine` 15、`ui` 6 单元 + 9 无头 GPUI 集成测试）。
+- `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、文件模块化红线、`cargo fmt`、`clippy -D warnings` 全绿）。
+- `cargo test --workspace`：**111 项全通过 / 0 失败**（`core` 13、`portable` 16、`search` 14、`win` 37、`engine` 15、`ui` 6 单元 + 10 无头 GPUI 集成测试）。

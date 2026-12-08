@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Rolling File Logging & Crash Diagnostics**: Added a zero-dependency bounded rolling logger (`<data>/logs/sling.log`, 512 KiB cap + single `.1` rotated backup) and process-wide `std::panic::set_hook` crash writer in `sling-core::diagnostics`, replacing `eprintln!` in GUI release builds.
+- **Live Bilingual UI (`Auto / 简体中文 / English`)**: Added `LanguagePreference` (`auto` / `zh_cn` / `en_us`) in `SlingConfig`, Windows locale auto-detection via `GetUserDefaultLocaleName`, compile-time typed `sling-ui::i18n` string tables, and live switching across the launcher, settings, and native Windows system tray menu.
+- **Settings "About & Diagnostics" Tab & First-Run Onboarding**: Added `SettingsTab::About` showing version, `gpui-fast` backend, license, storage mode, active paths, and one-click Open Data Folder / Open Logs Folder / Copy Sanitized Diagnostics buttons, plus a clickable first-run banner when no portable roots are configured yet.
+- **Scoop Package Manifest**: Added `packaging/scoop/sling.json` (`persist: "data"`, `bin: "sling.exe"`, `autoupdate` via `SHA256SUMS.txt`) and automated hash-populated `sling.json` generation in `.github/workflows/release.yml`.
 - **GPUI Fast Backend**: Switched `gpui-kit` to pure `gpui-fast` mode (`default-features = false, features = ["gpui-fast", "component", "assets"]`) with host-embedded `PerMonitorV2` / `SegmentHeap` / `Common-Controls 6.0` Windows manifest (`apps/sling/sling.manifest.xml`).
 - **Floating Tool-Window Mode**: Configured the main launcher window as `WS_EX_TOOLWINDOW` (clearing `WS_EX_APPWINDOW` while hidden prior to first reveal) so Sling never flashes or shows a Taskbar button or clutters `Alt+Tab`.
 - **Dual Launcher Layout Modes**: Added **Standard Detail Mode** (with Recent-First ranking under `最近常用 · RECENT`) and **Raycast-style Compact Bar** (upper-third anchored single search bar that expands strictly downward on input).

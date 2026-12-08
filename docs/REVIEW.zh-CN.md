@@ -76,3 +76,14 @@ Sling 定位为 AI 长期持续开发的 Windows 原生启动器。为在高频�
 - **彻底根治 GPUI `AppCell::try_borrow_mut()` 重入导致视口卡死（`P0-1`）**：将所有在 `&mut App` 借用期内触发的 Win32 `SetWindowPos` / `apply_backdrop` / `ShowWindow(SW_HIDE)` 统一经 `cx.foreground_executor().spawn(...)` 延后到借用释放后的同一帧执行，并引入单调合并版本号 `resize_gen`；同步将冷启动定位移出 `cx.open_window`，彻底消除 `WM_SIZE` → `window.bounds_changed(cx)` 重入失败导致的空白大窗、设置页压扁与折叠视口残留。
 - **隐藏态预处理零闪屏与跨 DPI 抗覆盖校准（`P0-2`、`P0-3`、`P0-4`）**：为 `show_launcher_window` 引入 `RevealIntent::{Default, ToggleGrid, OpenSettings}`，改为先在隐藏态清空旧状态/进入目标视图，再脱离 `App` 借用执行定位与显示（消除旧查询残留与托盘打开设置/网格的 58px→548px 闪跳）；切入简洁模式时自动重置网格与筛选标签；在 `position_and_size_on_cursor_monitor` 首次定位后复核 `GetWindowRect`，防止跨 DPI 触发 `WM_DPICHANGED` 被系统 `suggested_rect` 覆盖单栏高度。
 - **自愈式尺寸同步与简洁单栏体验精修（`P1-1..5`）**：在 `render()` 顶部加入 O(1) 自愈式尺寸对账（覆盖中文 IME、输入框 `×` 清除与 `EditMetadata`）；折叠态跳过列表/网格/计算器构建并拦截 `↑`/`↓` 防止暗改选区；完善 `Esc` 阶梯（简洁网格先退回单栏、空白字符直接隐藏）；折叠态隐藏无效的详情栏按钮并在顶栏展示紧凑轻提示胶囊；简洁态临时按 `Ctrl+G` 不再改写 `config.toml` 的 `default_view`。
+
+---
+
+## 8. P1 开源就绪（`V2.3`）专项硬化审计成果
+
+针对 P1 批次提交（`1e79b4f..1da948b`）执行五层分域审查，共检出 **0 项 P0 阻断、4 项 P1 应修缺陷、5 项 P2 体验/架构项与 2 项 P3 细节项**，已完成全部 4 项 P1 及核心 P2/P3 修复与回归测试，全工作区测试提升至 **113 项全通过 / 0 失败**（`core` 15、`portable` 16、`search` 14、`win` 37、`engine` 15、`ui` 6 单元 + 10 无头 GPUI 集成测试）：
+
+- **滚动日志锁冲突截断保护与单行规范化（`P1-2`）**：将 `\r\n`/`\n` 统一规范化为单行记录，按 UTF-8 字符边界对单条消息做 `16 KiB` 上限截断；在 Windows 备份文件 `sling.log.1` 被外部占用导致重命名失败时降级清空重写当前日志，确保磁盘占用严格有界。
+- **启动关键失败日志覆盖与显示语言精准探测（`P1-3`、`P2-1`）**：为 `start_watcher`、`WinShellHost::start` 及启动时 `RegisterHotKey` 冲突补齐 `log_warn`/`log_error`；将 `sling-win::detect_system_locale()` 升级为优先读取 Windows UI 显示语言（`GetUserPreferredUILanguages(MUI_LANGUAGE_NAME)`），无值时再回退区域格式 `GetUserDefaultLocaleName`。
+- **引导条直达目录区、22px 三标签防截断、目录置顶避让与异步状态同步（`P1-1`、`P1-4`、`P2-2`、`P2-3`、`P3-1`）**：新增 `open_settings_at_roots`（`scroll_to_item(2)`）让首次引导条与筛选栏快捷入口直达「便携软件根目录」输入区；为设置弹窗三标签顶栏补齐 `min_w_0`/`truncate`/`flex_none` 防 22px 溢出；点击打开数据/日志目录时临时退让 `HWND_TOPMOST` 并在回焦/关设置后自动恢复；消除异步回调中旧 `lang` 捕获，并通过 `cx.spawn_in` 实时刷新 `ai_api_key_input` 占位提示。
+- **Release Tag 版本一致性门禁（`P3-2`）**：在 `.github/workflows/release.yml` 打包前校验发布 Tag 版本号与编译产物内嵌 `VERSIONINFO.ProductVersion` 一致，避免错打标签发布版本不匹配的压缩包与 Scoop 清单。

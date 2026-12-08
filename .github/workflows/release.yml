@@ -59,11 +59,15 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
+          $ver = $tag.TrimStart("v")
           $exe = Resolve-Path "target/release/sling.exe"
           $vi = (Get-Item $exe).VersionInfo
           Write-Host "Built $exe ($([math]::Round((Get-Item $exe).Length / 1MB, 2)) MB) Version=$($vi.FileVersion)"
           if ($vi.ProductName -ne "Sling") {
             throw "Embedded VERSIONINFO missing in release binary"
+          }
+          if ($vi.ProductVersion -ne $ver) {
+            throw "Release tag version '$ver' does not match Cargo/VERSIONINFO version '$($vi.ProductVersion)'"
           }
 
           $dist = "dist"
@@ -91,7 +95,6 @@ jobs:
           $sums | Set-Content -Path (Join-Path $dist "SHA256SUMS.txt") -Encoding ascii
           Get-Content (Join-Path $dist "SHA256SUMS.txt")
 
-          $ver = $tag.TrimStart("v")
           $portHash = (Get-FileHash -Algorithm SHA256 $portZip).Hash.ToLowerInvariant()
           $repo = "${{ github.repository }}"
           $scoop = Get-Content "packaging/scoop/sling.json" -Raw | ConvertFrom-Json

@@ -121,12 +121,9 @@ impl AppExecutor for RecordingExecutor {
     ) -> SlingResult<UninstallOutcome> {
         self.uninstalled.lock().unwrap().push(entry.id.clone());
         if self.cancel_next_uninstall.swap(false, Ordering::SeqCst) {
-            Ok(UninstallOutcome::cancelled("已取消删除操作"))
+            Ok(UninstallOutcome::cancelled_by_user())
         } else {
-            Ok(UninstallOutcome::removed(format!(
-                "已安全移除 {}",
-                entry.name
-            )))
+            Ok(UninstallOutcome::portable_trashed(&entry.name))
         }
     }
 }
@@ -1046,4 +1043,16 @@ fn language_switching_about_diagnostics_and_portable_onboarding_flow(cx: &mut Te
     let cfg = sling_core::SlingConfig::load_or_default(&engine.paths().config_file)
         .expect("reload config.toml");
     assert_eq!(cfg.language, sling_core::LanguagePreference::EnUs);
+
+    // Searching by Pinyin in English mode still finds built-in system commands and renders
+    // localized English metadata (verified exhaustively by unit tests + live list presence).
+    cx.update_window(handle, |_, window, cx| {
+        window.input("suoping", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find(sling_engine::CMD_LOCK_ID).is_some(),
+            "Pinyin query must still surface built-in Lock Workstation command in English mode"
+        );
+    })
+    .unwrap();
 }

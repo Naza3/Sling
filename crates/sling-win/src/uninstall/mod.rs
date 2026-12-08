@@ -24,13 +24,16 @@ pub fn uninstall_or_trash(
     portable_roots: &[PortableRoot],
 ) -> SlingResult<UninstallOutcome> {
     match entry.source {
-        SourceKind::Command => Err(SlingError::Platform("内置系统命令不支持卸载".into())),
+        SourceKind::Command => Err(SlingError::Platform(
+            "built-in system commands cannot be uninstalled".into(),
+        )),
         SourceKind::Portable => {
             let Some((trash_target, deleted)) =
                 resolve_and_trash_portable(&entry.target_path, portable_roots)?
             else {
                 return Err(SlingError::Platform(
-                    "安全拦截：目标不在已配置的便携子目录内，已拒绝删除".into(),
+                    "safety guardrail blocked deletion outside configured portable subfolders"
+                        .into(),
                 ));
             };
             if deleted {
@@ -38,34 +41,23 @@ pub fn uninstall_or_trash(
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or(&entry.name);
-                Ok(UninstallOutcome::removed(format!(
-                    "已将 {label} 移入系统回收站"
-                )))
+                Ok(UninstallOutcome::portable_trashed(label))
             } else {
-                Ok(UninstallOutcome::cancelled("已取消删除操作"))
+                Ok(UninstallOutcome::cancelled_by_user())
             }
         }
         SourceKind::Installed => {
             if let Some(cmd) = find_installed_uninstall_command(entry)
                 && launch_uninstall_command(&cmd).is_ok()
             {
-                return Ok(UninstallOutcome::launched(format!(
-                    "已启动 {} 的官方卸载程序",
-                    entry.name
-                )));
+                return Ok(UninstallOutcome::installer_launched(&entry.name));
             }
             open_windows_apps_settings()?;
-            Ok(UninstallOutcome::launched(format!(
-                "已打开系统「已安装的应用」以卸载 {}",
-                entry.name
-            )))
+            Ok(UninstallOutcome::apps_settings_opened(&entry.name))
         }
         SourceKind::Uwp => {
             open_windows_apps_settings()?;
-            Ok(UninstallOutcome::launched(format!(
-                "已打开系统「已安装的应用」以卸载 {}",
-                entry.name
-            )))
+            Ok(UninstallOutcome::apps_settings_opened(&entry.name))
         }
         SourceKind::Scoop => {
             let live_roots = collect_scoop_roots_with_scope();
@@ -73,15 +65,10 @@ pub fn uninstall_or_trash(
                 extract_scoop_target_with_roots(&entry.target_path, &live_roots)
             {
                 launch_scoop_uninstall(&pkg, is_global)?;
-                let flag = if is_global { " -g" } else { "" };
-                Ok(UninstallOutcome::launched(format!(
-                    "已打开终端确认卸载 scoop uninstall{flag} {pkg}"
-                )))
+                Ok(UninstallOutcome::scoop_terminal_opened(pkg, is_global))
             } else {
                 open_windows_apps_settings()?;
-                Ok(UninstallOutcome::launched(
-                    "未能识别 Scoop 包名，已打开系统应用设置",
-                ))
+                Ok(UninstallOutcome::scoop_fallback_settings())
             }
         }
     }
@@ -437,8 +424,10 @@ fn is_safe_scoop_package_name(pkg: &str) -> bool {
 fn launch_scoop_uninstall(pkg: &str, is_global: bool) -> SlingResult<()> {
     let cmd_exe = resolve_system_binary("cmd.exe");
     let flag = if is_global { " -g" } else { "" };
+    // Keep the cmd.exe prompt pure ASCII with no nested quotes so it renders cleanly across all
+    // Windows OEM codepages and never splits ambiguously.
     let args = format!(
-        "/K \"echo 即将卸载 Scoop 软件包: {pkg} & choice /M 确认卸载 & if not errorlevel 2 scoop uninstall{flag} {pkg}\""
+        "/K \"echo Uninstall Scoop package: {pkg} & choice /M Confirm & if not errorlevel 2 scoop uninstall{flag} {pkg}\""
     );
     shell_open(&cmd_exe, Some(&args), Some(&system32_dir()))
 }

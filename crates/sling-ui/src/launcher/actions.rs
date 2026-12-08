@@ -9,7 +9,11 @@ use sling_core::{LaunchSpec, ResidencyMode, SourceKind, ThemePreference, UiLangu
 use sling_engine::{CMD_GRID_ID, CMD_RESCAN_ID, CMD_SETTINGS_ID, eval_quick_calc};
 
 use super::SlingLauncher;
-use crate::{editor_modal::MetadataEditorState, i18n::strings, model::AppActionKind};
+use crate::{
+    editor_modal::MetadataEditorState,
+    i18n::{format_uninstall_outcome, strings},
+    model::AppActionKind,
+};
 
 impl SlingLauncher {
     pub fn set_action_index(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -271,7 +275,8 @@ impl SlingLauncher {
                         match outcome {
                             Ok(res) => {
                                 launched_external = !res.removed && !res.cancelled;
-                                view.status_toast = Some((res.message.into(), !res.cancelled));
+                                let msg = format_uninstall_outcome(&res, view.lang);
+                                view.status_toast = Some((msg.into(), !res.cancelled));
                                 if res.removed {
                                     (on_rescan)();
                                 }

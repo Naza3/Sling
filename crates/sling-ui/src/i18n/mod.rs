@@ -1,8 +1,11 @@
+mod commands;
 mod en;
 mod zh;
 
 use gpui_kit::SharedString;
 use sling_core::{ScoreBreakdown, SlingConfig, StorageMode, UiLanguage};
+
+pub use commands::{format_uninstall_outcome, localized_command_meta};
 
 /// Compile-time typed bilingual UI string table (Simplified Chinese & English).
 pub struct Strings {

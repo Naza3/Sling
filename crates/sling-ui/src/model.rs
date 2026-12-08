@@ -7,7 +7,7 @@ use sling_engine::{
     IndexedApp, SlingEngine,
 };
 
-use crate::i18n::{format_last_used, strings};
+use crate::i18n::{format_last_used, localized_command_meta, strings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilterTab {
@@ -91,7 +91,16 @@ pub struct UiItem {
 impl UiItem {
     pub fn from_indexed(app: &IndexedApp, engine: &SlingEngine, lang: UiLanguage) -> Self {
         let t = strings(lang);
-        let name = app.display_name().to_string();
+        let cmd_meta = (app.entry.source == SourceKind::Command)
+            .then(|| localized_command_meta(app.entry.id.as_str(), lang))
+            .flatten();
+        let name = if let Some(custom) = app.custom_name.as_deref().filter(|s| !s.is_empty()) {
+            custom.to_string()
+        } else if let Some((cmd_name, _, _, _)) = cmd_meta {
+            cmd_name.to_string()
+        } else {
+            app.display_name().to_string()
+        };
         let executable = app
             .entry
             .target_path
@@ -138,14 +147,28 @@ impl UiItem {
                 Some(t.ai_badge_model)
             }
         });
-        let category = app
-            .effective_category()
-            .unwrap_or(app.entry.source.label_for(lang))
-            .to_string();
-        let description = app.effective_summary().to_string();
-        let subtitle = match app.ai_summary.as_deref().filter(|s| !s.is_empty()) {
-            Some(summary) => format!("{category} · {summary}"),
-            None => app.entry.subtitle.clone(),
+        let category =
+            if let Some(custom) = app.custom_category.as_deref().filter(|s| !s.is_empty()) {
+                custom.to_string()
+            } else if let Some((_, _, _, cmd_cat)) = cmd_meta {
+                cmd_cat.to_string()
+            } else {
+                app.effective_category()
+                    .unwrap_or(app.entry.source.label_for(lang))
+                    .to_string()
+            };
+        let description = if let Some((_, _, cmd_desc, _)) = cmd_meta {
+            cmd_desc.to_string()
+        } else {
+            app.effective_summary().to_string()
+        };
+        let subtitle = if let Some((_, cmd_sub, _, _)) = cmd_meta {
+            cmd_sub.to_string()
+        } else {
+            match app.ai_summary.as_deref().filter(|s| !s.is_empty()) {
+                Some(summary) => format!("{category} · {summary}"),
+                None => app.entry.subtitle.clone(),
+            }
         };
 
         Self {

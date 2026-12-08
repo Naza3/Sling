@@ -23,7 +23,7 @@ pub use model::{
 pub use storage::{StorageMode, StoragePaths};
 pub use traits::{
     AppDiscoverer, AppExecutor, IconExtractor, JsonHttpClient, ProviderResult, ResultProvider,
-    SearchHit, SecretStore, UninstallOutcome,
+    SearchHit, SecretStore, UninstallKind, UninstallOutcome,
 };
 
 #[cfg(test)]
@@ -66,5 +66,79 @@ mod tests {
             metadata_override_points: 0,
         };
         assert_eq!(s.total(), 110);
+    }
+
+    #[test]
+    fn repo_deny_toml_and_winget_manifests_stay_valid_and_version_synced() {
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
+
+        // 1. Validate deny.toml parses cleanly as TOML with all required supply-chain tables.
+        let deny_raw =
+            std::fs::read_to_string(repo_root.join("deny.toml")).expect("read workspace deny.toml");
+        let deny_val: toml::Value = toml::from_str(&deny_raw).expect("valid deny.toml");
+        for section in ["graph", "advisories", "licenses", "bans", "sources"] {
+            assert!(
+                deny_val.get(section).is_some(),
+                "deny.toml must configure [{section}]"
+            );
+        }
+        assert_eq!(
+            deny_val
+                .get("sources")
+                .and_then(|s| s.get("unknown-registry"))
+                .and_then(toml::Value::as_str),
+            Some("deny")
+        );
+
+        // 2. Validate WinGet multi-file manifests stay version-synced and use standard ZIP
+        // (so `winget upgrade` never wipes self-portable `data/`).
+        let ver = env!("CARGO_PKG_VERSION");
+        let winget_dir = repo_root.join("packaging").join("winget");
+        let expected_files = [
+            ("Sling.Sling.yaml", "ManifestType: version"),
+            ("Sling.Sling.installer.yaml", "ManifestType: installer"),
+            (
+                "Sling.Sling.locale.en-US.yaml",
+                "ManifestType: defaultLocale",
+            ),
+            ("Sling.Sling.locale.zh-CN.yaml", "ManifestType: locale"),
+        ];
+        for (file, manifest_type) in expected_files {
+            let body = std::fs::read_to_string(winget_dir.join(file))
+                .unwrap_or_else(|e| panic!("read packaging/winget/{file}: {e}"));
+            assert!(
+                body.contains("PackageIdentifier: Sling.Sling"),
+                "{file} missing PackageIdentifier"
+            );
+            assert!(
+                body.contains(&format!("PackageVersion: {ver}")),
+                "{file} must match Cargo workspace version {ver}"
+            );
+            assert!(
+                body.contains(manifest_type),
+                "{file} missing '{manifest_type}'"
+            );
+            assert!(
+                body.contains("ManifestVersion: 1.10.0"),
+                "{file} missing ManifestVersion 1.10.0"
+            );
+        }
+
+        let installer = std::fs::read_to_string(winget_dir.join("Sling.Sling.installer.yaml"))
+            .expect("read installer manifest");
+        assert!(installer.contains("InstallerType: zip"));
+        assert!(installer.contains("NestedInstallerType: portable"));
+        assert!(installer.contains("RelativeFilePath: sling.exe"));
+        assert!(installer.contains("PortableCommandAlias: sling"));
+        assert!(
+            installer.contains(&format!("sling-v{ver}-windows-x64.zip")),
+            "WinGet installer must target standard ZIP so upgrades preserve %LOCALAPPDATA%\\Sling"
+        );
+        assert!(
+            !installer.contains("-portable.zip"),
+            "WinGet installer must not point to -portable.zip"
+        );
     }
 }

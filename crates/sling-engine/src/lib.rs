@@ -91,7 +91,7 @@ pub struct SlingEngine {
     store: Mutex<store::Store>,
     icons: IconCache,
     search: SearchEngine,
-    providers: RwLock<Vec<Arc<dyn ResultProvider>>>,
+    providers: RwLock<Arc<[Arc<dyn ResultProvider>]>>,
     snapshot: RwLock<Arc<IndexSnapshot>>,
 }
 
@@ -117,10 +117,10 @@ impl SlingEngine {
             query_memory,
         ));
 
-        let default_providers: Vec<Arc<dyn ResultProvider>> = vec![
-            Arc::new(CalculatorProvider),
-            Arc::new(SystemCommandProvider),
-        ];
+        let default_providers: Arc<[Arc<dyn ResultProvider>]> = Arc::from(vec![
+            Arc::new(CalculatorProvider) as Arc<dyn ResultProvider>,
+            Arc::new(SystemCommandProvider) as Arc<dyn ResultProvider>,
+        ]);
 
         Ok(Self {
             paths,
@@ -142,11 +142,26 @@ impl SlingEngine {
     /// the same [`ResultProvider::name`] so repeated registration stays idempotent).
     pub fn register_provider(&self, provider: Arc<dyn ResultProvider>) {
         let mut guard = self.providers.write();
-        if let Some(existing) = guard.iter_mut().find(|p| p.name() == provider.name()) {
+        let mut next: Vec<Arc<dyn ResultProvider>> = guard.iter().cloned().collect();
+        if let Some(existing) = next.iter_mut().find(|p| p.name() == provider.name()) {
             *existing = provider;
         } else {
-            guard.push(provider);
+            next.push(provider);
         }
+        *guard = Arc::from(next);
+    }
+
+    /// Unregisters a previously registered [`ResultProvider`] by its [`ResultProvider::name`].
+    pub fn unregister_provider(&self, name: &str) -> bool {
+        let mut guard = self.providers.write();
+        let prev_len = guard.len();
+        let next: Vec<Arc<dyn ResultProvider>> =
+            guard.iter().filter(|p| p.name() != name).cloned().collect();
+        if next.len() == prev_len {
+            return false;
+        }
+        *guard = Arc::from(next);
+        true
     }
 
     /// Lists the names of all registered [`ResultProvider`] extensions in evaluation order.
@@ -154,13 +169,34 @@ impl SlingEngine {
         self.providers.read().iter().map(|p| p.name()).collect()
     }
 
-    /// Queries all registered [`ResultProvider`] extensions (built-in Calculator, System Commands,
-    /// and any custom providers added via [`Self::register_provider`]).
+    /// Queries all registered [`ResultProvider`] extensions via a zero-allocation `Arc` slice
+    /// snapshot (built-in Calculator, System Commands, and custom registered providers).
     pub fn query_providers(&self, query: &str) -> Vec<ProviderResult> {
-        let providers = self.providers.read().clone();
+        let providers = Arc::clone(&self.providers.read());
         let mut out = Vec::new();
-        for provider in providers {
+        for provider in providers.iter() {
             out.extend(provider.query(query));
+        }
+        out
+    }
+
+    /// Queries custom dynamic [`ResultProvider`] extensions (skipping built-in `"calculator"` and
+    /// `"system-commands"`, which already have dedicated UI surfaces) for live UI card display.
+    pub fn query_custom_providers(&self, query: &str) -> Vec<ProviderResult> {
+        if query.trim().is_empty() {
+            return Vec::new();
+        }
+        let providers = Arc::clone(&self.providers.read());
+        let mut out = Vec::new();
+        for provider in providers.iter() {
+            if matches!(provider.name(), "calculator" | "system-commands") {
+                continue;
+            }
+            out.extend(provider.query(query));
+            if out.len() >= 6 {
+                out.truncate(6);
+                break;
+            }
         }
         out
     }
@@ -802,8 +838,18 @@ mod tests {
         // Re-registering the same provider name replaces in place without duplicates.
         engine.register_provider(Arc::new(StubPrefixProvider { label: "GitHub v2" }));
         assert_eq!(engine.provider_names().len(), 3);
-        let hits_v2 = engine.query_providers("gh sling");
+        let hits_v2 = engine.query_custom_providers("gh sling");
         assert_eq!(hits_v2.len(), 1);
         assert_eq!(hits_v2[0].title, "GitHub v2: sling");
+        assert!(engine.query_custom_providers("128 * 4").is_empty());
+
+        // Unregister removes the custom provider cleanly and returns false when absent.
+        assert!(engine.unregister_provider("stub-web"));
+        assert!(!engine.unregister_provider("stub-web"));
+        assert_eq!(
+            engine.provider_names(),
+            vec!["calculator", "system-commands"]
+        );
+        assert!(engine.query_custom_providers("gh sling").is_empty());
     }
 }

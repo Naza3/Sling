@@ -2,6 +2,7 @@
 
 mod ai;
 mod catalog;
+mod config_ops;
 mod icons;
 pub mod providers;
 mod store;
@@ -14,11 +15,13 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Mutex, RwLock};
 use sling_core::{
-    AppDiscoverer, AppEntry, AppId, IconExtractor, JsonHttpClient, PortableRoot, ProviderResult,
-    ResultProvider, SearchHit, SlingConfig, SlingResult, StoragePaths,
+    AppDiscoverer, AppEntry, AppId, IconExtractor, JsonHttpClient, ProviderResult, ResultProvider,
+    SearchHit, SlingConfig, SlingResult, StoragePaths,
 };
 use sling_portable::{PortableDiscoverer, VolumeMount};
 use sling_search::{QueryMemoryMap, SearchDocument, SearchEngine};
+
+use self::config_ops::build_offline_catalog_records;
 
 pub use ai::{AiEnrichReport, is_loopback_url};
 pub use catalog::{CatalogEntry, lookup_offline_catalog};
@@ -82,12 +85,13 @@ impl IndexSnapshot {
 /// Thread-safe single source of truth coordinating discovery, SQLite WAL persistence,
 /// user overrides, async icon caching, and immutable `Arc<IndexSnapshot>` publication.
 pub struct SlingEngine {
-    paths: StoragePaths,
-    config: RwLock<SlingConfig>,
-    config_io_lock: Mutex<()>,
+    pub(crate) paths: StoragePaths,
+    pub(crate) config: RwLock<SlingConfig>,
+    pub(crate) config_io_lock: Mutex<()>,
     store: Mutex<store::Store>,
     icons: IconCache,
     search: SearchEngine,
+    providers: RwLock<Vec<Arc<dyn ResultProvider>>>,
     snapshot: RwLock<Arc<IndexSnapshot>>,
 }
 
@@ -113,6 +117,11 @@ impl SlingEngine {
             query_memory,
         ));
 
+        let default_providers: Vec<Arc<dyn ResultProvider>> = vec![
+            Arc::new(CalculatorProvider),
+            Arc::new(SystemCommandProvider),
+        ];
+
         Ok(Self {
             paths,
             config: RwLock::new(config),
@@ -120,6 +129,7 @@ impl SlingEngine {
             store: Mutex::new(store),
             icons,
             search: SearchEngine::new(),
+            providers: RwLock::new(default_providers),
             snapshot: RwLock::new(initial_snapshot),
         })
     }
@@ -128,116 +138,30 @@ impl SlingEngine {
         &self.paths
     }
 
-    pub fn config(&self) -> SlingConfig {
-        self.config.read().clone()
-    }
-
-    pub fn save_config(&self, config: SlingConfig) -> SlingResult<()> {
-        let _io = self.config_io_lock.lock();
-        config.save(&self.paths.config_file)?;
-        *self.config.write() = config;
-        Ok(())
-    }
-
-    /// Atomically mutates and persists `config.toml` under serialized I/O lock without ever
-    /// holding `self.config.write()` across disk I/O (Guardrail #3: UI readers never block).
-    pub fn update_config(&self, mutate: impl FnOnce(&mut SlingConfig)) -> SlingResult<SlingConfig> {
-        let _io = self.config_io_lock.lock();
-        let (prev, next) = {
-            let mut guard = self.config.write();
-            let prev = guard.clone();
-            mutate(&mut guard);
-            (prev, guard.clone())
-        };
-        if let Err(err) = next.save(&self.paths.config_file) {
-            *self.config.write() = prev;
-            return Err(err);
+    /// Registers a pluggable [`ResultProvider`] extension (replacing any existing provider with
+    /// the same [`ResultProvider::name`] so repeated registration stays idempotent).
+    pub fn register_provider(&self, provider: Arc<dyn ResultProvider>) {
+        let mut guard = self.providers.write();
+        if let Some(existing) = guard.iter_mut().find(|p| p.name() == provider.name()) {
+            *existing = provider;
+        } else {
+            guard.push(provider);
         }
-        Ok(next)
     }
 
-    /// Applies an ordered in-memory config mutation (zero disk I/O, UI-thread safe).
-    /// Call `flush_config()` on a background thread afterward to persist the latest state.
-    pub fn update_config_in_memory(&self, mutate: impl FnOnce(&mut SlingConfig)) -> SlingConfig {
-        let mut guard = self.config.write();
-        mutate(&mut guard);
-        guard.clone()
+    /// Lists the names of all registered [`ResultProvider`] extensions in evaluation order.
+    pub fn provider_names(&self) -> Vec<&'static str> {
+        self.providers.read().iter().map(|p| p.name()).collect()
     }
 
-    /// Persists the latest in-memory `SlingConfig` snapshot to `config.toml` under a
-    /// serialized I/O lock so concurrent background flushes never clobber newer updates
-    /// or race on Windows atomic temp-file replacement.
-    pub fn flush_config(&self) -> SlingResult<()> {
-        let _io = self.config_io_lock.lock();
-        let latest = self.config.read().clone();
-        latest.save(&self.paths.config_file)
-    }
-
-    /// Registers a portable root directory (from Settings modal or Drag & Drop) and saves `config.toml`.
-    pub fn add_portable_root(
-        &self,
-        label: String,
-        path: PathBuf,
-        volume_serial: Option<String>,
-    ) -> SlingResult<SlingConfig> {
-        self.update_config(|cfg| {
-            let norm_new = path.to_string_lossy().to_ascii_lowercase();
-            if let Some(existing) = cfg
-                .portable_roots
-                .iter_mut()
-                .find(|r| r.path.to_string_lossy().to_ascii_lowercase() == norm_new)
-            {
-                existing.enabled = true;
-                if !label.trim().is_empty() {
-                    existing.label = label;
-                }
-                if volume_serial.is_some() {
-                    existing.volume_serial = volume_serial;
-                }
-            } else {
-                let root_id = format!(
-                    "root-{:08x}",
-                    xxhash_rust::xxh3::xxh3_64(norm_new.as_bytes()) as u32
-                );
-                let final_label = if label.trim().is_empty() {
-                    path.file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("Portable")
-                        .to_string()
-                } else {
-                    label
-                };
-                let max_depth = cfg.max_scan_depth;
-                cfg.portable_roots.push(PortableRoot {
-                    root_id,
-                    label: final_label,
-                    path,
-                    volume_serial,
-                    max_depth,
-                    enabled: true,
-                });
-            }
-        })
-    }
-
-    pub fn remove_portable_root(&self, root_id: &str) -> SlingResult<SlingConfig> {
-        self.update_config(|cfg| {
-            cfg.portable_roots.retain(|r| r.root_id != root_id);
-        })
-    }
-
-    pub fn toggle_portable_root(&self, root_id: &str) -> SlingResult<SlingConfig> {
-        self.update_config(|cfg| {
-            if let Some(root) = cfg.portable_roots.iter_mut().find(|r| r.root_id == root_id) {
-                root.enabled = !root.enabled;
-            }
-        })
-    }
-
-    /// Queries built-in `ResultProvider` extensions (Calculator, System Commands).
+    /// Queries all registered [`ResultProvider`] extensions (built-in Calculator, System Commands,
+    /// and any custom providers added via [`Self::register_provider`]).
     pub fn query_providers(&self, query: &str) -> Vec<ProviderResult> {
-        let mut out = CalculatorProvider.query(query);
-        out.extend(SystemCommandProvider.query(query));
+        let providers = self.providers.read().clone();
+        let mut out = Vec::new();
+        for provider in providers {
+            out.extend(provider.query(query));
+        }
         out
     }
 
@@ -287,16 +211,6 @@ impl SlingEngine {
     /// Lock-free-fast read of the latest published immutable snapshot.
     pub fn snapshot(&self) -> Arc<IndexSnapshot> {
         Arc::clone(&self.snapshot.read())
-    }
-
-    pub fn watched_portable_dirs(&self) -> Vec<PathBuf> {
-        self.config
-            .read()
-            .portable_roots
-            .iter()
-            .filter(|r| r.enabled && r.path.is_dir())
-            .map(|r| r.path.clone())
-            .collect()
     }
 
     pub fn start_watcher(
@@ -459,37 +373,6 @@ impl SlingEngine {
         *guard = Arc::clone(&next);
         Ok(next)
     }
-}
-
-fn build_offline_catalog_records(entries: &[AppEntry]) -> Vec<AiEnrichmentRecord> {
-    let mut rows = Vec::new();
-    for entry in entries {
-        if entry.source == sling_core::SourceKind::Command {
-            continue;
-        }
-        let stem = entry
-            .target_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        let hit = lookup_offline_catalog(&entry.name, stem).or_else(|| {
-            // Start Menu `.lnk` shortcuts with arguments store the target `.exe` stem in `aliases`.
-            entry
-                .aliases
-                .iter()
-                .find_map(|alias| lookup_offline_catalog(&entry.name, alias))
-        });
-        if let Some(hit) = hit {
-            rows.push(AiEnrichmentRecord {
-                app_id: entry.id.clone(),
-                category: Some(hit.category.to_string()),
-                summary: hit.summary.to_string(),
-                keywords: hit.keywords.iter().map(|&k| k.to_string()).collect(),
-                source_model: "offline-catalog".to_string(),
-            });
-        }
-    }
-    rows
 }
 
 #[cfg(test)]
@@ -870,5 +753,57 @@ mod tests {
             })
             .count();
         assert_eq!(enriched_in_snap, 15);
+    }
+
+    struct StubPrefixProvider {
+        label: &'static str,
+    }
+    impl ResultProvider for StubPrefixProvider {
+        fn name(&self) -> &'static str {
+            "stub-web"
+        }
+
+        fn query(&self, input: &str) -> Vec<ProviderResult> {
+            let Some(term) = input.trim().strip_prefix("gh ").map(str::trim) else {
+                return Vec::new();
+            };
+            if term.is_empty() {
+                return Vec::new();
+            }
+            vec![ProviderResult {
+                id: "web::github".into(),
+                title: format!("{}: {term}", self.label),
+                subtitle: format!("https://github.com/search?q={term}"),
+                copy_text: Some(format!("https://github.com/search?q={term}")),
+            }]
+        }
+    }
+
+    #[test]
+    fn register_provider_extends_and_replaces_by_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StoragePaths::from_root(StorageMode::Portable, tmp.path().join("data"));
+        let engine = SlingEngine::bootstrap(paths).unwrap();
+
+        assert_eq!(
+            engine.provider_names(),
+            vec!["calculator", "system-commands"]
+        );
+
+        engine.register_provider(Arc::new(StubPrefixProvider { label: "GitHub v1" }));
+        assert_eq!(
+            engine.provider_names(),
+            vec!["calculator", "system-commands", "stub-web"]
+        );
+        let hits = engine.query_providers("gh sling");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "GitHub v1: sling");
+
+        // Re-registering the same provider name replaces in place without duplicates.
+        engine.register_provider(Arc::new(StubPrefixProvider { label: "GitHub v2" }));
+        assert_eq!(engine.provider_names().len(), 3);
+        let hits_v2 = engine.query_providers("gh sling");
+        assert_eq!(hits_v2.len(), 1);
+        assert_eq!(hits_v2[0].title, "GitHub v2: sling");
     }
 }

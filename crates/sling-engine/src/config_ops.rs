@@ -1,0 +1,154 @@
+use std::path::PathBuf;
+
+use sling_core::{AppEntry, PortableRoot, SlingConfig, SlingResult};
+
+use crate::{AiEnrichmentRecord, SlingEngine, lookup_offline_catalog};
+
+impl SlingEngine {
+    pub fn config(&self) -> SlingConfig {
+        self.config.read().clone()
+    }
+
+    pub fn save_config(&self, config: SlingConfig) -> SlingResult<()> {
+        let _io = self.config_io_lock.lock();
+        config.save(&self.paths.config_file)?;
+        *self.config.write() = config;
+        Ok(())
+    }
+
+    /// Atomically mutates and persists `config.toml` under serialized I/O lock without ever
+    /// holding `self.config.write()` across disk I/O (Guardrail #3: UI readers never block).
+    pub fn update_config(&self, mutate: impl FnOnce(&mut SlingConfig)) -> SlingResult<SlingConfig> {
+        let _io = self.config_io_lock.lock();
+        let (prev, next) = {
+            let mut guard = self.config.write();
+            let prev = guard.clone();
+            mutate(&mut guard);
+            (prev, guard.clone())
+        };
+        if let Err(err) = next.save(&self.paths.config_file) {
+            *self.config.write() = prev;
+            return Err(err);
+        }
+        Ok(next)
+    }
+
+    /// Applies an ordered in-memory config mutation (zero disk I/O, UI-thread safe).
+    /// Call `flush_config()` on a background thread afterward to persist the latest state.
+    pub fn update_config_in_memory(&self, mutate: impl FnOnce(&mut SlingConfig)) -> SlingConfig {
+        let mut guard = self.config.write();
+        mutate(&mut guard);
+        guard.clone()
+    }
+
+    /// Persists the latest in-memory `SlingConfig` snapshot to `config.toml` under a
+    /// serialized I/O lock so concurrent background flushes never clobber newer updates
+    /// or race on Windows atomic temp-file replacement.
+    pub fn flush_config(&self) -> SlingResult<()> {
+        let _io = self.config_io_lock.lock();
+        let latest = self.config.read().clone();
+        latest.save(&self.paths.config_file)
+    }
+
+    /// Registers a portable root directory (from Settings modal or Drag & Drop) and saves `config.toml`.
+    pub fn add_portable_root(
+        &self,
+        label: String,
+        path: PathBuf,
+        volume_serial: Option<String>,
+    ) -> SlingResult<SlingConfig> {
+        self.update_config(|cfg| {
+            let norm_new = path.to_string_lossy().to_ascii_lowercase();
+            if let Some(existing) = cfg
+                .portable_roots
+                .iter_mut()
+                .find(|r| r.path.to_string_lossy().to_ascii_lowercase() == norm_new)
+            {
+                existing.enabled = true;
+                if !label.trim().is_empty() {
+                    existing.label = label;
+                }
+                if volume_serial.is_some() {
+                    existing.volume_serial = volume_serial;
+                }
+            } else {
+                let root_id = format!(
+                    "root-{:08x}",
+                    xxhash_rust::xxh3::xxh3_64(norm_new.as_bytes()) as u32
+                );
+                let final_label = if label.trim().is_empty() {
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("Portable")
+                        .to_string()
+                } else {
+                    label
+                };
+                let max_depth = cfg.max_scan_depth;
+                cfg.portable_roots.push(PortableRoot {
+                    root_id,
+                    label: final_label,
+                    path,
+                    volume_serial,
+                    max_depth,
+                    enabled: true,
+                });
+            }
+        })
+    }
+
+    pub fn remove_portable_root(&self, root_id: &str) -> SlingResult<SlingConfig> {
+        self.update_config(|cfg| {
+            cfg.portable_roots.retain(|r| r.root_id != root_id);
+        })
+    }
+
+    pub fn toggle_portable_root(&self, root_id: &str) -> SlingResult<SlingConfig> {
+        self.update_config(|cfg| {
+            if let Some(root) = cfg.portable_roots.iter_mut().find(|r| r.root_id == root_id) {
+                root.enabled = !root.enabled;
+            }
+        })
+    }
+
+    pub fn watched_portable_dirs(&self) -> Vec<PathBuf> {
+        self.config
+            .read()
+            .portable_roots
+            .iter()
+            .filter(|r| r.enabled && r.path.is_dir())
+            .map(|r| r.path.clone())
+            .collect()
+    }
+}
+
+pub(crate) fn build_offline_catalog_records(entries: &[AppEntry]) -> Vec<AiEnrichmentRecord> {
+    let mut rows = Vec::new();
+    for entry in entries {
+        if entry.source == sling_core::SourceKind::Command {
+            continue;
+        }
+        let stem = entry
+            .target_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let hit = lookup_offline_catalog(&entry.name, stem).or_else(|| {
+            // Start Menu `.lnk` shortcuts with arguments store the target `.exe` stem in `aliases`.
+            entry
+                .aliases
+                .iter()
+                .find_map(|alias| lookup_offline_catalog(&entry.name, alias))
+        });
+        if let Some(hit) = hit {
+            rows.push(AiEnrichmentRecord {
+                app_id: entry.id.clone(),
+                category: Some(hit.category.to_string()),
+                summary: hit.summary.to_string(),
+                keywords: hit.keywords.iter().map(|&k| k.to_string()).collect(),
+                source_model: "offline-catalog".to_string(),
+            });
+        }
+    }
+    rows
+}

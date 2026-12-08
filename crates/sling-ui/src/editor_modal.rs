@@ -9,9 +9,10 @@ use gpui_kit::{
     },
     div, point, px, rgba,
 };
-use sling_core::AppId;
+use sling_core::{AppId, UiLanguage};
 
 use crate::{
+    i18n::strings,
     launcher::SlingLauncher,
     theme::{Palette, s},
     widgets::kbd_cap,
@@ -26,9 +27,11 @@ pub struct MetadataEditorState {
 
 pub fn render_metadata_editor(
     editor: &MetadataEditorState,
+    lang: UiLanguage,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
 ) -> impl IntoElement {
+    let t = strings(lang);
     let shadow = BoxShadow {
         color: rgba(0x00000090).into(),
         offset: point(px(0.0), px(16.0)),
@@ -102,7 +105,10 @@ pub fn render_metadata_editor(
                                         .text_size(s(13.0))
                                         .font_semibold()
                                         .text_color(p.text_primary)
-                                        .child(format!("编辑元数据 · {}", editor.app_name)),
+                                        .child(format!(
+                                            "{} · {}",
+                                            t.meta_title_prefix, editor.app_name
+                                        )),
                                 ),
                         )
                         .child(div().flex_none().child(kbd_cap("Esc", p))),
@@ -115,7 +121,7 @@ pub fn render_metadata_editor(
                             div()
                                 .text_size(s(11.0))
                                 .text_color(p.text_secondary)
-                                .child("自定义别名（英文逗号分隔，如 pot, 播放器）"),
+                                .child(t.meta_aliases_label),
                         )
                         .child(
                             div()
@@ -142,7 +148,7 @@ pub fn render_metadata_editor(
                             div()
                                 .text_size(s(11.0))
                                 .text_color(p.text_secondary)
-                                .child("自定义分类（用于 Ctrl+G 便携网格分组）"),
+                                .child(t.meta_category_label),
                         )
                         .child(
                             div()
@@ -183,7 +189,7 @@ pub fn render_metadata_editor(
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.close_metadata_editor(window, cx);
                                 }))
-                                .child("取消"),
+                                .child(t.meta_cancel),
                         )
                         .child(
                             div()
@@ -202,7 +208,7 @@ pub fn render_metadata_editor(
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.save_metadata_editor(window, cx);
                                 }))
-                                .child("保存"),
+                                .child(t.meta_save),
                         ),
                 ),
         )

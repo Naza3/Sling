@@ -2,10 +2,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use gpui_kit::{App, Context, Window, component::Theme, px, size};
-use sling_core::{BackdropStyle, LauncherLayoutMode, ResidencyMode, SlingConfig, ViewMode};
+use sling_core::{
+    BackdropStyle, LanguagePreference, LauncherLayoutMode, ResidencyMode, SlingConfig, UiLanguage,
+    ViewMode,
+};
 
-use super::SlingLauncher;
+use super::{SlingLauncher, project_items};
 use crate::{
+    i18n::{format_root_summary, strings},
     model::FilterTab,
     theme::{
         BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH, UI_SCALE_PRESETS, compact_bar_logical_height,
@@ -59,6 +63,14 @@ impl SlingLauncher {
 
     pub fn layout_mode(&self) -> LauncherLayoutMode {
         self.layout_mode
+    }
+
+    pub fn language_preference(&self) -> LanguagePreference {
+        self.language_pref
+    }
+
+    pub fn resolved_language(&self) -> UiLanguage {
+        self.lang
     }
 
     pub fn current_hotkey(&self) -> &str {
@@ -159,7 +171,11 @@ impl SlingLauncher {
         self.sync_window_size(window, cx);
         self.persist_config_change(|cfg| cfg.layout_mode = mode, cx);
         self.status_toast = Some((
-            format!("启动器形态已切换为 {}", mode.label_zh()).into(),
+            match self.lang {
+                UiLanguage::ZhCn => format!("启动器形态已切换为 {}", mode.label(self.lang)),
+                UiLanguage::EnUs => format!("Layout switched to {}", mode.label(self.lang)),
+            }
+            .into(),
             true,
         ));
         cx.notify();
@@ -208,7 +224,14 @@ impl SlingLauncher {
         self.sync_window_size(window, cx);
 
         self.persist_config_change(|cfg| cfg.ui_scale_percent = clamped, cx);
-        self.status_toast = Some((format!("界面缩放已设为 {clamped}%").into(), true));
+        self.status_toast = Some((
+            match self.lang {
+                UiLanguage::ZhCn => format!("界面缩放已设为 {clamped}%"),
+                UiLanguage::EnUs => format!("UI scale set to {clamped}%"),
+            }
+            .into(),
+            true,
+        ));
         cx.notify();
     }
 
@@ -245,7 +268,14 @@ impl SlingLauncher {
         self.sync_rem_and_font_size(window, cx);
         self.sync_window_size(window, cx);
         self.persist_config_change(|cfg| cfg.font_size_px = clamped, cx);
-        self.status_toast = Some((format!("字体大小已设为 {clamped}px").into(), true));
+        self.status_toast = Some((
+            match self.lang {
+                UiLanguage::ZhCn => format!("字体大小已设为 {clamped}px"),
+                UiLanguage::EnUs => format!("Font size set to {clamped}px"),
+            }
+            .into(),
+            true,
+        ));
         cx.notify();
     }
 
@@ -255,11 +285,12 @@ impl SlingLauncher {
         self.always_on_top = next;
         (self.callbacks.on_always_on_top_change)(next);
         self.persist_config_change(|cfg| cfg.always_on_top = next, cx);
+        let t = strings(self.lang);
         self.status_toast = Some((
             if next {
-                "已开启窗口始终置顶"
+                t.toast_topmost_on
             } else {
-                "已关闭窗口始终置顶"
+                t.toast_topmost_off
             }
             .into(),
             true,
@@ -302,7 +333,11 @@ impl SlingLauncher {
 
         self.persist_config_change(|cfg| cfg.backdrop = style, cx);
         self.status_toast = Some((
-            format!("窗口材质已切换为 {}", style.label_zh()).into(),
+            match self.lang {
+                UiLanguage::ZhCn => format!("窗口材质已切换为 {}", style.label(self.lang)),
+                UiLanguage::EnUs => format!("Window material set to {}", style.label(self.lang)),
+            }
+            .into(),
             true,
         ));
         cx.notify();
@@ -343,7 +378,14 @@ impl SlingLauncher {
             }
         }
         self.persist_config_change(|cfg| cfg.window_opacity_percent = clamped, cx);
-        self.status_toast = Some((format!("背景不透明度已设为 {clamped}%").into(), true));
+        self.status_toast = Some((
+            match self.lang {
+                UiLanguage::ZhCn => format!("背景不透明度已设为 {clamped}%"),
+                UiLanguage::EnUs => format!("Backdrop opacity set to {clamped}%"),
+            }
+            .into(),
+            true,
+        ));
         cx.notify();
     }
 
@@ -356,7 +398,75 @@ impl SlingLauncher {
         (self.callbacks.on_residency_change)(mode);
 
         self.persist_config_change(|cfg| cfg.residency_mode = mode, cx);
-        self.status_toast = Some((format!("常驻形态已切换为 {}", mode.label_zh()).into(), true));
+        self.status_toast = Some((
+            match self.lang {
+                UiLanguage::ZhCn => format!("常驻形态已切换为 {}", mode.label(self.lang)),
+                UiLanguage::EnUs => format!("Residency mode set to {}", mode.label(self.lang)),
+            }
+            .into(),
+            true,
+        ));
+        cx.notify();
+    }
+
+    /// Switches UI language (`Auto / 简体中文 / English`) live, syncing search/modal
+    /// placeholders, item labels, and the native Windows system tray menu.
+    pub fn set_language_preference(
+        &mut self,
+        pref: LanguagePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.language_pref == pref {
+            return;
+        }
+        let next_lang = pref.resolve(&self.callbacks.system_locale);
+        self.language_pref = pref;
+        self.lang = next_lang;
+
+        let t = strings(next_lang);
+        self.search_input.update(cx, |i, cx| {
+            i.set_placeholder(t.search_placeholder, window, cx)
+        });
+        if let Some(modal) = &self.settings_modal {
+            modal.root_path_input.update(cx, |i, cx| {
+                i.set_placeholder(t.roots_path_placeholder, window, cx)
+            });
+            modal.root_label_input.update(cx, |i, cx| {
+                i.set_placeholder(t.roots_label_placeholder, window, cx)
+            });
+            modal.ai_base_url_input.update(cx, |i, cx| {
+                i.set_placeholder(t.ai_url_placeholder, window, cx)
+            });
+            modal.ai_model_input.update(cx, |i, cx| {
+                i.set_placeholder(t.ai_model_placeholder, window, cx)
+            });
+            let key_ph = if self.has_ai_key {
+                t.ai_key_saved_placeholder
+            } else {
+                t.ai_key_empty_placeholder
+            };
+            modal
+                .ai_api_key_input
+                .update(cx, |i, cx| i.set_placeholder(key_ph, window, cx));
+        }
+
+        let cfg = self.engine.config();
+        let (items, id_to_idx) = project_items(&self.snapshot, &self.engine, next_lang);
+        self.items = items;
+        self.id_to_idx = id_to_idx;
+        self.portable_root_label = format_root_summary(&cfg, next_lang);
+        (self.callbacks.on_language_change)(next_lang);
+
+        self.persist_config_change(|c| c.language = pref, cx);
+        self.status_toast = Some((
+            match next_lang {
+                UiLanguage::ZhCn => format!("界面语言已切换为 {}", pref.label(next_lang)),
+                UiLanguage::EnUs => format!("Language switched to {}", pref.label(next_lang)),
+            }
+            .into(),
+            true,
+        ));
         cx.notify();
     }
 }

@@ -95,6 +95,7 @@ impl AppDiscoverer for FixtureDiscoverer {
 #[derive(Default)]
 struct RecordingExecutor {
     launched: Mutex<Vec<LaunchSpec>>,
+    opened_folders: Mutex<Vec<PathBuf>>,
     uninstalled: Mutex<Vec<AppId>>,
     cancel_next_uninstall: AtomicBool,
 }
@@ -105,7 +106,11 @@ impl AppExecutor for RecordingExecutor {
         Ok(())
     }
 
-    fn open_containing_folder(&self, _target: &Path) -> SlingResult<()> {
+    fn open_containing_folder(&self, target: &Path) -> SlingResult<()> {
+        self.opened_folders
+            .lock()
+            .unwrap()
+            .push(target.to_path_buf());
         Ok(())
     }
 
@@ -887,4 +892,110 @@ fn offline_catalog_and_ai_enrichment_enable_functional_search_in_ui(cx: &mut Tes
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn language_switching_about_diagnostics_and_portable_onboarding_flow(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let lang_events = Arc::new(Mutex::new(Vec::<sling_core::UiLanguage>::new()));
+    let lang_events_w = Arc::clone(&lang_events);
+
+    let callbacks = LauncherCallbacks {
+        system_locale: "en-US".to_string(),
+        on_language_change: Arc::new(move |lang| {
+            lang_events_w.lock().unwrap().push(lang);
+        }),
+        ..LauncherCallbacks::default()
+    };
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        callbacks,
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // Auto preference resolves against injected system_locale ("en-US" -> EnUs).
+        assert_eq!(
+            launcher.read(cx).language_preference(),
+            sling_core::LanguagePreference::Auto
+        );
+        assert_eq!(
+            launcher.read(cx).resolved_language(),
+            sling_core::UiLanguage::EnUs
+        );
+
+        // First-run portable root onboarding banner shows when portable_roots is empty & query is empty.
+        assert!(window.try_find("portable-onboarding-banner").is_some());
+        window.input("pot", cx);
+        assert!(window.try_find("portable-onboarding-banner").is_none());
+        window.press("escape", cx);
+        assert!(window.try_find("portable-onboarding-banner").is_some());
+
+        // Clicking the onboarding banner opens Settings directly.
+        window.click("portable-onboarding-banner", cx);
+        assert!(window.try_find("settings-modal-card").is_some());
+
+        // Scroll down to Language section, switch to ZhCn then EnUs, verify live updates.
+        window.scroll(
+            "settings-scroll-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-360.0))),
+            cx,
+        );
+        window.click("lang-zh", cx);
+        assert_eq!(
+            launcher.read(cx).resolved_language(),
+            sling_core::UiLanguage::ZhCn
+        );
+        window.click("lang-en", cx);
+        assert_eq!(
+            launcher.read(cx).resolved_language(),
+            sling_core::UiLanguage::EnUs
+        );
+
+        // Switch to About & Diagnostics tab and exercise Open Data, Open Logs, Copy Diagnostics.
+        window.click("settings-tab-about", cx);
+        assert!(window.try_find("settings-about-body").is_some());
+        window.click("settings-open-data-dir", cx);
+        window.click("settings-open-logs-dir", cx);
+        window.click("settings-copy-diagnostics", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+
+    assert_eq!(
+        *lang_events.lock().unwrap(),
+        vec![sling_core::UiLanguage::ZhCn, sling_core::UiLanguage::EnUs]
+    );
+    let opened = executor.opened_folders.lock().unwrap();
+    assert_eq!(opened.len(), 2);
+    assert!(
+        opened.contains(&engine.paths().root_dir),
+        "expected root_dir in opened folders: {opened:?}"
+    );
+    assert!(
+        opened.contains(&engine.paths().logs_dir),
+        "expected logs_dir in opened folders: {opened:?}"
+    );
+
+    let clip = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("clipboard should hold sanitized diagnostic summary");
+    assert!(clip.contains("Sling Diagnostics"));
+    assert!(clip.contains("Renderer: gpui-fast"));
+    assert!(clip.contains("Language: EnUs -> en-US"));
+    assert!(
+        !clip.contains(":\\"),
+        "diagnostic summary must not leak local filesystem paths: {clip}"
+    );
+
+    let cfg = sling_core::SlingConfig::load_or_default(&engine.paths().config_file)
+        .expect("reload config.toml");
+    assert_eq!(cfg.language, sling_core::LanguagePreference::EnUs);
 }

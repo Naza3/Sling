@@ -5,6 +5,7 @@ mod assets;
 mod editor_modal;
 mod grid_view;
 mod hotkey_capture;
+mod i18n;
 mod inspector;
 mod launcher;
 mod model;

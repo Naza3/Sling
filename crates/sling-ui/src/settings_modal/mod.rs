@@ -1,3 +1,4 @@
+mod about;
 mod ai_section;
 mod appearance;
 mod roots;
@@ -13,15 +14,18 @@ use gpui_kit::{
     div, point, px, rgba,
 };
 use sling_core::{
-    AppId, BackdropStyle, LauncherLayoutMode, ResidencyMode, SlingConfig, StorageMode,
+    AppId, BackdropStyle, LanguagePreference, LauncherLayoutMode, ResidencyMode, SlingConfig,
+    StorageMode, UiLanguage,
 };
 
 use self::{
+    about::render_about_section,
     ai_section::render_ai_section,
     appearance::render_appearance_section,
     roots::{render_hidden_items_section, render_portable_roots_section},
 };
 use crate::{
+    i18n::{storage_mode_label, strings},
     launcher::SlingLauncher,
     theme::{Palette, s},
     widgets::kbd_cap,
@@ -32,12 +36,14 @@ pub enum SettingsTab {
     #[default]
     General,
     Ai,
+    About,
 }
 
 pub struct SettingsModalState {
     pub active_tab: SettingsTab,
     pub general_scroll_handle: ScrollHandle,
     pub ai_scroll_handle: ScrollHandle,
+    pub about_scroll_handle: ScrollHandle,
     pub recording_hotkey: bool,
     pub hotkey_hint: Option<SharedString>,
     pub root_path_input: Entity<InputState>,
@@ -53,6 +59,8 @@ pub struct SettingsModalProps<'a> {
     pub config: &'a SlingConfig,
     pub storage_mode: StorageMode,
     pub storage_root: &'a str,
+    pub log_file_path: &'a str,
+    pub indexed_count: usize,
     pub hidden_items: &'a [(AppId, String)],
     pub autostart_on: bool,
     pub dark_mode: bool,
@@ -63,6 +71,8 @@ pub struct SettingsModalProps<'a> {
     pub window_opacity_percent: u8,
     pub residency_mode: ResidencyMode,
     pub layout_mode: LauncherLayoutMode,
+    pub language_pref: LanguagePreference,
+    pub lang: UiLanguage,
     pub current_hotkey: &'a str,
     pub has_ai_key: bool,
     pub ai_running: bool,
@@ -86,10 +96,9 @@ pub fn render_settings_modal(
         spread_radius: px(0.0),
         inset: false,
     };
-    let mode_label = match props.storage_mode {
-        StorageMode::Portable => "自身便携模式 (Portable · data/)",
-        StorageMode::Standard => "标准安装模式 (Standard · %LOCALAPPDATA%)",
-    };
+    let lang = props.lang;
+    let t = strings(lang);
+    let mode_label = storage_mode_label(props.storage_mode, lang);
 
     div()
         .id("settings-modal-backdrop")
@@ -156,7 +165,7 @@ pub fn render_settings_modal(
                                         .text_size(s(13.5))
                                         .font_semibold()
                                         .text_color(p.text_primary)
-                                        .child("Sling 偏好设置"),
+                                        .child(t.settings_title),
                                 ),
                         )
                         .child(
@@ -165,7 +174,7 @@ pub fn render_settings_modal(
                                 .gap(s(6.0))
                                 .child(settings_tab_btn(
                                     "settings-tab-general",
-                                    "外观与目录",
+                                    t.settings_tab_general,
                                     state.active_tab == SettingsTab::General,
                                     p,
                                     cx.listener(|this, _, _, cx| {
@@ -174,11 +183,20 @@ pub fn render_settings_modal(
                                 ))
                                 .child(settings_tab_btn(
                                     "settings-tab-ai",
-                                    "AI 与隐私",
+                                    t.settings_tab_ai,
                                     state.active_tab == SettingsTab::Ai,
                                     p,
                                     cx.listener(|this, _, _, cx| {
                                         this.set_settings_tab(SettingsTab::Ai, cx);
+                                    }),
+                                ))
+                                .child(settings_tab_btn(
+                                    "settings-tab-about",
+                                    t.settings_tab_about,
+                                    state.active_tab == SettingsTab::About,
+                                    p,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.set_settings_tab(SettingsTab::About, cx);
                                     }),
                                 ))
                                 .child(kbd_cap("Esc", p)),
@@ -210,13 +228,15 @@ pub fn render_settings_modal(
                                     props.backdrop,
                                     props.window_opacity_percent,
                                     props.residency_mode,
+                                    props.language_pref,
+                                    lang,
                                     p,
                                     cx,
                                 ))
                                 .child(div().h(px(1.0)).w_full().bg(p.divider))
-                                .child(render_portable_roots_section(state, config, p, cx))
+                                .child(render_portable_roots_section(state, config, lang, p, cx))
                                 .child(div().h(px(1.0)).w_full().bg(p.divider))
-                                .child(render_hidden_items_section(hidden_items, p, cx))
+                                .child(render_hidden_items_section(hidden_items, lang, p, cx))
                                 .into_any_element(),
                             SettingsTab::Ai => v_flex()
                                 .id("settings-ai-body")
@@ -231,6 +251,26 @@ pub fn render_settings_modal(
                                     &config.ai,
                                     props.has_ai_key,
                                     props.ai_running,
+                                    lang,
+                                    p,
+                                    cx,
+                                ))
+                                .into_any_element(),
+                            SettingsTab::About => v_flex()
+                                .id("settings-about-body")
+                                .test_support()
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&state.about_scroll_handle)
+                                .gap(s(10.0))
+                                .pr(s(8.0))
+                                .child(render_about_section(
+                                    props.storage_mode,
+                                    storage_root,
+                                    props.log_file_path,
+                                    props.indexed_count,
+                                    config.portable_roots.len(),
+                                    lang,
                                     p,
                                     cx,
                                 ))
@@ -239,6 +279,7 @@ pub fn render_settings_modal(
                         .child(Scrollbar::vertical(match state.active_tab {
                             SettingsTab::General => &state.general_scroll_handle,
                             SettingsTab::Ai => &state.ai_scroll_handle,
+                            SettingsTab::About => &state.about_scroll_handle,
                         })),
                 )
                 .child(div().h(px(1.0)).w_full().flex_none().bg(p.divider))
@@ -247,6 +288,7 @@ pub fn render_settings_modal(
                     props.current_hotkey,
                     autostart_on,
                     dark_mode,
+                    lang,
                     p,
                     cx,
                 ))
@@ -296,7 +338,7 @@ pub fn render_settings_modal(
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.close_settings(window, cx);
                                 }))
-                                .child("完成"),
+                                .child(t.settings_done),
                         ),
                 ),
         )
@@ -340,16 +382,18 @@ fn render_hotkey_and_toggles_row(
     current_hotkey: &str,
     autostart_on: bool,
     dark_mode: bool,
+    lang: UiLanguage,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
 ) -> impl IntoElement {
+    let t = strings(lang);
     let recording = state.recording_hotkey;
     let hover_bg = p.pill_hover_bg;
     let recorder_text: SharedString = if recording {
         state
             .hotkey_hint
             .clone()
-            .unwrap_or_else(|| "请按下组合键 · Esc 取消".into())
+            .unwrap_or_else(|| t.settings_hotkey_prompt.into())
     } else {
         current_hotkey.to_string().into()
     };
@@ -370,7 +414,7 @@ fn render_hotkey_and_toggles_row(
                         .flex_none()
                         .text_size(s(11.5))
                         .text_color(p.text_secondary)
-                        .child("全局热键"),
+                        .child(t.settings_hotkey),
                 )
                 .child(
                     h_flex()
@@ -420,9 +464,9 @@ fn render_hotkey_and_toggles_row(
                                     p.text_faint
                                 })
                                 .child(if recording {
-                                    "录制中"
+                                    t.settings_hotkey_recording
                                 } else {
-                                    "按下录入"
+                                    t.settings_hotkey_click_to_bind
                                 }),
                         ),
                 ),
@@ -446,9 +490,9 @@ fn render_hotkey_and_toggles_row(
                             this.toggle_theme_public(window, cx);
                         }))
                         .child(if dark_mode {
-                            "暗色主题"
+                            t.settings_theme_dark
                         } else {
-                            "浅色主题"
+                            t.settings_theme_light
                         }),
                 )
                 .child(
@@ -480,9 +524,9 @@ fn render_hotkey_and_toggles_row(
                             this.toggle_autostart(cx);
                         }))
                         .child(if autostart_on {
-                            "开机自启: 开"
+                            t.settings_autostart_on
                         } else {
-                            "开机自启: 关"
+                            t.settings_autostart_off
                         }),
                 ),
         )

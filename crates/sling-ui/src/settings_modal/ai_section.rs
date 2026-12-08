@@ -6,10 +6,11 @@ use gpui_kit::{
     div,
     prelude::FluentBuilder as _,
 };
-use sling_core::AiConfig;
+use sling_core::{AiConfig, UiLanguage};
 
 use super::SettingsModalState;
 use crate::{
+    i18n::strings,
     launcher::SlingLauncher,
     theme::{Palette, s},
 };
@@ -19,9 +20,11 @@ pub(super) fn render_ai_section(
     ai_cfg: &AiConfig,
     has_ai_key: bool,
     ai_running: bool,
+    lang: UiLanguage,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
 ) -> impl IntoElement {
+    let t = strings(lang);
     let enabled = ai_cfg.enabled;
     let local_only = ai_cfg.local_only;
 
@@ -45,7 +48,7 @@ pub(super) fn render_ai_section(
                                 .text_size(s(11.0))
                                 .font_semibold()
                                 .text_color(p.text_secondary)
-                                .child("隐私优先 AI 自动分类与功能简介（支持功能搜索）"),
+                                .child(t.ai_heading),
                         ),
                 )
                 .child(
@@ -53,7 +56,11 @@ pub(super) fn render_ai_section(
                         .gap(s(5.0))
                         .child(toggle_pill(
                             "ai-toggle-enabled",
-                            if enabled { "AI 补全: 开" } else { "AI 补全: 关" },
+                            if enabled {
+                                t.ai_enabled_on
+                            } else {
+                                t.ai_enabled_off
+                            },
                             enabled,
                             p,
                             cx.listener(|this, _, _, cx| {
@@ -63,9 +70,9 @@ pub(super) fn render_ai_section(
                         .child(toggle_pill(
                             "ai-toggle-local-only",
                             if local_only {
-                                "隐私锁: 仅本机"
+                                t.ai_local_only_on
                             } else {
-                                "隐私锁: 允许云端"
+                                t.ai_local_only_off
                             },
                             local_only,
                             p,
@@ -86,9 +93,7 @@ pub(super) fn render_ai_section(
                 .text_size(s(10.0))
                 .line_height(s(14.5))
                 .text_color(p.text_muted)
-                .child(
-                    "内置常用软件词典零联网自动生效；开启 AI 后仅发送脱敏软件名与 exe 文件名，绝不上传路径、用户名或使用记录；API Key 经 Windows DPAPI 加密存储，手动分类始终优先于 AI。",
-                ),
+                .child(t.ai_privacy_note),
         )
         .child(
             h_flex()
@@ -173,7 +178,7 @@ pub(super) fn render_ai_section(
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.save_ai_settings(window, cx);
                         }))
-                        .child("保存"),
+                        .child(t.ai_save),
                 )
                 .when(has_ai_key, |this| {
                     this.child(
@@ -191,7 +196,7 @@ pub(super) fn render_ai_section(
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.clear_ai_api_key(cx);
                             }))
-                            .child("清除密钥"),
+                            .child(t.ai_clear_key),
                     )
                 })
                 .child(
@@ -221,9 +226,9 @@ pub(super) fn render_ai_section(
                                 .font_medium()
                                 .text_color(p.accent_text)
                                 .child(if ai_running {
-                                    "AI 补全中..."
+                                    t.ai_running
                                 } else {
-                                    "一键 AI 补全"
+                                    t.ai_run_btn
                                 }),
                         ),
                 ),

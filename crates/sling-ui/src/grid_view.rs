@@ -9,7 +9,10 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 
+use sling_core::UiLanguage;
+
 use crate::{
+    i18n::strings,
     launcher::SlingLauncher,
     model::{AppActionKind, UiItem},
     theme::{Palette, s},
@@ -24,12 +27,14 @@ pub type GridSection = (String, Vec<(usize, usize)>);
 pub fn group_grid_items(
     items: &[UiItem],
     matched_indices: &[(usize, Vec<usize>)],
+    lang: UiLanguage,
 ) -> (Vec<GridSection>, Vec<usize>) {
+    let pinned_heading = format!("00::{}", strings(lang).group_pinned);
     let mut grouped: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for &(item_idx, _) in matched_indices {
         let item = &items[item_idx];
         let group_key = if item.pinned {
-            "00::置顶常用 · PINNED".to_string()
+            pinned_heading.clone()
         } else {
             format!("01::{}", item.category)
         };
@@ -64,9 +69,11 @@ pub fn render_category_grid(
     sections: Vec<GridSection>,
     selected_idx: usize,
     scroll_handle: &ScrollHandle,
+    lang: UiLanguage,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
 ) -> impl IntoElement {
+    let t = strings(lang);
     div()
         .relative()
         .flex_1()
@@ -98,13 +105,13 @@ pub fn render_category_grid(
                                 div()
                                     .text_size(s(13.0))
                                     .text_color(p.text_secondary)
-                                    .child("当前筛选下暂无分类卡片"),
+                                    .child(t.grid_empty_title),
                             )
                             .child(
                                 div()
                                     .text_size(s(11.0))
                                     .text_color(p.text_muted)
-                                    .child("可将便携软件目录直接拖拽到窗口中收录"),
+                                    .child(t.grid_empty_hint),
                             ),
                     )
                 })
@@ -240,9 +247,12 @@ pub fn render_category_grid(
                                 .size(s(13.0))
                                 .text_color(p.accent_text),
                         )
-                        .child(div().text_size(s(11.0)).text_color(p.text_muted).child(
-                            "提示：直接将便携软件目录或 .exe 拖入窗口，即可一键收录并自动扫描",
-                        )),
+                        .child(
+                            div()
+                                .text_size(s(11.0))
+                                .text_color(p.text_muted)
+                                .child(t.grid_drop_tip),
+                        ),
                 ),
         )
         .child(Scrollbar::vertical(scroll_handle))

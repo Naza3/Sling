@@ -10,6 +10,7 @@ use sling_core::ViewMode;
 
 use super::SlingLauncher;
 use crate::{
+    i18n::{format_footer_status, strings},
     model::FilterTab,
     theme::{Palette, s},
     widgets::{footer_hint, kbd_cap},
@@ -229,7 +230,7 @@ impl SlingLauncher {
                             div()
                                 .text_size(s(11.5))
                                 .text_color(if active { p.text_primary } else { p.text_muted })
-                                .child(tab.label()),
+                                .child(tab.label(self.lang)),
                         )
                         .child(
                             div()
@@ -273,13 +274,14 @@ impl SlingLauncher {
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let footer_status = if self.is_scanning {
-            format!("Sling · {mode_tag} · 正在同步扫描...")
-        } else if scan_ms > 0 {
-            format!("Sling · {mode_tag} · {total_matched} 项就绪 ({scan_ms}ms)")
-        } else {
-            format!("Sling · {mode_tag} · {total_matched} 项就绪")
-        };
+        let t = strings(self.lang);
+        let footer_status = format_footer_status(
+            self.is_scanning,
+            mode_tag,
+            scan_ms,
+            total_matched,
+            self.lang,
+        );
 
         h_flex()
             .h(s(38.0))
@@ -347,18 +349,18 @@ impl SlingLauncher {
                     .items_center()
                     .gap(s(10.0))
                     .flex_none()
-                    .child(footer_hint("↑↓", "选择", p))
-                    .child(footer_hint("Tab", "筛选", p))
+                    .child(footer_hint("↑↓", t.footer_select, p))
+                    .child(footer_hint("Tab", t.footer_filter, p))
                     .child(footer_hint(
                         "Ctrl+G",
                         if self.view_mode == ViewMode::CategoryGrid {
-                            "列表"
+                            t.footer_list
                         } else {
-                            "网格"
+                            t.footer_grid
                         },
                         p,
                     ))
-                    .child(footer_hint("↵", "启动", p))
+                    .child(footer_hint("↵", t.footer_launch, p))
                     .child(
                         h_flex()
                             .id("footer-actions-btn")
@@ -388,7 +390,7 @@ impl SlingLauncher {
                                     } else {
                                         p.text_secondary
                                     })
-                                    .child("更多操作"),
+                                    .child(t.footer_more_actions),
                             )
                             .child(kbd_cap("Ctrl+K", p)),
                     ),

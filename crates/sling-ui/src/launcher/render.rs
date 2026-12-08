@@ -47,7 +47,7 @@ impl Render for SlingLauncher {
                 }
                 ViewMode::CategoryGrid => {
                     let (matched, total) = self.matched_items(&query);
-                    let (sections, ordered) = group_grid_items(&self.items, &matched);
+                    let (sections, ordered) = group_grid_items(&self.items, &matched, self.lang);
                     (calc, Vec::new(), sections, ordered, total)
                 }
             }
@@ -63,7 +63,10 @@ impl Render for SlingLauncher {
         } else {
             sel_items.get(sel_idx).map(|&idx| self.items[idx].clone())
         };
-        let active_actions = active_item.as_ref().map(actions_for).unwrap_or_default();
+        let active_actions = active_item
+            .as_ref()
+            .map(|item| actions_for(item, self.lang))
+            .unwrap_or_default();
         let mode_tag = match self.engine.paths().mode {
             StorageMode::Portable => "Portable",
             StorageMode::Standard => "Standard",
@@ -81,6 +84,7 @@ impl Render for SlingLauncher {
                 grid_sections,
                 sel_idx,
                 &self.grid_scroll_handle,
+                self.lang,
                 &p,
                 cx,
             )
@@ -368,6 +372,7 @@ impl Render for SlingLauncher {
                             this.child(render_inspector(
                                 active_item.as_ref(),
                                 &self.inspector_scroll_handle,
+                                self.lang,
                                 &p,
                                 cx,
                             ))
@@ -388,16 +393,19 @@ impl Render for SlingLauncher {
                     self.actions_anchor,
                     viewport,
                     rem_px,
+                    self.lang,
                     &p,
                     cx,
                 ))
             })
             .when_some(self.metadata_editor.as_ref(), |this, editor| {
-                this.child(render_metadata_editor(editor, &p, cx))
+                this.child(render_metadata_editor(editor, self.lang, &p, cx))
             })
             .when_some(self.settings_modal.as_ref(), |this, modal| {
                 let cfg = self.engine.config();
-                let storage_root = self.engine.paths().root_dir.display().to_string();
+                let paths = self.engine.paths();
+                let storage_root = paths.root_dir.display().to_string();
+                let log_file_path = paths.log_file().display().to_string();
                 let hidden_items: Vec<(AppId, String)> = self
                     .items
                     .iter()
@@ -406,8 +414,10 @@ impl Render for SlingLauncher {
                     .collect();
                 let props = SettingsModalProps {
                     config: &cfg,
-                    storage_mode: self.engine.paths().mode,
+                    storage_mode: paths.mode,
                     storage_root: &storage_root,
+                    log_file_path: &log_file_path,
+                    indexed_count: self.items.len(),
                     hidden_items: &hidden_items,
                     autostart_on: self.autostart_enabled,
                     dark_mode: self.dark_mode,
@@ -418,6 +428,8 @@ impl Render for SlingLauncher {
                     window_opacity_percent: self.window_opacity_percent,
                     residency_mode: self.residency_mode,
                     layout_mode: self.layout_mode,
+                    language_pref: self.language_pref,
+                    lang: self.lang,
                     current_hotkey: &self.current_hotkey,
                     has_ai_key: self.has_ai_key,
                     ai_running: self.ai_running,

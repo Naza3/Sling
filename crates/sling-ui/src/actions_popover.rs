@@ -7,7 +7,10 @@ use gpui_kit::{
     px, rgba,
 };
 
+use sling_core::UiLanguage;
+
 use crate::{
+    i18n::strings,
     launcher::SlingLauncher,
     model::ActionEntry,
     theme::{Palette, s},
@@ -49,9 +52,11 @@ pub fn render_actions_popover(
     anchor: Option<Point<Pixels>>,
     viewport: Size<Pixels>,
     rem_px: f32,
+    lang: UiLanguage,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
 ) -> impl IntoElement {
+    let t = strings(lang);
     let shadow = BoxShadow {
         color: rgba(0x00000078).into(),
         offset: point(px(0.0), px(12.0)),
@@ -146,7 +151,7 @@ pub fn render_actions_popover(
                                 .font_semibold()
                                 .text_color(p.text_muted)
                                 .truncate()
-                                .child(format!("操作 · {item_name}")),
+                                .child(format!("{} · {item_name}", t.actions_header_prefix)),
                         )
                         .child(div().flex_none().child(kbd_cap("Esc", p))),
                 )

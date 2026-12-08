@@ -1,0 +1,78 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use sling_core::{BackdropStyle, JsonHttpClient, ResidencyMode, UiLanguage};
+
+/// Volume serial resolver callback injected by `apps/sling`.
+pub type VolumeSerialResolver = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
+
+/// Dynamic directory watcher hook injected by `apps/sling`.
+pub type WatchDirCallback = Arc<dyn Fn(&Path) + Send + Sync>;
+
+/// Backdrop material sync callback (`(backdrop_style, dark_mode) -> dwm_supported`) injected by `apps/sling`.
+pub type BackdropChangeCallback = Arc<dyn Fn(BackdropStyle, bool) -> bool + Send + Sync>;
+
+/// Always-on-top z-order sync callback injected by `apps/sling`.
+pub type AlwaysOnTopChangeCallback = Arc<dyn Fn(bool) + Send + Sync>;
+
+/// Residency mode switch callback injected by `apps/sling`.
+pub type ResidencyChangeCallback = Arc<dyn Fn(ResidencyMode) + Send + Sync>;
+
+/// Language change callback injected by `apps/sling` (keeps native tray menu synced).
+pub type LanguageChangeCallback = Arc<dyn Fn(UiLanguage) + Send + Sync>;
+
+/// Encrypted secret save callback injected by `apps/sling` (DPAPI on Windows).
+pub type SaveSecretCallback = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+/// Encrypted secret loader callback injected by `apps/sling`.
+pub type LoadSecretCallback = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+/// Live logical client-area resize hook injected by `apps/sling` (bypasses stale GPUI frame cache).
+pub type ResizeClientCallback = Arc<dyn Fn(f32, f32) + Send + Sync>;
+
+/// Host callbacks injected by `apps/sling` (keeps `sling-ui` decoupled from `sling-win`).
+pub struct LauncherCallbacks {
+    pub system_locale: String,
+    pub on_rescan: Arc<dyn Fn() + Send + Sync>,
+    pub on_hide: Arc<dyn Fn() + Send + Sync>,
+    pub on_hotkey_change: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub on_hotkey_suspend: Arc<dyn Fn(bool) + Send + Sync>,
+    pub on_backdrop_change: BackdropChangeCallback,
+    pub on_always_on_top_change: AlwaysOnTopChangeCallback,
+    pub on_resize_client: Option<ResizeClientCallback>,
+    pub on_residency_change: ResidencyChangeCallback,
+    pub on_language_change: LanguageChangeCallback,
+    pub is_autostart_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub set_autostart_enabled: Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
+    pub resolve_volume_serial: VolumeSerialResolver,
+    pub on_watch_dir: WatchDirCallback,
+    pub ai_http_client: Option<Arc<dyn JsonHttpClient>>,
+    pub has_ai_key: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub load_ai_key: LoadSecretCallback,
+    pub save_ai_key: SaveSecretCallback,
+}
+
+impl Default for LauncherCallbacks {
+    fn default() -> Self {
+        Self {
+            system_locale: "zh-CN".to_string(),
+            on_rescan: Arc::new(|| {}),
+            on_hide: Arc::new(|| {}),
+            on_hotkey_change: Arc::new(|_| true),
+            on_hotkey_suspend: Arc::new(|_| {}),
+            on_backdrop_change: Arc::new(|_, _| true),
+            on_always_on_top_change: Arc::new(|_| {}),
+            on_resize_client: None,
+            on_residency_change: Arc::new(|_| {}),
+            on_language_change: Arc::new(|_| {}),
+            is_autostart_enabled: Arc::new(|| false),
+            set_autostart_enabled: Arc::new(|_| Ok(())),
+            resolve_volume_serial: Arc::new(|_| None),
+            on_watch_dir: Arc::new(|_| {}),
+            ai_http_client: None,
+            has_ai_key: Arc::new(|| false),
+            load_ai_key: Arc::new(|| None),
+            save_ai_key: Arc::new(|_| Ok(())),
+        }
+    }
+}

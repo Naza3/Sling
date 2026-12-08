@@ -6,10 +6,11 @@ use gpui_kit::{
     div,
     prelude::FluentBuilder as _,
 };
-use sling_core::{AppId, SlingConfig};
+use sling_core::{AppId, SlingConfig, UiLanguage};
 
 use super::SettingsModalState;
 use crate::{
+    i18n::strings,
     launcher::SlingLauncher,
     theme::{Palette, s},
 };
@@ -17,9 +18,11 @@ use crate::{
 pub(super) fn render_portable_roots_section(
     state: &SettingsModalState,
     config: &SlingConfig,
+    lang: UiLanguage,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
 ) -> impl IntoElement {
+    let t = strings(lang);
     v_flex()
         .gap(s(7.0))
         .child(
@@ -27,7 +30,7 @@ pub(super) fn render_portable_roots_section(
                 .text_size(s(11.0))
                 .font_semibold()
                 .text_color(p.text_secondary)
-                .child("便携软件根目录（也可直接将文件夹拖入主窗口）"),
+                .child(t.roots_heading),
         )
         .when(config.portable_roots.is_empty(), |this| {
             this.child(
@@ -40,7 +43,7 @@ pub(super) fn render_portable_roots_section(
                     .border_color(p.card_border)
                     .text_size(s(11.0))
                     .text_color(p.text_muted)
-                    .child("尚未配置便携根目录 — 在下方输入路径或直接拖拽目录即可收录"),
+                    .child(t.roots_empty),
             )
         })
         .children(config.portable_roots.iter().map(|root| {
@@ -105,7 +108,11 @@ pub(super) fn render_portable_roots_section(
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.toggle_portable_root_by_id(&id_toggle, cx);
                                 }))
-                                .child(if enabled { "禁用" } else { "启用" }),
+                                .child(if enabled {
+                                    t.roots_disable
+                                } else {
+                                    t.roots_enable
+                                }),
                         )
                         .child(
                             div()
@@ -192,7 +199,7 @@ pub(super) fn render_portable_roots_section(
                             div()
                                 .text_size(s(11.0))
                                 .text_color(p.accent_text)
-                                .child("添加"),
+                                .child(t.roots_add),
                         ),
                 ),
         )
@@ -200,9 +207,15 @@ pub(super) fn render_portable_roots_section(
 
 pub(super) fn render_hidden_items_section(
     hidden_items: &[(AppId, String)],
+    lang: UiLanguage,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
 ) -> impl IntoElement {
+    let t = strings(lang);
+    let heading = match lang {
+        UiLanguage::ZhCn => format!("已隐藏黑名单 ({} 项)", hidden_items.len()),
+        UiLanguage::EnUs => format!("Hidden Apps ({})", hidden_items.len()),
+    };
     v_flex()
         .gap(s(6.0))
         .child(
@@ -210,14 +223,14 @@ pub(super) fn render_hidden_items_section(
                 .text_size(s(11.0))
                 .font_semibold()
                 .text_color(p.text_secondary)
-                .child(format!("已隐藏黑名单 ({} 项)", hidden_items.len())),
+                .child(heading),
         )
         .when(hidden_items.is_empty(), |this| {
             this.child(
                 div()
                     .text_size(s(10.5))
                     .text_color(p.text_muted)
-                    .child("暂无隐藏条目 — 在主列表中按 Ctrl+H 可隐藏程序"),
+                    .child(t.blacklist_empty),
             )
         })
         .when(!hidden_items.is_empty(), |this| {
@@ -261,7 +274,7 @@ pub(super) fn render_hidden_items_section(
                                         div()
                                             .text_size(s(10.0))
                                             .text_color(p.accent_text)
-                                            .child("恢复"),
+                                            .child(t.blacklist_restore),
                                     )
                             })),
                     ),

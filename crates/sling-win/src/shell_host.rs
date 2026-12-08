@@ -1,12 +1,12 @@
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use sling_core::{SlingError, SlingResult};
+use sling_core::{SlingError, SlingResult, UiLanguage};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -38,6 +38,21 @@ const WM_REBIND_HOTKEY: u32 = WM_APP + 2;
 const WM_SET_TRAY_VISIBLE: u32 = WM_APP + 3;
 const WM_SUSPEND_HOTKEY: u32 = WM_APP + 4;
 
+fn encode_lang(lang: UiLanguage) -> u8 {
+    match lang {
+        UiLanguage::ZhCn => 0,
+        UiLanguage::EnUs => 1,
+    }
+}
+
+fn decode_lang(raw: u8) -> UiLanguage {
+    if raw == 0 {
+        UiLanguage::ZhCn
+    } else {
+        UiLanguage::EnUs
+    }
+}
+
 const MENU_TOGGLE: usize = 1001;
 const MENU_GRID: usize = 1002;
 const MENU_RESCAN: usize = 1003;
@@ -68,6 +83,7 @@ struct ShellThreadState {
     tray_visible: AtomicBool,
     tray_added: AtomicBool,
     hotkey_suspended: AtomicBool,
+    language: AtomicU8,
     on_command: Arc<dyn Fn(ShellCommand) + Send + Sync>,
     active_hotkey: parking_lot::Mutex<Option<(ParsedHotkey, String)>>,
     rebind_request: parking_lot::Mutex<Option<HotkeyRebindRequest>>,
@@ -85,6 +101,7 @@ impl WinShellHost {
     pub fn start(
         hotkey_spec: &str,
         show_tray: bool,
+        language: UiLanguage,
         on_command: impl Fn(ShellCommand) + Send + Sync + 'static,
     ) -> SlingResult<Self> {
         let (initial_hotkey, initial_label) = match parse_hotkey(hotkey_spec) {
@@ -100,6 +117,7 @@ impl WinShellHost {
             tray_visible: AtomicBool::new(show_tray),
             tray_added: AtomicBool::new(false),
             hotkey_suspended: AtomicBool::new(false),
+            language: AtomicU8::new(encode_lang(language)),
             on_command: Arc::new(on_command),
             active_hotkey: parking_lot::Mutex::new(
                 initial_hotkey.map(|hk| (hk, initial_label.clone())),
@@ -172,6 +190,13 @@ impl WinShellHost {
                 LPARAM(0),
             );
         }
+    }
+
+    /// Dynamically updates the language used by the native Windows system tray menu.
+    pub fn set_language(&self, lang: UiLanguage) {
+        self.state
+            .language
+            .store(encode_lang(lang), Ordering::SeqCst);
     }
 
     /// Dynamically shows or hides the Windows system tray icon without restarting Sling.
@@ -343,7 +368,25 @@ unsafe fn remove_tray_icon(hwnd: HWND) {
     }
 }
 
-unsafe fn show_tray_menu(hwnd: HWND) {
+unsafe fn show_tray_menu(hwnd: HWND, lang: UiLanguage) {
+    let (m_toggle, m_grid, m_rescan, m_settings, m_autostart, m_quit) = match lang {
+        UiLanguage::ZhCn => (
+            "显示 / 隐藏 Sling",
+            "便携分类网格 (Ctrl+G)",
+            "重新扫描目录",
+            "设置 (Ctrl+,)",
+            "开机自动启动",
+            "退出 Sling",
+        ),
+        UiLanguage::EnUs => (
+            "Show / Hide Sling",
+            "Portable Category Grid (Ctrl+G)",
+            "Rescan Directories",
+            "Settings (Ctrl+,)",
+            "Launch at Startup",
+            "Quit Sling",
+        ),
+    };
     // SAFETY: Standard Win32 TrackPopupMenu on the tray message window.
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
@@ -354,34 +397,19 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         } else {
             MF_STRING | MF_UNCHECKED
         };
-        let _ = AppendMenuW(
-            menu,
-            MF_STRING,
-            MENU_TOGGLE,
-            &HSTRING::from("显示 / 隐藏 Sling"),
-        );
-        let _ = AppendMenuW(
-            menu,
-            MF_STRING,
-            MENU_GRID,
-            &HSTRING::from("便携分类网格 (Ctrl+G)"),
-        );
-        let _ = AppendMenuW(menu, MF_STRING, MENU_RESCAN, &HSTRING::from("重新扫描目录"));
-        let _ = AppendMenuW(
-            menu,
-            MF_STRING,
-            MENU_SETTINGS,
-            &HSTRING::from("设置 (Ctrl+,)"),
-        );
+        let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE, &HSTRING::from(m_toggle));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_GRID, &HSTRING::from(m_grid));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_RESCAN, &HSTRING::from(m_rescan));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, &HSTRING::from(m_settings));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(
             menu,
             auto_flags,
             MENU_AUTOSTART,
-            &HSTRING::from("开机自动启动"),
+            &HSTRING::from(m_autostart),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, &HSTRING::from("退出 Sling"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, &HSTRING::from(m_quit));
 
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
@@ -499,7 +527,7 @@ unsafe extern "system" fn shell_wnd_proc(
                     if event == WM_LBUTTONUP {
                         (state.on_command)(ShellCommand::ToggleWindow);
                     } else if event == WM_RBUTTONUP {
-                        show_tray_menu(hwnd);
+                        show_tray_menu(hwnd, decode_lang(state.language.load(Ordering::SeqCst)));
                     }
                     return LRESULT(0);
                 }

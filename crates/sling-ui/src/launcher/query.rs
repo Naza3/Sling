@@ -4,6 +4,7 @@ use sling_core::{SourceKind, ViewMode};
 use super::{ListRow, MAX_RENDERED_ITEMS, SlingLauncher};
 use crate::{
     grid_view::group_grid_items,
+    i18n::strings,
     model::{ActionEntry, FilterTab, UiItem, actions_for},
 };
 
@@ -32,6 +33,7 @@ impl SlingLauncher {
     }
 
     pub(super) fn build_rows(&self, query: &str) -> (Vec<ListRow>, Vec<usize>, Vec<usize>, usize) {
+        let t = strings(self.lang);
         let (matched, total_matched) = self.matched_items(query);
         let mut rows = Vec::new();
         let mut selectable_item_indices = Vec::new();
@@ -39,7 +41,7 @@ impl SlingLauncher {
 
         if !query.trim().is_empty() {
             if !matched.is_empty() {
-                rows.push(ListRow::Heading("匹配结果"));
+                rows.push(ListRow::Heading(t.group_results));
                 for (item_idx, matched_indices) in matched {
                     let sel_ix = selectable_item_indices.len();
                     selectable_item_indices.push(item_idx);
@@ -61,23 +63,23 @@ impl SlingLauncher {
 
         type GroupRule = (&'static str, fn(&UiItem) -> bool);
         let groups: [GroupRule; 5] = [
-            ("置顶常用 · PINNED", |i| i.pinned),
-            ("最近常用 · RECENT", |i| {
+            (t.group_pinned, |i| i.pinned),
+            (t.group_recent, |i| {
                 !i.pinned && (i.launches > 0 || i.last_launched_at.is_some())
             }),
-            ("便携包 · PORTABLE", |i| {
+            (t.group_portable, |i| {
                 !i.pinned
                     && i.launches == 0
                     && i.last_launched_at.is_none()
                     && i.source == SourceKind::Portable
             }),
-            ("已安装 · INSTALLED", |i| {
+            (t.group_installed, |i| {
                 !i.pinned
                     && i.launches == 0
                     && i.last_launched_at.is_none()
                     && matches!(i.source, SourceKind::Installed | SourceKind::Uwp)
             }),
-            ("SCOOP 与系统命令", |i| {
+            (t.group_scoop_cmd, |i| {
                 !i.pinned
                     && i.launches == 0
                     && i.last_launched_at.is_none()
@@ -121,7 +123,7 @@ impl SlingLauncher {
             ViewMode::SearchList => self.build_rows(&q).1,
             ViewMode::CategoryGrid => {
                 let (matched, _) = self.matched_items(&q);
-                group_grid_items(&self.items, &matched).1
+                group_grid_items(&self.items, &matched, self.lang).1
             }
         };
         if sel_items.is_empty() {
@@ -133,7 +135,7 @@ impl SlingLauncher {
 
     pub(super) fn current_actions(&self, cx: &App) -> Vec<ActionEntry> {
         self.selected_item_index(cx)
-            .map(|idx| actions_for(&self.items[idx]))
+            .map(|idx| actions_for(&self.items[idx], self.lang))
             .unwrap_or_default()
     }
 
@@ -168,7 +170,7 @@ impl SlingLauncher {
             }
             ViewMode::CategoryGrid => {
                 let (matched, _) = self.matched_items(&q);
-                let (_, ordered) = group_grid_items(&self.items, &matched);
+                let (_, ordered) = group_grid_items(&self.items, &matched, self.lang);
                 let len = ordered.len();
                 if len == 0 {
                     return;

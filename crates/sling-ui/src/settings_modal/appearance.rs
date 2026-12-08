@@ -5,10 +5,13 @@ use gpui_kit::{
     div,
     prelude::FluentBuilder as _,
 };
-use sling_core::{BackdropStyle, LauncherLayoutMode, ResidencyMode, SlingConfig};
+use sling_core::{
+    BackdropStyle, LanguagePreference, LauncherLayoutMode, ResidencyMode, SlingConfig, UiLanguage,
+};
 
 use super::SettingsModalState;
 use crate::{
+    i18n::strings,
     launcher::SlingLauncher,
     theme::{Palette, UI_SCALE_PRESETS, s},
 };
@@ -23,21 +26,24 @@ pub fn render_appearance_section(
     backdrop: BackdropStyle,
     window_opacity_percent: u8,
     residency_mode: ResidencyMode,
+    language_pref: LanguagePreference,
+    lang: UiLanguage,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
 ) -> impl IntoElement {
+    let t = strings(lang);
     let layout_hint = match layout_mode {
-        LauncherLayoutMode::Standard => {
-            "默认展开完整窗口，空搜索时置顶展示最近常用的软件与详情栏。"
-        }
-        LauncherLayoutMode::Compact => {
-            "Raycast 极简风格：唤起仅显示单行搜索框，输入关键词后自动向下展开结果。"
-        }
+        LauncherLayoutMode::Standard => t.app_layout_standard_hint,
+        LauncherLayoutMode::Compact => t.app_layout_compact_hint,
     };
     let residency_hint = match residency_mode {
-        ResidencyMode::Tray => "推荐：隐藏窗口后驻留系统托盘，热键秒开（<15ms）且支持托盘菜单。",
-        ResidencyMode::BackgroundSilent => "无托盘图标极简常驻后台，仅通过全局热键瞬时唤起与隐藏。",
-        ResidencyMode::OnDemand => "零后台驻留：启动程序或按 Esc 失焦后自动退出进程。",
+        ResidencyMode::Tray => t.app_residency_tray_hint,
+        ResidencyMode::BackgroundSilent => t.app_residency_silent_hint,
+        ResidencyMode::OnDemand => t.app_residency_ondemand_hint,
+    };
+    let scale_heading = match lang {
+        UiLanguage::ZhCn => format!("界面缩放 ({ui_scale_percent}%) · {}", t.app_scale_suffix),
+        UiLanguage::EnUs => format!("UI Scale ({ui_scale_percent}%) · {}", t.app_scale_suffix),
     };
 
     v_flex()
@@ -45,7 +51,7 @@ pub fn render_appearance_section(
         .child(
             v_flex()
                 .gap(s(5.0))
-                .child(section_heading("启动器形态（详情 / Raycast 简洁单栏）", p))
+                .child(section_heading(t.app_layout_heading, p))
                 .child(h_flex().flex_wrap().gap(s(5.0)).children(
                     LauncherLayoutMode::ALL.into_iter().map(|mode| {
                         let active = layout_mode == mode;
@@ -55,7 +61,7 @@ pub fn render_appearance_section(
                         };
                         option_chip(
                             SharedString::from(id),
-                            mode.label_zh(),
+                            mode.label(lang),
                             active,
                             p,
                             cx.listener(move |this, _, window, cx| {
@@ -74,10 +80,7 @@ pub fn render_appearance_section(
         .child(
             v_flex()
                 .gap(s(5.0))
-                .child(section_heading(
-                    format!("界面缩放 ({ui_scale_percent}%) · 支持 Ctrl+- / Ctrl+= / Ctrl+0"),
-                    p,
-                ))
+                .child(section_heading(scale_heading, p))
                 .child(h_flex().flex_wrap().gap(s(5.0)).children(
                     UI_SCALE_PRESETS.iter().copied().map(|pct| {
                         let active = ui_scale_percent == pct;
@@ -101,7 +104,7 @@ pub fn render_appearance_section(
                         .items_center()
                         .justify_between()
                         .child(section_heading(
-                            format!("字体大小 ({font_size_px}px · 12–22px)"),
+                            format!("{} ({font_size_px}px · 12–22px)", t.app_font_label),
                             p,
                         ))
                         .when(font_size_px != SlingConfig::DEFAULT_FONT_SIZE_PX, |this| {
@@ -127,7 +130,7 @@ pub fn render_appearance_section(
                                             cx,
                                         );
                                     }))
-                                    .child("恢复 16px"),
+                                    .child(t.app_font_reset),
                             )
                         }),
                 )
@@ -141,9 +144,12 @@ pub fn render_appearance_section(
                                 .text_color(p.text_muted)
                                 .child("12px"),
                         )
-                        .child(div().flex_1().min_w_0().child(
-                            Slider::new(&state.font_size_slider).accessibility_label("字体大小"),
-                        ))
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Slider::new(&state.font_size_slider)
+                                    .accessibility_label(t.app_font_a11y),
+                            ),
+                        )
                         .child(
                             div()
                                 .text_size(s(10.0))
@@ -164,16 +170,13 @@ pub fn render_appearance_section(
         .child(
             v_flex()
                 .gap(s(5.0))
-                .child(section_heading(
-                    "窗口材质与透明度（Win11 原生 Acrylic 毛玻璃，Win10 自动降级 Blur）",
-                    p,
-                ))
+                .child(section_heading(t.app_backdrop_heading, p))
                 .child(h_flex().flex_wrap().gap(s(5.0)).children(
                     BackdropStyle::ALL.into_iter().map(|style| {
                         let active = backdrop == style;
                         option_chip(
                             SharedString::from(backdrop_dom_id(style)),
-                            style.label_zh(),
+                            style.label(lang),
                             active,
                             p,
                             cx.listener(move |this, _, window, cx| {
@@ -191,7 +194,7 @@ pub fn render_appearance_section(
                             div()
                                 .text_size(s(10.5))
                                 .text_color(p.text_muted)
-                                .child("不透明度"),
+                                .child(t.app_opacity_label),
                         )
                         .child(
                             div()
@@ -203,7 +206,7 @@ pub fn render_appearance_section(
                             div().flex_1().min_w_0().child(
                                 Slider::new(&state.opacity_slider)
                                     .disabled(backdrop == BackdropStyle::Solid)
-                                    .accessibility_label("窗口背景不透明度"),
+                                    .accessibility_label(t.app_opacity_a11y),
                             ),
                         )
                         .child(
@@ -234,7 +237,7 @@ pub fn render_appearance_section(
         .child(
             v_flex()
                 .gap(s(5.0))
-                .child(section_heading("窗口行为与后台常驻形态（实时生效）", p))
+                .child(section_heading(t.app_behavior_heading, p))
                 .child(
                     h_flex()
                         .flex_wrap()
@@ -242,9 +245,9 @@ pub fn render_appearance_section(
                         .child(option_chip(
                             SharedString::from("settings-toggle-topmost"),
                             if always_on_top {
-                                "窗口置顶: 开"
+                                t.app_topmost_on
                             } else {
-                                "窗口置顶: 关"
+                                t.app_topmost_off
                             },
                             always_on_top,
                             p,
@@ -256,7 +259,7 @@ pub fn render_appearance_section(
                             let active = residency_mode == mode;
                             option_chip(
                                 SharedString::from(residency_dom_id(mode)),
-                                mode.label_zh(),
+                                mode.label(lang),
                                 active,
                                 p,
                                 cx.listener(move |this, _, _, cx| {
@@ -270,6 +273,31 @@ pub fn render_appearance_section(
                         .text_size(s(10.0))
                         .text_color(p.text_muted)
                         .child(residency_hint),
+                ),
+        )
+        .child(
+            v_flex()
+                .gap(s(5.0))
+                .child(section_heading(t.app_language_heading, p))
+                .child(h_flex().flex_wrap().gap(s(5.0)).children(
+                    LanguagePreference::ALL.into_iter().map(|pref| {
+                        let active = language_pref == pref;
+                        option_chip(
+                            SharedString::from(language_dom_id(pref)),
+                            pref.label(lang),
+                            active,
+                            p,
+                            cx.listener(move |this, _, window, cx| {
+                                this.set_language_preference(pref, window, cx);
+                            }),
+                        )
+                    }),
+                ))
+                .child(
+                    div()
+                        .text_size(s(10.0))
+                        .text_color(p.text_muted)
+                        .child(t.app_language_hint),
                 ),
         )
 }
@@ -330,5 +358,13 @@ fn residency_dom_id(mode: ResidencyMode) -> &'static str {
         ResidencyMode::Tray => "residency-tray",
         ResidencyMode::BackgroundSilent => "residency-silent",
         ResidencyMode::OnDemand => "residency-ondemand",
+    }
+}
+
+fn language_dom_id(pref: LanguagePreference) -> &'static str {
+    match pref {
+        LanguagePreference::Auto => "lang-auto",
+        LanguagePreference::ZhCn => "lang-zh",
+        LanguagePreference::EnUs => "lang-en",
     }
 }

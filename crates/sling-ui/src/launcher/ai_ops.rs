@@ -1,20 +1,18 @@
 use std::sync::Arc;
 
 use gpui_kit::{Context, Window};
+use sling_core::UiLanguage;
 
 use super::SlingLauncher;
+use crate::i18n::strings;
 
 impl SlingLauncher {
     pub fn toggle_ai_enabled(&mut self, cx: &mut Context<Self>) {
         let next = !self.engine.config().ai.enabled;
         self.persist_config_change(|cfg| cfg.ai.enabled = next, cx);
+        let t = strings(self.lang);
         self.status_toast = Some((
-            if next {
-                "已启用 AI 智能分类与简介补全"
-            } else {
-                "已关闭 AI 外部补全（内置离线词典仍生效）"
-            }
-            .into(),
+            if next { t.toast_ai_on } else { t.toast_ai_off }.into(),
             true,
         ));
         cx.notify();
@@ -23,11 +21,12 @@ impl SlingLauncher {
     pub fn toggle_ai_local_only(&mut self, cx: &mut Context<Self>) {
         let next = !self.engine.config().ai.local_only;
         self.persist_config_change(|cfg| cfg.ai.local_only = next, cx);
+        let t = strings(self.lang);
         self.status_toast = Some((
             if next {
-                "隐私锁已开启：仅允许访问本机 127.0.0.1 / localhost"
+                t.toast_ai_local_on
             } else {
-                "隐私锁已放开：允许访问自定义云端 OpenAI 兼容接口"
+                t.toast_ai_local_off
             }
             .into(),
             true,
@@ -74,7 +73,7 @@ impl SlingLauncher {
             return;
         }
         let Some(raw_key) = self.capture_ai_inputs_and_flush_config(window, cx) else {
-            self.status_toast = Some(("已保存 AI 接口与模型配置".into(), true));
+            self.status_toast = Some((strings(self.lang).toast_ai_saved.into(), true));
             cx.notify();
             return;
         };
@@ -88,11 +87,16 @@ impl SlingLauncher {
             let _ = this.update(cx, |view, cx| match res {
                 Ok(()) => {
                     view.has_ai_key = true;
-                    view.status_toast = Some(("AI 配置与 DPAPI 加密密钥已保存".into(), true));
+                    view.status_toast =
+                        Some((strings(view.lang).toast_ai_saved_with_key.into(), true));
                     cx.notify();
                 }
                 Err(err) => {
-                    view.status_toast = Some((format!("保存加密密钥失败: {err}").into(), false));
+                    let msg = match view.lang {
+                        UiLanguage::ZhCn => format!("保存加密密钥失败: {err}"),
+                        UiLanguage::EnUs => format!("Failed to save encrypted key: {err}"),
+                    };
+                    view.status_toast = Some((msg.into(), false));
                     cx.notify();
                 }
             });
@@ -110,11 +114,16 @@ impl SlingLauncher {
             let _ = this.update(cx, |view, cx| match res {
                 Ok(()) => {
                     view.has_ai_key = false;
-                    view.status_toast = Some(("已清除本地 DPAPI 加密密钥".into(), true));
+                    view.status_toast =
+                        Some((strings(view.lang).toast_ai_key_cleared.into(), true));
                     cx.notify();
                 }
                 Err(err) => {
-                    view.status_toast = Some((format!("清除密钥失败: {err}").into(), false));
+                    let msg = match view.lang {
+                        UiLanguage::ZhCn => format!("清除密钥失败: {err}"),
+                        UiLanguage::EnUs => format!("Failed to clear key: {err}"),
+                    };
+                    view.status_toast = Some((msg.into(), false));
                     cx.notify();
                 }
             });
@@ -131,16 +140,13 @@ impl SlingLauncher {
         }
         let pending_key = self.capture_ai_inputs_and_flush_config(window, cx);
         let Some(http) = self.callbacks.ai_http_client.clone() else {
-            self.status_toast = Some(("当前运行环境未挂载 HTTP 传输层".into(), false));
+            self.status_toast = Some((strings(self.lang).toast_ai_no_http.into(), false));
             cx.notify();
             return;
         };
 
         self.ai_running = true;
-        self.status_toast = Some((
-            "正在脱敏批处理并调用 AI 生成分类与功能简介...".into(),
-            false,
-        ));
+        self.status_toast = Some((strings(self.lang).toast_ai_enriching.into(), false));
         cx.notify();
 
         let engine = Arc::clone(&self.engine);
@@ -172,22 +178,34 @@ impl SlingLauncher {
                         view.apply_snapshot(snap, cx);
                         view.status_toast = Some(match report.partial_error {
                             Some(err) => (
-                                format!(
-                                    "已保存 {} 个软件分类，后续批次中断: {err}",
-                                    report.enriched_count
-                                )
+                                match view.lang {
+                                    UiLanguage::ZhCn => format!(
+                                        "已保存 {} 个软件分类，后续批次中断: {err}",
+                                        report.enriched_count
+                                    ),
+                                    UiLanguage::EnUs => format!(
+                                        "Saved {} apps; later batch interrupted: {err}",
+                                        report.enriched_count
+                                    ),
+                                }
                                 .into(),
                                 false,
                             ),
                             None if report.enriched_count > 0 => (
-                                format!(
-                                    "AI 补全完成：新增 {} 个程序分类与功能简介 ({})",
-                                    report.enriched_count, report.model_used
-                                )
+                                match view.lang {
+                                    UiLanguage::ZhCn => format!(
+                                        "AI 补全完成：新增 {} 个程序分类与功能简介 ({})",
+                                        report.enriched_count, report.model_used
+                                    ),
+                                    UiLanguage::EnUs => format!(
+                                        "AI enriched {} apps ({})",
+                                        report.enriched_count, report.model_used
+                                    ),
+                                }
                                 .into(),
                                 true,
                             ),
-                            None => ("所有未排除程序均已有分类与简介，无需重复调用".into(), true),
+                            None => (strings(view.lang).toast_ai_up_to_date.into(), true),
                         });
                     }
                     Err(err) => {

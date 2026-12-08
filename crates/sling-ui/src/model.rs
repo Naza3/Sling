@@ -1,11 +1,13 @@
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
-use sling_core::{AppId, ScoreBreakdown, SourceKind};
+use sling_core::{AppId, ScoreBreakdown, SourceKind, UiLanguage};
 use sling_engine::{
     CMD_EMPTY_RECYCLE_ID, CMD_GRID_ID, CMD_LOCK_ID, CMD_RESCAN_ID, CMD_SETTINGS_ID, CMD_SLEEP_ID,
     IndexedApp, SlingEngine,
 };
+
+use crate::i18n::{format_last_used, strings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilterTab {
@@ -18,12 +20,13 @@ pub enum FilterTab {
 impl FilterTab {
     pub const ALL: [Self; 4] = [Self::All, Self::Portable, Self::Installed, Self::Scoop];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self, lang: UiLanguage) -> &'static str {
+        let t = strings(lang);
         match self {
-            Self::All => "全部",
-            Self::Portable => "便携包",
-            Self::Installed => "已安装",
-            Self::Scoop => "Scoop / 命令",
+            Self::All => t.filter_all,
+            Self::Portable => t.filter_portable,
+            Self::Installed => t.filter_installed,
+            Self::Scoop => t.filter_scoop,
         }
     }
 
@@ -86,7 +89,8 @@ pub struct UiItem {
 }
 
 impl UiItem {
-    pub fn from_indexed(app: &IndexedApp, engine: &SlingEngine) -> Self {
+    pub fn from_indexed(app: &IndexedApp, engine: &SlingEngine, lang: UiLanguage) -> Self {
+        let t = strings(lang);
         let name = app.display_name().to_string();
         let executable = app
             .entry
@@ -118,7 +122,7 @@ impl UiItem {
             visual_for(app.entry.id.as_str(), app.entry.source, &name, &executable);
         // Pure in-memory lookup only (Guardrail #3: never touch disk on the GPUI UI thread).
         let icon_path = engine.memory_cached_icon_path(&app.entry);
-        let last_used = format_last_used(app.last_launched_at);
+        let last_used = format_last_used(app.last_launched_at, lang);
         let arch_badge = app.entry.tags.iter().find_map(|t| match t.as_str() {
             "x64" => Some("x64"),
             "arm64" => Some("ARM64"),
@@ -129,14 +133,14 @@ impl UiItem {
             if m.is_empty() {
                 None
             } else if m == "offline-catalog" {
-                Some("内置词典")
+                Some(t.ai_badge_catalog)
             } else {
-                Some("AI 补全")
+                Some(t.ai_badge_model)
             }
         });
         let category = app
             .effective_category()
-            .unwrap_or(app.entry.source.label_zh())
+            .unwrap_or(app.entry.source.label_for(lang))
             .to_string();
         let description = app.effective_summary().to_string();
         let subtitle = match app.ai_summary.as_deref().filter(|s| !s.is_empty()) {
@@ -172,28 +176,6 @@ impl UiItem {
             score: app.entry.score.clone(),
             hidden: app.hidden,
         }
-    }
-}
-
-fn format_last_used(ts: Option<i64>) -> String {
-    let Some(ts) = ts else {
-        return "尚未启动".to_string();
-    };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(ts);
-    let age = (now - ts).max(0);
-    if age < 300 {
-        "刚刚使用".to_string()
-    } else if age < 3_600 {
-        "1 小时内".to_string()
-    } else if age < 86_400 {
-        "今天使用".to_string()
-    } else if age < 7 * 86_400 {
-        "本周使用".to_string()
-    } else {
-        "近期使用".to_string()
     }
 }
 
@@ -287,14 +269,15 @@ pub struct ActionEntry {
     pub destructive: bool,
 }
 
-pub fn actions_for(item: &UiItem) -> Vec<ActionEntry> {
+pub fn actions_for(item: &UiItem, lang: UiLanguage) -> Vec<ActionEntry> {
+    let t = strings(lang);
     let is_cmd = item.source == SourceKind::Command;
     let mut actions = vec![ActionEntry {
         kind: AppActionKind::Open,
         label: if is_cmd {
-            "执行命令".to_string()
+            t.act_run_cmd.to_string()
         } else {
-            "启动程序".to_string()
+            t.act_launch_app.to_string()
         },
         shortcut: "Enter",
         icon: IconName::Play,
@@ -304,21 +287,21 @@ pub fn actions_for(item: &UiItem) -> Vec<ActionEntry> {
     if !is_cmd {
         actions.push(ActionEntry {
             kind: AppActionKind::RunAsAdmin,
-            label: "以管理员身份运行".to_string(),
+            label: t.act_run_admin.to_string(),
             shortcut: "Ctrl+Shift+↵",
             icon: IconName::Shield,
             destructive: false,
         });
         actions.push(ActionEntry {
             kind: AppActionKind::OpenFolder,
-            label: "打开所在目录".to_string(),
+            label: t.act_open_folder.to_string(),
             shortcut: "Ctrl+O",
             icon: IconName::FolderOpen,
             destructive: false,
         });
         actions.push(ActionEntry {
             kind: AppActionKind::CopyPath,
-            label: "复制程序路径".to_string(),
+            label: t.act_copy_path.to_string(),
             shortcut: "Ctrl+Shift+C",
             icon: IconName::Copy,
             destructive: false,
@@ -326,9 +309,9 @@ pub fn actions_for(item: &UiItem) -> Vec<ActionEntry> {
         actions.push(ActionEntry {
             kind: AppActionKind::TogglePin,
             label: if item.pinned {
-                "取消置顶".to_string()
+                t.act_unpin.to_string()
             } else {
-                "置顶到常用".to_string()
+                t.act_pin.to_string()
             },
             shortcut: "Ctrl+P",
             icon: IconName::Pin,
@@ -336,21 +319,21 @@ pub fn actions_for(item: &UiItem) -> Vec<ActionEntry> {
         });
         actions.push(ActionEntry {
             kind: AppActionKind::EditMetadata,
-            label: "编辑别名与分类".to_string(),
+            label: t.act_edit_meta.to_string(),
             shortcut: "Ctrl+E",
             icon: IconName::Pencil,
             destructive: false,
         });
         actions.push(ActionEntry {
             kind: AppActionKind::HideFromIndex,
-            label: "从索引中隐藏".to_string(),
+            label: t.act_hide.to_string(),
             shortcut: "Ctrl+H",
             icon: IconName::EyeOff,
             destructive: true,
         });
         let uninstall_label = match item.source {
-            SourceKind::Portable => "移至回收站（删除软件）".to_string(),
-            _ => "卸载此应用".to_string(),
+            SourceKind::Portable => t.act_trash_portable.to_string(),
+            _ => t.act_uninstall.to_string(),
         };
         actions.push(ActionEntry {
             kind: AppActionKind::UninstallOrTrash,

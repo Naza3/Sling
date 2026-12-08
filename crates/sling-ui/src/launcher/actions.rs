@@ -5,11 +5,11 @@ use gpui_kit::{
     AppContext as _, ClipboardItem, Context, Window,
     component::{Theme, ThemeMode, input::InputState},
 };
-use sling_core::{LaunchSpec, ResidencyMode, SourceKind, ThemePreference};
+use sling_core::{LaunchSpec, ResidencyMode, SourceKind, ThemePreference, UiLanguage};
 use sling_engine::{CMD_GRID_ID, CMD_RESCAN_ID, CMD_SETTINGS_ID, eval_quick_calc};
 
 use super::SlingLauncher;
-use crate::{editor_modal::MetadataEditorState, model::AppActionKind};
+use crate::{editor_modal::MetadataEditorState, i18n::strings, model::AppActionKind};
 
 impl SlingLauncher {
     pub fn set_action_index(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -40,7 +40,7 @@ impl SlingLauncher {
         match item.id.as_str() {
             CMD_RESCAN_ID => {
                 self.is_scanning = true;
-                self.status_toast = Some(("正在后台重新扫描全部程序目录...".into(), false));
+                self.status_toast = Some((strings(self.lang).toast_rescanning.into(), false));
                 (self.callbacks.on_rescan)();
                 self.search_input
                     .update(cx, |input, cx| input.focus(window, cx));
@@ -87,19 +87,36 @@ impl SlingLauncher {
                         .await;
                     let _ = this.update(cx, |view, cx| match outcome {
                         Ok(snap) => {
-                            let msg = if run_as_admin {
-                                format!("已以管理员启动 {name}")
-                            } else if wd != "—" {
-                                format!("已启动 {name} · CWD: {wd}")
-                            } else {
-                                format!("已执行 {name}")
+                            let msg = match view.lang {
+                                UiLanguage::ZhCn => {
+                                    if run_as_admin {
+                                        format!("已以管理员启动 {name}")
+                                    } else if wd != "—" {
+                                        format!("已启动 {name} · CWD: {wd}")
+                                    } else {
+                                        format!("已执行 {name}")
+                                    }
+                                }
+                                UiLanguage::EnUs => {
+                                    if run_as_admin {
+                                        format!("Launched {name} as Admin")
+                                    } else if wd != "—" {
+                                        format!("Launched {name} · CWD: {wd}")
+                                    } else {
+                                        format!("Ran {name}")
+                                    }
+                                }
                             };
                             view.status_toast = Some((msg.into(), true));
                             view.apply_snapshot(snap, cx);
                             view.dismiss_or_quit(cx);
                         }
                         Err(err) => {
-                            view.status_toast = Some((format!("执行失败: {err}").into(), false));
+                            let msg = match view.lang {
+                                UiLanguage::ZhCn => format!("执行失败: {err}"),
+                                UiLanguage::EnUs => format!("Launch failed: {err}"),
+                            };
+                            view.status_toast = Some((msg.into(), false));
                             cx.notify();
                         }
                     });
@@ -116,9 +133,19 @@ impl SlingLauncher {
                         .spawn(async move { executor.open_containing_folder(&target) })
                         .await;
                     let _ = this.update(cx, |view, cx| {
-                        view.status_toast = Some(match res {
-                            Ok(()) => (format!("已在资源管理器定位 {wd}").into(), true),
-                            Err(e) => (format!("无法打开目录: {e}").into(), false),
+                        view.status_toast = Some(match (view.lang, res) {
+                            (UiLanguage::ZhCn, Ok(())) => {
+                                (format!("已在资源管理器定位 {wd}").into(), true)
+                            }
+                            (UiLanguage::EnUs, Ok(())) => {
+                                (format!("Revealed in Explorer: {wd}").into(), true)
+                            }
+                            (UiLanguage::ZhCn, Err(e)) => {
+                                (format!("无法打开目录: {e}").into(), false)
+                            }
+                            (UiLanguage::EnUs, Err(e)) => {
+                                (format!("Failed to open folder: {e}").into(), false)
+                            }
                         });
                         cx.notify();
                     });
@@ -128,7 +155,11 @@ impl SlingLauncher {
             AppActionKind::CopyPath => {
                 let path = item.target_path.display().to_string();
                 cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                self.status_toast = Some((format!("已复制路径: {path}").into(), true));
+                let msg = match self.lang {
+                    UiLanguage::ZhCn => format!("已复制路径: {path}"),
+                    UiLanguage::EnUs => format!("Copied path: {path}"),
+                };
+                self.status_toast = Some((msg.into(), true));
             }
             AppActionKind::TogglePin => {
                 let engine = Arc::clone(&self.engine);
@@ -141,15 +172,13 @@ impl SlingLauncher {
                         .await;
                     if let Ok((pinned, snap)) = res {
                         let _ = this.update(cx, |view, cx| {
-                            view.status_toast = Some((
-                                if pinned {
-                                    format!("已置顶 {name}")
-                                } else {
-                                    format!("已取消置顶 {name}")
-                                }
-                                .into(),
-                                true,
-                            ));
+                            let msg = match (view.lang, pinned) {
+                                (UiLanguage::ZhCn, true) => format!("已置顶 {name}"),
+                                (UiLanguage::ZhCn, false) => format!("已取消置顶 {name}"),
+                                (UiLanguage::EnUs, true) => format!("Pinned {name}"),
+                                (UiLanguage::EnUs, false) => format!("Unpinned {name}"),
+                            };
+                            view.status_toast = Some((msg.into(), true));
                             view.apply_snapshot(snap, cx);
                         });
                     }
@@ -157,11 +186,12 @@ impl SlingLauncher {
                 .detach();
             }
             AppActionKind::EditMetadata => {
+                let t = strings(self.lang);
                 let initial_aliases = item.custom_aliases.join(", ");
                 let initial_category = item.category.clone();
                 let aliases_input = cx.new(|cx| {
                     let mut st =
-                        InputState::new(window, cx).placeholder("例如: pot, 播放器, video");
+                        InputState::new(window, cx).placeholder(t.meta_aliases_placeholder);
                     if !initial_aliases.is_empty() {
                         st.set_value(initial_aliases, window, cx);
                     }
@@ -169,7 +199,7 @@ impl SlingLauncher {
                 });
                 let category_input = cx.new(|cx| {
                     let mut st =
-                        InputState::new(window, cx).placeholder("例如: 影音工具 / 系统诊断");
+                        InputState::new(window, cx).placeholder(t.meta_category_placeholder);
                     if !initial_category.is_empty() {
                         st.set_value(initial_category, window, cx);
                     }
@@ -198,7 +228,11 @@ impl SlingLauncher {
                         .await;
                     if let Ok(snap) = res {
                         let _ = this.update(cx, |view, cx| {
-                            view.status_toast = Some((format!("已从索引隐藏 {name}").into(), true));
+                            let msg = match view.lang {
+                                UiLanguage::ZhCn => format!("已从索引隐藏 {name}"),
+                                UiLanguage::EnUs => format!("Hidden from index: {name}"),
+                            };
+                            view.status_toast = Some((msg.into(), true));
                             view.apply_snapshot(snap, cx);
                         });
                     }
@@ -243,8 +277,11 @@ impl SlingLauncher {
                                 }
                             }
                             Err(err) => {
-                                view.status_toast =
-                                    Some((format!("卸载/删除失败: {err}").into(), false));
+                                let msg = match view.lang {
+                                    UiLanguage::ZhCn => format!("卸载/删除失败: {err}"),
+                                    UiLanguage::EnUs => format!("Uninstall/remove failed: {err}"),
+                                };
+                                view.status_toast = Some((msg.into(), false));
                             }
                         }
                         if view.native_dialog_count == 0 {
@@ -278,7 +315,7 @@ impl SlingLauncher {
             }
             if modal.active_tab == crate::settings_modal::SettingsTab::Ai {
                 self.save_ai_settings(window, cx);
-            } else {
+            } else if modal.active_tab == crate::settings_modal::SettingsTab::General {
                 self.add_root_from_settings(window, cx);
             }
             return;
@@ -300,7 +337,11 @@ impl SlingLauncher {
         let q = self.query(cx);
         if let Some(ans) = eval_quick_calc(&q) {
             cx.write_to_clipboard(ClipboardItem::new_string(ans.clone()));
-            self.status_toast = Some((format!("已复制计算结果: {ans}").into(), true));
+            let msg = match self.lang {
+                UiLanguage::ZhCn => format!("已复制计算结果: {ans}"),
+                UiLanguage::EnUs => format!("Copied result: {ans}"),
+            };
+            self.status_toast = Some((msg.into(), true));
             cx.notify();
             return;
         }
@@ -324,11 +365,12 @@ impl SlingLauncher {
             ThemePreference::Light
         };
         self.persist_config_change(|cfg| cfg.theme = pref, cx);
+        let t = strings(self.lang);
         self.status_toast = Some((
             if self.dark_mode {
-                "已切换为 Obsidian 暗色主题"
+                t.toast_theme_dark
             } else {
-                "已切换为 Linear 浅色主题"
+                t.toast_theme_light
             }
             .into(),
             false,

@@ -7,9 +7,10 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use sling_core::SourceKind;
+use sling_core::{SourceKind, UiLanguage};
 
 use crate::{
+    i18n::{format_pe_summary, format_usage_line, strings},
     launcher::SlingLauncher,
     model::{AppActionKind, UiItem},
     theme::{Palette, s},
@@ -19,9 +20,11 @@ use crate::{
 pub fn render_inspector(
     item: Option<&UiItem>,
     scroll_handle: &ScrollHandle,
+    lang: UiLanguage,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
 ) -> impl IntoElement {
+    let t = strings(lang);
     let Some(item) = item else {
         return v_flex()
             .w(s(252.0))
@@ -44,22 +47,13 @@ pub fn render_inspector(
                 div()
                     .text_size(s(12.0))
                     .text_color(p.text_muted)
-                    .child("选择条目查看详情"),
+                    .child(t.insp_empty),
             );
     };
 
     let usage_ratio = ((item.launches as f32) / 50.0).clamp(0.08, 1.0);
     let pinned = item.pinned;
-    let pe_summary = item.score.as_ref().map(|sc| {
-        format!(
-            "PE 启发式得分 {} (GUI {:+} · 图标 {:+} · 命名 {:+} · 层级 {:+})",
-            sc.total(),
-            sc.pe_gui_points,
-            sc.icon_points,
-            sc.name_affinity_points,
-            sc.depth_points
-        )
-    });
+    let pe_summary = item.score.as_ref().map(|sc| format_pe_summary(sc, lang));
 
     v_flex()
         .w(s(252.0))
@@ -118,7 +112,7 @@ pub fn render_inspector(
                                             h_flex()
                                                 .items_center()
                                                 .gap(s(6.0))
-                                                .child(source_badge(item.source, p))
+                                                .child(source_badge(item.source, lang, p))
                                                 .when(item.version != "—", |this| {
                                                     this.child(
                                                         div()
@@ -142,19 +136,29 @@ pub fn render_inspector(
                             v_flex()
                                 .gap(s(9.0))
                                 .child(meta_row(
-                                    "来源 / 分类",
-                                    format!("{} · {}", item.source.label_zh(), item.category),
+                                    t.insp_source_cat,
+                                    format!("{} · {}", item.source.label_for(lang), item.category),
                                     false,
                                     p,
                                 ))
-                                .child(meta_row("主程序", item.executable.clone(), true, p))
                                 .child(meta_row(
-                                    "工作目录 (CWD)",
+                                    t.insp_executable,
+                                    item.executable.clone(),
+                                    true,
+                                    p,
+                                ))
+                                .child(meta_row(
+                                    t.insp_working_dir,
                                     item.working_dir.clone(),
                                     true,
                                     p,
                                 ))
-                                .child(meta_row("别名", item.aliases_display.clone(), false, p)),
+                                .child(meta_row(
+                                    t.insp_aliases,
+                                    item.aliases_display.clone(),
+                                    false,
+                                    p,
+                                )),
                         )
                         .when_some(pe_summary, |this, summary| {
                             this.child(
@@ -186,15 +190,16 @@ pub fn render_inspector(
                                             div()
                                                 .text_size(s(10.5))
                                                 .text_color(p.text_muted)
-                                                .child("Frecency 热度"),
+                                                .child(t.insp_frecency),
                                         )
                                         .child(
                                             div()
                                                 .text_size(s(10.5))
                                                 .text_color(p.text_secondary)
-                                                .child(format!(
-                                                    "{} 次 · {}",
-                                                    item.launches, item.last_used
+                                                .child(format_usage_line(
+                                                    item.launches,
+                                                    &item.last_used,
+                                                    lang,
                                                 )),
                                         ),
                                 )
@@ -225,13 +230,13 @@ pub fn render_inspector(
                                     this.child(flag_chip(src, p))
                                 })
                                 .when(item.score.is_some(), |this| {
-                                    this.child(flag_chip("PE GUI 校验", p))
+                                    this.child(flag_chip(t.insp_flag_pe, p))
                                 })
                                 .when(item.usb_relative, |this| {
-                                    this.child(flag_chip("相对路径", p))
+                                    this.child(flag_chip(t.insp_flag_usb_rel, p))
                                 })
                                 .when(item.source == SourceKind::Portable, |this| {
-                                    this.child(flag_chip("自动 CWD", p))
+                                    this.child(flag_chip(t.insp_flag_auto_cwd, p))
                                 })
                                 .children(
                                     item.ai_keywords
@@ -254,9 +259,9 @@ pub fn render_inspector(
                     "insp-launch",
                     IconName::Play,
                     if item.source == SourceKind::Command {
-                        "执行"
+                        t.insp_btn_run
                     } else {
-                        "启动"
+                        t.insp_btn_launch
                     },
                     true,
                     p,
@@ -268,7 +273,11 @@ pub fn render_inspector(
                     this.child(inspector_btn(
                         "insp-pin",
                         IconName::Pin,
-                        if pinned { "已置顶" } else { "置顶" },
+                        if pinned {
+                            t.insp_btn_pinned
+                        } else {
+                            t.insp_btn_pin
+                        },
                         false,
                         p,
                         cx.listener(|this, _, window, cx| {
@@ -278,7 +287,7 @@ pub fn render_inspector(
                     .child(inspector_btn(
                         "insp-folder",
                         IconName::FolderOpen,
-                        "目录",
+                        t.insp_btn_folder,
                         false,
                         p,
                         cx.listener(|this, _, window, cx| {

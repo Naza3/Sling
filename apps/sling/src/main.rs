@@ -12,7 +12,8 @@ use gpui_kit::{
 use raw_window_handle::HasWindowHandle;
 use sling_core::{
     AppExecutor, JsonHttpClient, LauncherLayoutMode, ResidencyMode, SecretStore as _, SlingConfig,
-    StorageMode, StoragePaths, ThemePreference,
+    StorageMode, StoragePaths, ThemePreference, init_file_logger, install_panic_hook, log_error,
+    log_info, log_warn,
 };
 use sling_engine::{EngineVolumeMount, SlingEngine};
 use sling_ui::{
@@ -21,8 +22,8 @@ use sling_ui::{
 };
 use sling_win::{
     DpapiSecretStore, NativeWindowHandle, ShellCommand, SingleInstanceGuard, WinHttpClient,
-    WinShellHost, WindowsPlatform, enumerate_drive_volumes, init_process_app_identity,
-    is_autostart_enabled, set_autostart_enabled, volume_serial_for_path,
+    WinShellHost, WindowsPlatform, detect_system_locale, enumerate_drive_volumes,
+    init_process_app_identity, is_autostart_enabled, set_autostart_enabled, volume_serial_for_path,
 };
 
 use runtime::{AsyncFlag, AsyncSignalQueue, spawn_icon_warmup};
@@ -54,10 +55,19 @@ fn main() {
 
     let paths = StoragePaths::detect()
         .unwrap_or_else(|_| StoragePaths::from_root(StorageMode::Portable, "data".into()));
+    init_file_logger(paths.log_file());
+    install_panic_hook();
+    log_info(&format!(
+        "starting Sling v{} (mode={}, gpui_fast={})",
+        env!("CARGO_PKG_VERSION"),
+        paths.mode.as_str(),
+        gpui_kit::GPUI_FAST
+    ));
+
     let engine = match SlingEngine::bootstrap(paths) {
         Ok(engine) => Arc::new(engine),
         Err(err) => {
-            eprintln!("failed to bootstrap SlingEngine: {err}");
+            log_error(&format!("failed to bootstrap SlingEngine: {err}"));
             return;
         }
     };
@@ -77,9 +87,12 @@ fn main() {
     let shell_queue = Arc::new(AsyncSignalQueue::<ShellCommand>::new());
     let shell_queue_tx = Arc::clone(&shell_queue);
     let initial_cfg = engine.config();
+    let system_locale = detect_system_locale();
+    let initial_lang = initial_cfg.language.resolve(&system_locale);
     let shell_host = WinShellHost::start(
         &initial_cfg.hotkey,
         initial_cfg.residency_mode.shows_tray(),
+        initial_lang,
         move |cmd| {
             shell_queue_tx.push(cmd);
         },
@@ -131,6 +144,7 @@ fn main() {
             let host_for_hk = shell_host_for_app.clone();
             let host_for_hk_suspend = shell_host_for_app.clone();
             let host_for_residency = shell_host_for_app.clone();
+            let host_for_lang = shell_host_for_app.clone();
             let watcher_for_cb = watcher_for_app.clone();
             let secret_store = Arc::new(DpapiSecretStore::new(&engine_for_app.paths().root_dir));
             let secret_has = Arc::clone(&secret_store);
@@ -139,6 +153,7 @@ fn main() {
             let http_client: Arc<dyn JsonHttpClient> = Arc::new(WinHttpClient::new());
 
             let callbacks = LauncherCallbacks {
+                system_locale: system_locale.clone(),
                 on_rescan: Arc::new(move || {
                     trigger_signal.trigger();
                 }),
@@ -184,6 +199,11 @@ fn main() {
                 on_residency_change: Arc::new(move |mode| {
                     if let Some(host) = host_for_residency.as_ref() {
                         host.set_tray_visible(mode.shows_tray());
+                    }
+                }),
+                on_language_change: Arc::new(move |lang| {
+                    if let Some(host) = host_for_lang.as_ref() {
+                        host.set_language(lang);
                     }
                 }),
                 is_autostart_enabled: Arc::new(is_autostart_enabled),
@@ -245,7 +265,7 @@ fn main() {
                     gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
                 })
             }) else {
-                eprintln!("failed to open Sling window");
+                log_error("failed to open Sling window");
                 cx.quit();
                 return;
             };
@@ -416,8 +436,9 @@ fn main() {
                             );
                         }
                         Err(err) => {
+                            log_warn(&format!("background index scan failed: {err}"));
                             let _ = weak_view.update(cx, |view, cx| {
-                                view.report_error(format!("后台扫描失败: {err}"), cx);
+                                view.report_scan_error(&err.to_string(), cx);
                             });
                         }
                     }

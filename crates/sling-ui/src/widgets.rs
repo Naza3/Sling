@@ -8,7 +8,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     rgba,
 };
-use sling_core::SourceKind;
+use sling_core::{SourceKind, UiLanguage};
 
 use crate::theme::{Palette, icon_gradient, s};
 
@@ -108,7 +108,7 @@ fn push_run(row: Div, text: String, is_hit: bool, base: Hsla, hi: Hsla) -> Div {
     )
 }
 
-pub fn source_badge(kind: SourceKind, p: &Palette) -> Div {
+pub fn source_badge(kind: SourceKind, lang: UiLanguage, p: &Palette) -> Div {
     let c = p.source_badge(kind);
     h_flex()
         .items_center()
@@ -126,7 +126,7 @@ pub fn source_badge(kind: SourceKind, p: &Palette) -> Div {
                 .text_size(s(10.5))
                 .line_height(s(13.0))
                 .text_color(c.text)
-                .child(kind.label()),
+                .child(kind.label_for(lang)),
         )
 }
 

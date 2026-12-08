@@ -1,14 +1,16 @@
 mod actions;
 mod ai_ops;
 mod appearance_ops;
+mod callbacks;
 mod chrome;
+mod diagnostics_ops;
 mod list_view;
+mod metadata_ops;
 mod query;
 mod render;
 mod settings_ops;
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Instant;
@@ -20,13 +22,15 @@ use gpui_kit::{
     point, px,
 };
 use sling_core::{
-    AppExecutor, AppId, BackdropStyle, JsonHttpClient, LauncherLayoutMode, ResidencyMode,
-    SlingConfig, ThemePreference, ViewMode,
+    AppExecutor, AppId, BackdropStyle, LanguagePreference, LauncherLayoutMode, ResidencyMode,
+    SlingConfig, ThemePreference, UiLanguage, ViewMode,
 };
 use sling_engine::{IndexSnapshot, SlingEngine};
 
+pub use self::callbacks::LauncherCallbacks;
 use crate::{
     editor_modal::MetadataEditorState,
+    i18n::{format_root_summary, strings},
     model::{FilterTab, UiItem},
     settings_modal::SettingsModalState,
     theme::{BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH, compact_bar_logical_height},
@@ -97,73 +101,6 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// Volume serial resolver callback injected by `apps/sling`.
-pub type VolumeSerialResolver = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
-
-/// Dynamic directory watcher hook injected by `apps/sling`.
-pub type WatchDirCallback = Arc<dyn Fn(&Path) + Send + Sync>;
-
-/// Backdrop material sync callback (`(backdrop_style, dark_mode) -> dwm_supported`) injected by `apps/sling`.
-pub type BackdropChangeCallback = Arc<dyn Fn(BackdropStyle, bool) -> bool + Send + Sync>;
-
-/// Always-on-top z-order sync callback injected by `apps/sling`.
-pub type AlwaysOnTopChangeCallback = Arc<dyn Fn(bool) + Send + Sync>;
-
-/// Residency mode switch callback injected by `apps/sling`.
-pub type ResidencyChangeCallback = Arc<dyn Fn(ResidencyMode) + Send + Sync>;
-
-/// Encrypted secret save callback injected by `apps/sling` (DPAPI on Windows).
-pub type SaveSecretCallback = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
-
-/// Encrypted secret loader callback injected by `apps/sling`.
-pub type LoadSecretCallback = Arc<dyn Fn() -> Option<String> + Send + Sync>;
-
-/// Live logical client-area resize hook injected by `apps/sling` (bypasses stale GPUI frame cache).
-pub type ResizeClientCallback = Arc<dyn Fn(f32, f32) + Send + Sync>;
-
-/// Host callbacks injected by `apps/sling` (keeps `sling-ui` decoupled from `sling-win`).
-pub struct LauncherCallbacks {
-    pub on_rescan: Arc<dyn Fn() + Send + Sync>,
-    pub on_hide: Arc<dyn Fn() + Send + Sync>,
-    pub on_hotkey_change: Arc<dyn Fn(&str) -> bool + Send + Sync>,
-    pub on_hotkey_suspend: Arc<dyn Fn(bool) + Send + Sync>,
-    pub on_backdrop_change: BackdropChangeCallback,
-    pub on_always_on_top_change: AlwaysOnTopChangeCallback,
-    pub on_resize_client: Option<ResizeClientCallback>,
-    pub on_residency_change: ResidencyChangeCallback,
-    pub is_autostart_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
-    pub set_autostart_enabled: Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
-    pub resolve_volume_serial: VolumeSerialResolver,
-    pub on_watch_dir: WatchDirCallback,
-    pub ai_http_client: Option<Arc<dyn JsonHttpClient>>,
-    pub has_ai_key: Arc<dyn Fn() -> bool + Send + Sync>,
-    pub load_ai_key: LoadSecretCallback,
-    pub save_ai_key: SaveSecretCallback,
-}
-
-impl Default for LauncherCallbacks {
-    fn default() -> Self {
-        Self {
-            on_rescan: Arc::new(|| {}),
-            on_hide: Arc::new(|| {}),
-            on_hotkey_change: Arc::new(|_| true),
-            on_hotkey_suspend: Arc::new(|_| {}),
-            on_backdrop_change: Arc::new(|_, _| true),
-            on_always_on_top_change: Arc::new(|_| {}),
-            on_resize_client: None,
-            on_residency_change: Arc::new(|_| {}),
-            is_autostart_enabled: Arc::new(|| false),
-            set_autostart_enabled: Arc::new(|_| Ok(())),
-            resolve_volume_serial: Arc::new(|_| None),
-            on_watch_dir: Arc::new(|_| {}),
-            ai_http_client: None,
-            has_ai_key: Arc::new(|| false),
-            load_ai_key: Arc::new(|| None),
-            save_ai_key: Arc::new(|_| Ok(())),
-        }
-    }
-}
-
 pub(super) enum ListRow {
     Heading(&'static str),
     Item {
@@ -187,6 +124,7 @@ pub struct SlingLauncher {
     native_dialog_count: usize,
     suppress_blur_until: Option<Instant>,
     config_dirty: bool,
+    has_portable_roots: bool,
     portable_root_label: SharedString,
     items: Vec<UiItem>,
     id_to_idx: HashMap<AppId, usize>,
@@ -207,6 +145,8 @@ pub struct SlingLauncher {
     window_opacity_percent: u8,
     residency_mode: ResidencyMode,
     layout_mode: LauncherLayoutMode,
+    language_pref: LanguagePreference,
+    lang: UiLanguage,
     current_hotkey: String,
     last_window_size: (u32, u32),
     resize_gen: Arc<AtomicU64>,
@@ -237,12 +177,12 @@ impl SlingLauncher {
             .font_size_px
             .clamp(SlingConfig::MIN_FONT_SIZE_PX, SlingConfig::MAX_FONT_SIZE_PX);
         let always_on_top = cfg.always_on_top;
+        let language_pref = cfg.language;
+        let lang = language_pref.resolve(&callbacks.system_locale);
         appearance_ops::apply_theme_font_size(font_size_px, ui_scale_percent, window, cx);
 
-        let search_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("搜索程序、拼音首字母 (如 wyy / suoping)、别名或算式 (128 * 4)...")
-        });
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(strings(lang).search_placeholder));
         search_input.update(cx, |input, cx| input.focus(window, cx));
 
         let sub = cx.subscribe_in(
@@ -289,8 +229,9 @@ impl SlingLauncher {
             }
         });
 
-        let portable_root_label = format_root_summary(&cfg);
-        let (items, id_to_idx) = project_items(&snapshot, &engine);
+        let has_portable_roots = !cfg.portable_roots.is_empty();
+        let portable_root_label = format_root_summary(&cfg, lang);
+        let (items, id_to_idx) = project_items(&snapshot, &engine, lang);
         let initial_view_mode = if cfg.layout_mode == LauncherLayoutMode::Compact {
             ViewMode::SearchList
         } else {
@@ -319,6 +260,7 @@ impl SlingLauncher {
             native_dialog_count: 0,
             suppress_blur_until: None,
             config_dirty: false,
+            has_portable_roots,
             portable_root_label,
             items,
             id_to_idx,
@@ -342,6 +284,8 @@ impl SlingLauncher {
             ),
             residency_mode: cfg.residency_mode,
             layout_mode: cfg.layout_mode,
+            language_pref,
+            lang,
             current_hotkey: cfg.hotkey.clone(),
             last_window_size: (init_w.round() as u32, init_h.round() as u32),
             resize_gen: Arc::new(AtomicU64::new(0)),
@@ -420,6 +364,14 @@ impl SlingLauncher {
         cx.notify();
     }
 
+    pub fn report_scan_error(&mut self, err: &str, cx: &mut Context<Self>) {
+        let msg = match self.lang {
+            UiLanguage::ZhCn => format!("后台扫描失败: {err}"),
+            UiLanguage::EnUs => format!("Background scan failed: {err}"),
+        };
+        self.report_error(msg, cx);
+    }
+
     pub fn view_mode(&self) -> ViewMode {
         self.view_mode
     }
@@ -493,11 +445,13 @@ impl SlingLauncher {
     }
 
     pub fn apply_snapshot(&mut self, snapshot: Arc<IndexSnapshot>, cx: &mut Context<Self>) {
-        let (items, id_to_idx) = project_items(&snapshot, &self.engine);
+        let cfg = self.engine.config();
+        let (items, id_to_idx) = project_items(&snapshot, &self.engine, self.lang);
         self.items = items;
         self.id_to_idx = id_to_idx;
         self.snapshot = snapshot;
-        self.portable_root_label = format_root_summary(&self.engine.config());
+        self.has_portable_roots = !cfg.portable_roots.is_empty();
+        self.portable_root_label = format_root_summary(&cfg, self.lang);
         self.is_scanning = false;
         cx.notify();
     }
@@ -524,23 +478,15 @@ impl SlingLauncher {
     }
 }
 
-fn format_root_summary(cfg: &sling_core::SlingConfig) -> SharedString {
-    let root_count = cfg.portable_roots.iter().filter(|r| r.enabled).count();
-    if root_count == 0 {
-        "StartMenu · UWP · Scoop (Ctrl+, 或拖入便携目录)".into()
-    } else {
-        format!("{root_count} 个便携根目录 · StartMenu · UWP · Scoop").into()
-    }
-}
-
-fn project_items(
+pub(super) fn project_items(
     snapshot: &IndexSnapshot,
     engine: &SlingEngine,
+    lang: UiLanguage,
 ) -> (Vec<UiItem>, HashMap<AppId, usize>) {
     let items: Vec<UiItem> = snapshot
         .entries
         .iter()
-        .map(|app| UiItem::from_indexed(app, engine))
+        .map(|app| UiItem::from_indexed(app, engine, lang))
         .collect();
     let id_to_idx = items
         .iter()

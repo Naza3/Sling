@@ -6,6 +6,7 @@ mod executor;
 mod hotkey;
 pub mod http;
 mod icon;
+mod locale;
 mod registry;
 mod scoop;
 pub mod secret;
@@ -28,6 +29,7 @@ use sling_core::{
 pub use app_icon::init_process_app_identity;
 pub use autostart::{is_autostart_enabled, set_autostart_enabled};
 pub use http::WinHttpClient;
+pub use locale::detect_system_locale;
 pub use scoop::scoop_roots;
 pub use secret::DpapiSecretStore;
 pub use shell_host::{ParsedHotkey, ShellCommand, WinShellHost, parse_hotkey};

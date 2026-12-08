@@ -135,6 +135,9 @@ pwsh -File scripts/check-guardrails.ps1
 
 # 全工作区自动化测试（纯核心 + Win32 + gpui-fast 无头 UI 集成测试）
 cargo test --workspace
+
+# 可复现 Windows 实机性能基准（冷启动耗时、私有工作集内存、句柄/GDI、空闲 CPU 与唤醒延迟）
+pwsh -File scripts/bench-runtime.ps1
 ```
 
 ---

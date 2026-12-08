@@ -135,6 +135,9 @@ pwsh -File scripts/check-guardrails.ps1
 
 # Full workspace test suite (pure core + Win32 + headless gpui-fast UI tests)
 cargo test --workspace
+
+# Reproducible Windows runtime benchmark (cold start, Private WS memory, handles, idle CPU & wake latency)
+pwsh -File scripts/bench-runtime.ps1
 ```
 
 ---

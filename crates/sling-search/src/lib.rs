@@ -25,6 +25,7 @@ pub struct SearchDocument {
     pub executable: String,
     pub subtitle: String,
     pub aliases: Vec<String>,
+    pub alias_pinyin: Vec<PinyinForms>,
     pub tags: Vec<String>,
     pub pinyin: PinyinForms,
     pub functional_summary: String,
@@ -60,12 +61,20 @@ impl SearchDocument {
         }
 
         let pinyin = compute_pinyin(&display_name);
+        let alias_pinyin: Vec<PinyinForms> = aliases
+            .iter()
+            .filter_map(|a| {
+                let form = compute_pinyin(a);
+                form.has_hanzi.then_some(form)
+            })
+            .collect();
         Self {
             app_id: entry.id.clone(),
             display_name,
             executable,
             subtitle: entry.subtitle.clone(),
             aliases,
+            alias_pinyin,
             tags: entry.tags.clone(),
             pinyin,
             functional_summary: String::new(),
@@ -229,7 +238,7 @@ impl SearchEngine {
                 }
             }
 
-            // 3. Aliases (user-defined or discovered)
+            // 3. Aliases (user-defined, discovered, or fused from deduplicated sources) + Hanzi Pinyin
             for alias in &doc.aliases {
                 let hay = Utf32Str::new(alias, &mut utf32_buf);
                 if let Some(raw) = pattern.score(hay, &mut matcher) {
@@ -238,6 +247,28 @@ impl SearchEngine {
                         s += 210;
                     }
                     best_match_score = Some(best_match_score.map_or(s, |cur| cur.max(s)));
+                }
+            }
+            for py in &doc.alias_pinyin {
+                for initials in &py.initial_variants {
+                    let hay = Utf32Str::new(initials, &mut utf32_buf);
+                    if let Some(raw) = pattern.score(hay, &mut matcher) {
+                        let mut s = (raw as i32) + 255;
+                        if initials.starts_with(&q_lower) {
+                            s += 200;
+                        }
+                        best_match_score = Some(best_match_score.map_or(s, |cur| cur.max(s)));
+                    }
+                }
+                for full in &py.full_variants {
+                    let hay = Utf32Str::new(full, &mut utf32_buf);
+                    if let Some(raw) = pattern.score(hay, &mut matcher) {
+                        let mut s = (raw as i32) + 235;
+                        if full.starts_with(&q_lower) {
+                            s += 170;
+                        }
+                        best_match_score = Some(best_match_score.map_or(s, |cur| cur.max(s)));
+                    }
                 }
             }
 
@@ -380,6 +411,14 @@ mod tests {
         let hits = engine.search_docs(&docs, "wyy", None);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].app_id.as_str(), "wyy");
+
+        // Hanzi aliases (e.g. absorbed from a deduplicated Chinese Start Menu entry) also match Pinyin.
+        let alias_docs = vec![doc("wechat", "WeChat", &["微信"], 0, None)];
+        assert_eq!(engine.search_docs(&alias_docs, "wx", None)[0].app_id.as_str(), "wechat");
+        assert_eq!(
+            engine.search_docs(&alias_docs, "weixin", None)[0].app_id.as_str(),
+            "wechat"
+        );
 
         let hits_full = engine.search_docs(&docs, "wangyiyun", None);
         assert_eq!(hits_full.len(), 1);

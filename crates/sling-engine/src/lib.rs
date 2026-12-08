@@ -3,12 +3,12 @@
 mod ai;
 mod catalog;
 mod config_ops;
+mod dedup;
 mod icons;
 pub mod providers;
 mod store;
 mod watcher;
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,6 +25,7 @@ use self::config_ops::build_offline_catalog_records;
 
 pub use ai::{AiEnrichReport, is_loopback_url};
 pub use catalog::{CatalogEntry, lookup_offline_catalog};
+pub use dedup::{DedupResult, deduplicate_entries};
 pub use icons::{IconCache, compute_icon_key};
 pub use providers::{
     CMD_EMPTY_RECYCLE_ID, CMD_GRID_ID, CMD_LOCK_ID, CMD_RESCAN_ID, CMD_RESTART_EXPLORER_ID,
@@ -296,12 +297,12 @@ impl SlingEngine {
         }
         discovered.extend(SystemCommandProvider::catalog_entries());
 
-        // Deduplicate by stable AppId (preserving first / higher-priority discovery source)
-        // so duplicate keys across Registry hives or multi-root sources never fail SQLite insert.
-        let mut seen_ids: HashSet<AppId> = HashSet::with_capacity(discovered.len());
-        discovered.retain(|entry| seen_ids.insert(entry.id.clone()));
+        // Run canonical 3-stage cross-source deduplication (exact AppId -> physical target ->
+        // logical app equivalence according to `cfg.deduplication_policy`) and fuse bilingual
+        // aliases/metadata onto each winning entry.
+        let mut deduped = dedup::deduplicate_entries(discovered, cfg.deduplication_policy);
 
-        for entry in &mut discovered {
+        for entry in &mut deduped.entries {
             if entry.icon_key.is_none() && entry.source != sling_core::SourceKind::Command {
                 entry.icon_key = Some(compute_icon_key(&entry.target_path));
             }
@@ -309,11 +310,12 @@ impl SlingEngine {
 
         // Automatically enrich recognized apps from the zero-network offline catalog
         // without overwriting existing AI or manual user overrides.
-        let offline_rows = build_offline_catalog_records(&discovered);
+        let offline_rows = build_offline_catalog_records(&deduped.entries);
 
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let mut store = self.store.lock();
-        store.replace_discovered(&discovered)?;
+        store.migrate_merged_user_data(&deduped.merged_ids)?;
+        store.replace_discovered(&deduped.entries)?;
         store.sync_offline_catalog_enrichments(&offline_rows)?;
         let snap = self.publish_locked(&store, elapsed_ms)?;
         drop(store);
@@ -861,5 +863,137 @@ mod tests {
             vec!["calculator", "system-commands"]
         );
         assert!(engine.query_custom_providers("gh sling").is_empty());
+    }
+
+    struct CrossSourceDuplicateDiscoverer;
+    impl AppDiscoverer for CrossSourceDuplicateDiscoverer {
+        fn source_name(&self) -> &'static str {
+            "cross-source-dup"
+        }
+
+        fn discover(&self) -> SlingResult<Vec<AppEntry>> {
+            Ok(vec![
+                AppEntry {
+                    id: AppId::new("lnk::wechat"),
+                    source: SourceKind::Installed,
+                    name: "微信".into(),
+                    subtitle: r"Start Menu · C:\Program Files\Tencent\WeChat\WeChat.exe".into(),
+                    description: "Tencent WeChat desktop client".into(),
+                    target_path: PathBuf::from(r"C:\Program Files\Tencent\WeChat\WeChat.exe"),
+                    working_dir: PathBuf::from(r"C:\Program Files\Tencent\WeChat"),
+                    version: None,
+                    aliases: vec!["wechat".into()],
+                    category: Some("Installed".into()),
+                    tags: vec!["installed".into(), "start-menu".into()],
+                    icon_key: None,
+                    score: None,
+                    usb_relative: false,
+                    resolved_target: None,
+                    distinct_instance: false,
+                },
+                AppEntry {
+                    id: AppId::portable("root1", "WeChat/WeChat.exe"),
+                    source: SourceKind::Portable,
+                    name: "WeChat".into(),
+                    subtitle: r"D:\Portable\WeChat\WeChat.exe".into(),
+                    description: "Portable app discovered in Apps".into(),
+                    target_path: PathBuf::from(r"D:\Portable\WeChat\WeChat.exe"),
+                    working_dir: PathBuf::from(r"D:\Portable\WeChat"),
+                    version: Some("3.9.10".into()),
+                    aliases: vec![],
+                    category: Some("Portable".into()),
+                    tags: vec!["portable".into()],
+                    icon_key: None,
+                    score: None,
+                    usb_relative: true,
+                    resolved_target: None,
+                    distinct_instance: false,
+                },
+            ])
+        }
+    }
+
+    #[test]
+    fn engine_dedups_cross_source_apps_fuses_pinyin_and_migrates_user_equity_across_policies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StoragePaths::from_root(StorageMode::Portable, tmp.path().join("data"));
+        let engine = SlingEngine::bootstrap(paths).unwrap();
+
+        let sm_id = AppId::new("lnk::wechat");
+        let port_id = AppId::portable("root1", "WeChat/WeChat.exe");
+
+        // Pre-seed user equity on the Start Menu entry (e.g. before adding Portable root).
+        engine.toggle_pin(&sm_id).unwrap();
+        engine
+            .update_alias_and_category(&sm_id, &["liaotian".into()], Some("常用通讯"))
+            .unwrap();
+        engine.set_hidden(&sm_id, true).unwrap();
+        engine.record_launch(&sm_id, Some("wx")).unwrap();
+        engine.record_launch(&sm_id, Some("wx")).unwrap();
+
+        // Default policy (`PortableFirst`) keeps Portable winner, absorbs Chinese alias + Pinyin,
+        // migrates pin/category/alias/launches losslessly, and never propagates loser's `hidden`.
+        let snap1 = engine
+            .refresh_from(&[&CrossSourceDuplicateDiscoverer])
+            .unwrap();
+        let non_cmd: Vec<_> = snap1
+            .entries
+            .iter()
+            .filter(|e| e.entry.source != SourceKind::Command)
+            .collect();
+        assert_eq!(non_cmd.len(), 1);
+        let winner = non_cmd[0];
+        assert_eq!(winner.entry.id, port_id);
+        assert!(winner.pinned);
+        assert!(!winner.hidden, "loser hidden state must not hide winner");
+        assert_eq!(winner.launch_count, 2);
+        assert_eq!(winner.effective_category(), Some("常用通讯"));
+        assert!(winner.entry.aliases.iter().any(|a| a == "微信"));
+        assert_eq!(engine.search("wx")[0].app_id, port_id);
+        assert_eq!(engine.search("weixin")[0].app_id, port_id);
+        assert_eq!(engine.search("微信")[0].app_id, port_id);
+        assert_eq!(engine.search("liaotian")[0].app_id, port_id);
+
+        // Rescanning again must stay strictly idempotent (launch_count stays 2, never 4).
+        let snap2 = engine
+            .refresh_from(&[&CrossSourceDuplicateDiscoverer])
+            .unwrap();
+        let winner2 = snap2.entries.iter().find(|e| e.entry.id == port_id).unwrap();
+        assert_eq!(winner2.launch_count, 2);
+
+        // Switching to `InstalledFirst` flips winner to Start Menu & migrates equity cleanly back.
+        engine
+            .update_config(|c| {
+                c.deduplication_policy = sling_core::DeduplicationPolicy::InstalledFirst
+            })
+            .unwrap();
+        let snap_inst = engine
+            .refresh_from(&[&CrossSourceDuplicateDiscoverer])
+            .unwrap();
+        let non_cmd_inst: Vec<_> = snap_inst
+            .entries
+            .iter()
+            .filter(|e| e.entry.source != SourceKind::Command)
+            .collect();
+        assert_eq!(non_cmd_inst.len(), 1);
+        assert_eq!(non_cmd_inst[0].entry.id, sm_id);
+        assert!(non_cmd_inst[0].pinned);
+        assert_eq!(non_cmd_inst[0].launch_count, 2);
+
+        // Switching to `ExactPathOnly` shows both distinct physical copies again.
+        engine
+            .update_config(|c| {
+                c.deduplication_policy = sling_core::DeduplicationPolicy::ExactPathOnly
+            })
+            .unwrap();
+        let snap_exact = engine
+            .refresh_from(&[&CrossSourceDuplicateDiscoverer])
+            .unwrap();
+        let non_cmd_exact: Vec<_> = snap_exact
+            .entries
+            .iter()
+            .filter(|e| e.entry.source != SourceKind::Command)
+            .collect();
+        assert_eq!(non_cmd_exact.len(), 2);
     }
 }

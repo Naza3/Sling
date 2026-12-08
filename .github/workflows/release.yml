@@ -24,6 +24,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Resolve release tag
         id: meta
@@ -133,10 +135,24 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Generated WinGet manifests failed winget validate" }
           }
 
+      - name: Generate release notes
+        shell: pwsh
+        run: |
+          pwsh -File scripts/generate-release-notes.ps1 `
+            -Tag "${{ steps.meta.outputs.tag }}" `
+            -ChangelogPath "CHANGELOG.md" `
+            -ZhChangelogPath "CHANGELOG.zh-CN.md" `
+            -Sha256SumsPath "dist/SHA256SUMS.txt" `
+            -Repo "${{ github.repository }}" `
+            -OutputPath "dist/release-notes.md"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          name: Sling ${{ steps.meta.outputs.tag }}
           tag_name: ${{ steps.meta.outputs.tag }}
+          body_path: dist/release-notes.md
+          prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}
           generate_release_notes: true
           files: |
             dist/sling-*-windows-x64.zip

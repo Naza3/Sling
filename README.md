@@ -149,7 +149,7 @@ pwsh -File scripts/bench-runtime.ps1
 - [Development Roadmap](./docs/ROADMAP.md) ([中文](./docs/ROADMAP.zh-CN.md))
 - [Code Review Protocol & Audit Log](./docs/REVIEW.md) ([中文](./docs/REVIEW.zh-CN.md))
 - [Extending Sling (`ResultProvider` Guide)](./docs/EXTENDING.md) ([中文](./docs/EXTENDING.zh-CN.md))
-- [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security Policy](./SECURITY.md)
+- [Changelog](./CHANGELOG.md) ([中文](./CHANGELOG.zh-CN.md)) · [Contributing](./CONTRIBUTING.md) · [Security Policy](./SECURITY.md)
 
 ---
 

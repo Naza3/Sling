@@ -149,7 +149,7 @@ pwsh -File scripts/bench-runtime.ps1
 - [分阶段研发路线图](./docs/ROADMAP.zh-CN.md)（[English](./docs/ROADMAP.md)）
 - [代码审查规范与审计日志](./docs/REVIEW.zh-CN.md)（[English](./docs/REVIEW.md)）
 - [扩展指南（自定义 `ResultProvider`）](./docs/EXTENDING.zh-CN.md)（[English](./docs/EXTENDING.md)）
-- [更新日志](./CHANGELOG.md) · [贡献指南](./CONTRIBUTING.md) · [安全政策](./SECURITY.md)
+- [更新日志](./CHANGELOG.zh-CN.md)（[English](./CHANGELOG.md)） · [贡献指南](./CONTRIBUTING.md) · [安全政策](./SECURITY.md)
 
 ---
 

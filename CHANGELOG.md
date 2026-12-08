@@ -1,5 +1,7 @@
 # Changelog
 
+> 中文版：[CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md)
+
 All notable changes to **Sling** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),

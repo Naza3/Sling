@@ -99,7 +99,10 @@
 - [x] **M6.4 — 设置页「扩展与检索」标签页与跨来源去重透明审计**：
   - 在设置弹窗新增第 4 个标签页 `SettingsTab::Extensions`（通过 `22 px` 最大字号防溢出校验并纳入 `FocusDomain` 单一焦点管理），支持 Everything 开关/触发前缀配置、网页前缀增删启停/恢复默认与同名冲突提醒。
   - 在 `IndexSnapshot.dedup_merges` 中原子发布（`store.lock()` 内）最近一次扫描的跨来源合并记录（`DedupMergeRecord`），在设置页去重策略下方直观展示 `胜出者 (来源) ← 合并项 (来源)` 审计明细。
+- [x] **M6.5 — 无侵入 GitHub Releases 版本更新提示（零后台常驻服务）**：
+  - 在 `sling-core::update` 实现纯 Rust SemVer 2.0.0 严格解析与比较、仓库 Releases 路径严格白名单（`is_trusted_release_url`，阻断 `%2e%2e` 穿越、非 HTTPS 与外部域名）及 `UpdateConfig` 7 天节流与版本忽略持久化；在 `sling-engine::update` 实现 GitHub Releases JSON 解析与首位 HTTP 状态码精准分类；在 `sling-win/src/http/{mod,url}.rs` 复用零依赖原生 WinHTTP 实现 `get_json`（禁重定向失败即拒、错误响应体 4 KiB 截断防误判）。
+  - 在 `sling-ui`（`launcher/update_ops.rs`、`settings_modal/about_updates.rs`）落地无侵入更新体验：有未忽略新版本时在「关于」标签显示轻提示圆点与顶部一键跳转下载横幅（附标准/便携包指引与「忽略此版本」）；常态下将紧凑更新卡片置于诊断按钮下方兼顾 16px 首屏诊断可见性与 22px 零溢出，并支持被动检查进行中点击手动检查无缝提升而不重复请求。
 
 ### Milestone 6 自动化验收汇总
 - `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（**0 条模块化软告警**、Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、`cargo fmt`、`clippy -D warnings` 全绿）。
-- `cargo test --workspace`：**153 项全通过 / 0 失败**（`core` 24、`portable` 16、`search` 14、`win` 44、`engine` 29、`ui` 8 单元 + 18 无头 GPUI 集成测试）。
+- `cargo test --workspace`：**163 项全通过 / 0 失败**（`core` 27、`portable` 16、`search` 14、`win` 46、`engine` 32、`ui` 8 单元 + 20 无头 GPUI 集成测试）。

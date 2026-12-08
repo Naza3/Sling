@@ -12,7 +12,8 @@
 - **网页快捷搜索、网址直达与可执行 Provider 卡片（M6.1）**：为 `ProviderResult` 新增 `ProviderAction::{Copy, OpenUrl, OpenPath}`；内置热更新 `WebSearchProvider`（默认支持 `g` / `bd` / `bi` / `gh` / `b` / `zh` / `cr` 前缀及带严格协议与主机校验的 `http(s)://` 网址直达）；实现 Provider 卡片与下方应用列表统一键盘导航（`↑`/`↓`、`Enter`、`Ctrl+Shift+C`）。
 - **异步 Raw Input 双击修饰键唤醒（M6.2）**：新增可选 `DoubleTapModifier`（`关闭 / Ctrl / Alt / Shift`），基于零卡顿 Win32 异步 Raw Input（仅在开启时注册 `RIDEV_INPUTSINK`，关闭时通过 `RIDEV_REMOVE` 彻底注销，不挂 `WH_KEYBOARD_LL` 同步钩子）与纯 Rust `DoubleTapDetector` 状态机，完整防护长按重复、`Ctrl+C`、`Alt+Shift`、`AltGr`、快速 `Ctrl+Click`、UAC 吞键及休眠唤醒复位（`WM_POWERBROADCAST`）。
 - **零 DLL 纯 Win32 Everything 极速文件搜索（M6.3）**：零第三方 DLL 实现原生 `WM_COPYDATA` Everything IPC（`QUERY2W` 优先并带独立令牌 `QUERYW` 回退，同时兼容 Everything 1.4 与 1.5a），经由 45 ms 防抖后台线程响应 `<前缀> <关键词>`（默认 `f `），支持 `↑`/`↓` 选择、`Enter` 打开、`Ctrl+O` 在资源管理器定位与 `Ctrl+Shift+C` 复制路径。
-- **扩展与搜索设置页 & 去重合并透明审计（M6.4）**：设置弹窗新增 `SettingsTab::Extensions` 扩展与搜索页（管理 Everything 开关/前缀及冲突提示，增删改/启停/重置网页快捷搜索），并在 **设置 → 来源与索引 → 去重策略** 下实时展示 `IndexSnapshot.dedup_merges` 合并审计明细；全工作区通过 **153 项自动化测试**（含 18 项无头 GPUI 交互集成测试）。
+- **扩展与搜索设置页 & 去重合并透明审计（M6.4）**：设置弹窗新增 `SettingsTab::Extensions` 扩展与搜索页（管理 Everything 开关/前缀及冲突提示，增删改/启停/重置网页快捷搜索），并在 **设置 → 来源与索引 → 去重策略** 下实时展示 `IndexSnapshot.dedup_merges` 合并审计明细。
+- **无侵入版本更新提示（M6.5）**：在 **设置 → 关于** 中支持手动检查与 7 天低频自动检查 GitHub Releases（可一键开关，无后台常驻更新服务），复用零依赖原生 WinHTTP `GET`、纯 Rust SemVer 2.0.0 严格比较与仓库 Releases 路径白名单（防 `%2e%2e` 穿越与恶意跳转），支持按标准/便携模式提示对应压缩包一键跳转下载及单版本忽略；全工作区通过 **163 项自动化测试**（含 20 项无头 GPUI 交互集成测试）。
 
 ### 修复
 - **消除搜索框双回车重复启动**：移除 `SlingLauncher` 中与 `ConfirmItem` 重复的 `InputEvent::PressEnter` 监听，确保回车仅触发一次启动或执行动作。

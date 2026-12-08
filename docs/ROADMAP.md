@@ -99,7 +99,10 @@ Each milestone is independently buildable, testable (`cargo test --workspace`), 
 - [x] **M6.4 — Settings Extensions Tab & Transparent Cross-Source Dedup Audit**:
   - Added 4th Settings tab (`SettingsTab::Extensions` — responsive at `12–22 px` font size with `FocusDomain` reconciliation) to toggle/edit Everything trigger prefix and manage/add/toggle/delete/reset Web Search prefixes with prefix-collision notices.
   - Surfaced `DedupMergeRecord` in `IndexSnapshot.dedup_merges` (published atomically inside `store.lock()`) and rendered a live scrollable audit list (`settings-dedup-merges`) under Settings → Deduplication Policy.
+- [x] **M6.5 — Non-Intrusive GitHub Releases Version Update Check (Zero Updater Daemon)**:
+  - Added pure-Rust SemVer 2.0.0 comparator, strict canonical GitHub Releases URL allowlist (`is_trusted_release_url` rejecting `%2e%2e` traversal and untrusted paths), and `UpdateConfig` cadence/skip state in `sling-core::update`, paired with GitHub Releases JSON parsing & leading HTTP status classification in `sling-engine::update` and zero-dependency `WinHttpClient::get_json` (split cleanly into `sling-win/src/http/{mod,url}.rs` with fail-closed `REDIRECT_POLICY_NEVER` and capped error reads).
+  - Built non-intrusive update UI (`sling-ui/src/launcher/update_ops.rs` & `settings_modal/about_updates.rs`): subtle About tab dot when an unskipped update is available, top-of-About release banner with one-click browser download + storage-mode package hint + Skip Version, compact 7-day low-frequency toggleable control card preserving instant diagnostic button visibility above the fold, and in-flight passive-to-manual request promotion.
 
 ### Milestone 6 Automated Verification Summary
 - `pwsh -File scripts/check-guardrails.ps1`: **ALL SLING GUARDRAILS PASSED** (**0 modularity warnings**, strict Workspace DAG, `unsafe` isolated to `sling-win` with `undocumented_unsafe_blocks = "deny"`, `cargo fmt`, `clippy -D warnings`).
-- `cargo test --workspace`: **153 passed / 0 failed** (`core` 24, `portable` 16, `search` 14, `win` 44, `engine` 29, `ui` 8 unit + 18 headless GPUI integration tests).
+- `cargo test --workspace`: **163 passed / 0 failed** (`core` 27, `portable` 16, `search` 14, `win` 46, `engine` 32, `ui` 8 unit + 20 headless GPUI integration tests).

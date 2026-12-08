@@ -102,7 +102,10 @@
 - [x] **M6.5 — 无侵入 GitHub Releases 版本更新提示（零后台常驻服务）**：
   - 在 `sling-core::update` 实现纯 Rust SemVer 2.0.0 严格解析与比较、仓库 Releases 路径严格白名单（`is_trusted_release_url`，阻断 `%2e%2e` 穿越、非 HTTPS 与外部域名）及 `UpdateConfig` 7 天节流与版本忽略持久化；在 `sling-engine::update` 实现 GitHub Releases JSON 解析与首位 HTTP 状态码精准分类；在 `sling-win/src/http/{mod,url}.rs` 复用零依赖原生 WinHTTP 实现 `get_json`（禁重定向失败即拒、错误响应体 4 KiB 截断防误判）。
   - 在 `sling-ui`（`launcher/update_ops.rs`、`settings_modal/about_updates.rs`）落地无侵入更新体验：有未忽略新版本时在「关于」标签显示轻提示圆点与顶部一键跳转下载横幅（附标准/便携包指引与「忽略此版本」）；常态下将紧凑更新卡片置于诊断按钮下方兼顾 16px 首屏诊断可见性与 22px 零溢出，并支持被动检查进行中点击手动检查无缝提升而不重复请求。
+- [x] **M6.6 — 一键原子发版脚本（方案 A）与便携自动下载/安全退出安装自更新（方案 B2）**：
+  - 新增 [`scripts/prepare-release.ps1`](../scripts/prepare-release.ps1)，严格校验 SemVer 2.0.0 与日历日期，一键原子同步 `Cargo.toml`、`Cargo.lock`（`--offline`）、`packaging/scoop/sling.json`（保留 `autoupdate` 的 `v$version` 模板）、全部 4 个 `packaging/winget/*.yaml` 及中英双语 `CHANGELOG*.md` 归档，支持 `-DryRun`、进程内双语发布说明预览、版本一致测试及 `-Commit` 原子提交打标。
+  - 在 `sling-core::update_install`、`sling-win::http::download`、`sling-win::updater::{mod,sha256,zip_extract,apply,cleanup}`、`sling-ui::launcher::update_install_ops` 与 `apps/sling/src/runtime.rs` 贯通零后台常驻的 B2 自更新管线：5A 便携模式自动后台下载校验并在底栏/关于页提示「退出并安装」，标准可写模式支持手动一键下载，Scoop/WinGet 自动识别并改为安全复制升级命令；全链路覆盖 WinHTTP 重定向白名单（原生系统代理 + `HTTPS_PROXY` 传输层回退）、Windows CNG SHA-256 校验、纯 Rust 有界内存 ZIP 解压与宿主 PE 校验、防重解析点/防系统目录/防 PID 复用且支持回滚的 `--apply-update` 自替换（保持 5A 便携日志隔离），以及 `--post-update` 互斥锁重试与启动自动清理。
 
 ### Milestone 6 自动化验收汇总
 - `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（**0 条模块化软告警**、Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、`cargo fmt`、`clippy -D warnings` 全绿）。
-- `cargo test --workspace`：**163 项全通过 / 0 失败**（`core` 27、`portable` 16、`search` 14、`win` 46、`engine` 32、`ui` 8 单元 + 20 无头 GPUI 集成测试）。
+- `cargo test --workspace`：**178 项全通过 / 0 失败**（`core` 31、`portable` 16、`search` 14、`win` 54、`engine` 32、`ui` 8 单元 + 23 无头 GPUI 集成测试）。

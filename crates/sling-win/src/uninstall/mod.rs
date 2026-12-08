@@ -346,8 +346,8 @@ pub(crate) fn resolve_system_binary(exe: &str) -> String {
 }
 
 fn launch_uninstall_command(cmd: &str) -> SlingResult<()> {
-    let (raw_exe, raw_args) =
-        split_command_line(cmd).ok_or_else(|| SlingError::Platform("无法解析卸载命令".into()))?;
+    let (raw_exe, raw_args) = split_command_line(cmd)
+        .ok_or_else(|| SlingError::Platform("failed to parse uninstall command line".into()))?;
     let exe = resolve_system_binary(&raw_exe);
     let args = rewrite_msiexec_args(&exe, &raw_args);
     let cwd = Path::new(&exe)
@@ -454,7 +454,7 @@ fn shell_open(target: &str, args: Option<&str>, working_dir: Option<&Path>) -> S
     };
     if (res.0 as isize) <= 32 {
         return Err(SlingError::Platform(format!(
-            "ShellExecuteW 启动失败 ({target})"
+            "ShellExecuteW failed to launch ({target})"
         )));
     }
     Ok(())

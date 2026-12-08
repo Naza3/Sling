@@ -171,11 +171,14 @@ pub(crate) fn verify_disk_target_before_trash(
     candidate_path: &Path,
 ) -> SlingResult<()> {
     let meta = fs::symlink_metadata(candidate_path).map_err(|_| {
-        SlingError::Platform(format!("目标路径不存在: {}", candidate_path.display()))
+        SlingError::Platform(format!(
+            "target path does not exist: {}",
+            candidate_path.display()
+        ))
     })?;
     if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
         return Err(SlingError::Platform(
-            "安全拦截：拒绝删除符号链接或目录联接点".into(),
+            "safety guardrail: refusing to delete symlink or directory junction".into(),
         ));
     }
 
@@ -194,7 +197,7 @@ pub(crate) fn verify_disk_target_before_trash(
         .is_some_and(|rest| rest.starts_with('\\') && rest.len() > 1);
     if !inside || is_protected_system_path(&root_norm) || is_protected_system_path(&cand_norm) {
         return Err(SlingError::Platform(
-            "安全拦截：规范路径校验未通过，已拒绝删除".into(),
+            "safety guardrail: canonical containment check failed; deletion rejected".into(),
         ));
     }
     Ok(())
@@ -204,12 +207,14 @@ fn send_to_recycle_bin(path: &Path) -> SlingResult<bool> {
     let _com = crate::start_menu::ComApartmentGuard::enter();
     let Some(clean) = clean_local_drive_path(path) else {
         return Err(SlingError::Platform(
-            "安全拦截：仅允许对本地盘绝对路径执行回收站删除".into(),
+            "safety guardrail: Recycle Bin deletion requires an absolute local drive path".into(),
         ));
     };
     let path_str = clean.to_string_lossy();
     if path_str.contains(['\0', '*', '?']) {
-        return Err(SlingError::Platform("安全拦截：路径包含非法通配符".into()));
+        return Err(SlingError::Platform(
+            "safety guardrail: path contains disallowed wildcard or NUL characters".into(),
+        ));
     }
 
     // SHFileOperationW requires a double-NUL-terminated UTF-16 path list.
@@ -233,7 +238,7 @@ fn send_to_recycle_bin(path: &Path) -> SlingResult<bool> {
     }
     if code != 0 {
         return Err(SlingError::Platform(format!(
-            "移入回收站失败 (SHFileOperationW 错误码 {code})"
+            "failed to move item to Recycle Bin (SHFileOperationW error {code})"
         )));
     }
     Ok(true)
@@ -420,6 +425,19 @@ mod tests {
         let app = root.join("MyApp");
         fs::create_dir_all(&app).unwrap();
         assert!(verify_disk_target_before_trash(&root, &app).is_ok());
-        assert!(verify_disk_target_before_trash(&root, &root).is_err());
+        let err = verify_disk_target_before_trash(&root, &root)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.is_ascii(),
+            "backend uninstall guardrail errors must stay locale-neutral ASCII: {err}"
+        );
+        let missing_err = verify_disk_target_before_trash(&root, &root.join("Missing"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            missing_err.is_ascii(),
+            "missing-path error must stay locale-neutral ASCII: {missing_err}"
+        );
     }
 }

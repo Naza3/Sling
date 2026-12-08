@@ -200,7 +200,7 @@ pub fn discover_scoop_in_root(scoop_root: &Path) -> Vec<AppEntry> {
                 continue;
             }
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(&lower);
-            let resolved_target = parse_scoop_shim_target(&path);
+            let (resolved_target, distinct_instance) = parse_scoop_shim_meta(&path);
             entries.push(AppEntry {
                 id: AppId::new(format!("scoop::shim::{}", stem.to_ascii_lowercase())),
                 source: SourceKind::Scoop,
@@ -217,7 +217,7 @@ pub fn discover_scoop_in_root(scoop_root: &Path) -> Vec<AppEntry> {
                 score: None,
                 usb_relative: false,
                 resolved_target,
-                distinct_instance: false,
+                distinct_instance,
             });
         }
     }
@@ -225,31 +225,37 @@ pub fn discover_scoop_in_root(scoop_root: &Path) -> Vec<AppEntry> {
     entries
 }
 
-/// Parses a sibling `<name>.shim` file (`path = "..."`) next to a Scoop shim `.exe` so engine
-/// deduplication can collapse shims against their real underlying executable.
-pub(crate) fn parse_scoop_shim_target(shim_exe_path: &Path) -> Option<PathBuf> {
+/// Parses a sibling `<name>.shim` file (`path = "..."`, `args = ...`) next to a Scoop shim `.exe`.
+/// Returns `(resolved_target, distinct_instance)`: when `args` is non-empty (e.g. a Python/Java
+/// script wrapper shim), `distinct_instance` is `true` so Tier 1 dedup never collapses separate
+/// parameterized shims into their host interpreter.
+pub(crate) fn parse_scoop_shim_meta(shim_exe_path: &Path) -> (Option<PathBuf>, bool) {
     let shim_file = shim_exe_path.with_extension("shim");
-    let raw = fs::read_to_string(&shim_file).ok()?;
+    let Ok(raw) = fs::read_to_string(&shim_file) else {
+        return (None, false);
+    };
+    let mut target: Option<PathBuf> = None;
+    let mut has_args = false;
     for line in raw.lines() {
         let trimmed = line.trim();
         let Some((key, val)) = trimmed.split_once('=') else {
             continue;
         };
-        if !key.trim().eq_ignore_ascii_case("path") {
-            continue;
-        }
+        let key_trimmed = key.trim();
         let cleaned = val.trim().trim_matches('"').trim();
-        if cleaned.is_empty() {
-            continue;
+        if key_trimmed.eq_ignore_ascii_case("path") && !cleaned.is_empty() && target.is_none() {
+            let candidate = PathBuf::from(cleaned);
+            target = if candidate.is_absolute() {
+                Some(candidate)
+            } else {
+                shim_exe_path.parent().map(|p| p.join(candidate))
+            };
+        } else if key_trimmed.eq_ignore_ascii_case("args") && !cleaned.is_empty() {
+            has_args = true;
         }
-        let candidate = PathBuf::from(cleaned);
-        return if candidate.is_absolute() {
-            Some(candidate)
-        } else {
-            shim_exe_path.parent().map(|p| p.join(candidate))
-        };
     }
-    None
+    let distinct = target.is_some() && has_args;
+    (target, distinct)
 }
 
 fn extract_bin_targets(val: &Value) -> Vec<String> {
@@ -314,18 +320,33 @@ mod tests {
             "path = \"D:\\Tools\\ripgrep\\rg.exe\"\nargs = \n",
         )
         .unwrap();
+        let pytool_shim_exe = shims.join("pytool.exe");
+        fs::write(&pytool_shim_exe, b"").unwrap();
+        fs::write(
+            shims.join("pytool.shim"),
+            "path = \"C:\\Python312\\python.exe\"\nargs = \"C:\\Tools\\pytool.py\"\n",
+        )
+        .unwrap();
 
         let found = discover_scoop_in_root(root);
         let names: Vec<&str> = found.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names.len(), 3, "found: {names:?}");
+        assert_eq!(names.len(), 4, "found: {names:?}");
         assert!(names.contains(&"Everything"));
         assert!(names.contains(&"lazygit (Scoop)"));
         assert!(names.contains(&"rg (Scoop)"));
+        assert!(names.contains(&"pytool (Scoop)"));
         let rg = found.iter().find(|e| e.name == "rg (Scoop)").unwrap();
         assert_eq!(
             rg.resolved_target.as_deref(),
             Some(Path::new(r"D:\Tools\ripgrep\rg.exe"))
         );
+        assert!(!rg.distinct_instance);
+        let pytool = found.iter().find(|e| e.name == "pytool (Scoop)").unwrap();
+        assert_eq!(
+            pytool.resolved_target.as_deref(),
+            Some(Path::new(r"C:\Python312\python.exe"))
+        );
+        assert!(pytool.distinct_instance);
     }
 
     #[test]

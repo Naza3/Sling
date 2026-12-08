@@ -241,7 +241,6 @@ pub(crate) fn is_distinct_shortcut(target: &Path, args: &str) -> bool {
         " -profile ",
         " --profile ",
         " -p ",
-        "--new-window",
     ]
     .iter()
     .any(|marker| lower.contains(marker))
@@ -254,9 +253,7 @@ pub(crate) fn extract_squirrel_target(target: &Path, args: &str) -> Option<PathB
     if !stem.eq_ignore_ascii_case("update") {
         return None;
     }
-    let lower = args.to_ascii_lowercase();
-    let idx = lower.find("--processstart")?;
-    let mut rest = args[idx + "--processstart".len()..].trim_start();
+    let mut rest = find_flag_value(args, "--processstart")?;
     if let Some(after_eq) = rest.strip_prefix('=') {
         rest = after_eq.trim_start();
     }
@@ -265,7 +262,11 @@ pub(crate) fn extract_squirrel_target(target: &Path, args: &str) -> Option<PathB
     } else {
         rest.split_whitespace().next().unwrap_or("").trim()
     };
-    if exe_token.is_empty() {
+    if exe_token.is_empty()
+        || exe_token.contains('\\')
+        || exe_token.contains('/')
+        || exe_token.contains("..")
+    {
         return None;
     }
     let exe_name = if exe_token.to_ascii_lowercase().ends_with(".exe") {
@@ -297,6 +298,23 @@ pub(crate) fn extract_squirrel_target(target: &Path, args: &str) -> Option<PathB
         }
     }
     Some(parent.join(exe_name))
+}
+
+fn find_flag_value<'a>(args: &'a str, flag_lower: &str) -> Option<&'a str> {
+    let lower = args.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    for (idx, _) in lower.match_indices(flag_lower) {
+        let before_ok = idx == 0 || bytes[idx - 1].is_ascii_whitespace();
+        let after_idx = idx + flag_lower.len();
+        let after_ok = match bytes.get(after_idx) {
+            None => true,
+            Some(&b) => b.is_ascii_whitespace() || b == b'=',
+        };
+        if before_ok && after_ok {
+            return Some(args[after_idx..].trim_start());
+        }
+    }
+    None
 }
 
 fn parse_squirrel_version(dir_name: &str) -> Vec<u64> {
@@ -424,6 +442,10 @@ mod tests {
             Path::new(r"C:\Program Files\Microsoft VS Code\Code.exe"),
             "--disable-gpu"
         ));
+        assert!(!is_distinct_shortcut(
+            Path::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            "--new-window"
+        ));
     }
 
     #[test]
@@ -442,6 +464,16 @@ mod tests {
         let extracted =
             extract_squirrel_target(&update_exe, r#"--processStart "Discord.exe""#).unwrap();
         assert_eq!(extracted, expected);
+        // Must skip `--processStartArgs` and still locate `--processStart`.
+        let with_args = extract_squirrel_target(
+            &update_exe,
+            r#"--processStartArgs "--minimized" --processStart=Discord.exe"#,
+        )
+        .unwrap();
+        assert_eq!(with_args, expected);
+        assert!(extract_squirrel_target(&update_exe, r#"--processStartArgs "--foo""#).is_none());
+        // Must reject path traversal tokens.
+        assert!(extract_squirrel_target(&update_exe, r#"--processStart ..\..\evil.exe"#).is_none());
         assert!(extract_squirrel_target(Path::new(r"C:\Apps\Code.exe"), "--foo").is_none());
     }
 }

@@ -1,3 +1,5 @@
+mod tray;
+
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -7,33 +9,28 @@ use std::thread;
 use std::time::Duration;
 
 use sling_core::{SlingError, SlingResult, UiLanguage};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey,
 };
-use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON,
-    MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_COMMAND,
-    WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW,
+    GetWindowLongPtrW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SetWindowLongPtrW, TranslateMessage, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
     WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR};
 
-use crate::autostart::is_autostart_enabled;
+use self::tray::{
+    WM_TRAY_CALLBACK, add_tray_icon, menu_command_from_id, remove_tray_icon, show_tray_menu,
+    update_tray_tooltip,
+};
 pub use crate::hotkey::{ParsedHotkey, parse_hotkey};
 use crate::single_instance::wake_message_id;
 
 const HOTKEY_ID: i32 = 0x534C;
-const TRAY_UID: u32 = 1;
-const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_REBIND_HOTKEY: u32 = WM_APP + 2;
 const WM_SET_TRAY_VISIBLE: u32 = WM_APP + 3;
 const WM_SUSPEND_HOTKEY: u32 = WM_APP + 4;
@@ -52,13 +49,6 @@ fn decode_lang(raw: u8) -> UiLanguage {
         UiLanguage::EnUs
     }
 }
-
-const MENU_TOGGLE: usize = 1001;
-const MENU_GRID: usize = 1002;
-const MENU_RESCAN: usize = 1003;
-const MENU_SETTINGS: usize = 1004;
-const MENU_AUTOSTART: usize = 1005;
-const MENU_QUIT: usize = 1006;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellCommand {
@@ -317,122 +307,6 @@ fn run_shell_loop(state: Arc<ShellThreadState>, ready_tx: mpsc::Sender<Result<is
     }
 }
 
-fn format_tray_tip(hotkey_label: &str) -> [u16; 128] {
-    let text = format!("Sling Launcher ({hotkey_label})");
-    let mut tip = [0u16; 128];
-    for (dst, src) in tip.iter_mut().take(127).zip(text.encode_utf16()) {
-        *dst = src;
-    }
-    tip
-}
-
-unsafe fn add_tray_icon(hwnd: HWND, hotkey_label: &str) {
-    // SAFETY: Valid HWND and standard NOTIFYICONDATAW struct with shared HICON.
-    unsafe {
-        let icon: HICON = crate::app_icon::load_tray_icon();
-        let data = NOTIFYICONDATAW {
-            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: hwnd,
-            uID: TRAY_UID,
-            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
-            uCallbackMessage: WM_TRAY_CALLBACK,
-            hIcon: icon,
-            szTip: format_tray_tip(hotkey_label),
-            ..Default::default()
-        };
-        let _ = Shell_NotifyIconW(NIM_ADD, &data);
-    }
-}
-
-unsafe fn update_tray_tooltip(hwnd: HWND, hotkey_label: &str) {
-    // SAFETY: Updates existing tray icon tooltip matching (hwnd, TRAY_UID).
-    unsafe {
-        let data = NOTIFYICONDATAW {
-            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: hwnd,
-            uID: TRAY_UID,
-            uFlags: NIF_TIP,
-            szTip: format_tray_tip(hotkey_label),
-            ..Default::default()
-        };
-        let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
-    }
-}
-
-unsafe fn remove_tray_icon(hwnd: HWND) {
-    // SAFETY: Matches add_tray_icon's (hwnd, TRAY_UID).
-    unsafe {
-        let data = NOTIFYICONDATAW {
-            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: hwnd,
-            uID: TRAY_UID,
-            ..Default::default()
-        };
-        let _ = Shell_NotifyIconW(NIM_DELETE, &data);
-    }
-}
-
-unsafe fn show_tray_menu(hwnd: HWND, lang: UiLanguage) {
-    let (m_toggle, m_grid, m_rescan, m_settings, m_autostart, m_quit) = match lang {
-        UiLanguage::ZhCn => (
-            "显示 / 隐藏 Sling",
-            "便携分类网格 (Ctrl+G)",
-            "重新扫描目录",
-            "设置 (Ctrl+,)",
-            "开机自动启动",
-            "退出 Sling",
-        ),
-        UiLanguage::EnUs => (
-            "Show / Hide Sling",
-            "Portable Category Grid (Ctrl+G)",
-            "Rescan Directories",
-            "Settings (Ctrl+,)",
-            "Launch at Startup",
-            "Quit Sling",
-        ),
-    };
-    // SAFETY: Standard Win32 TrackPopupMenu on the tray message window.
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else {
-            return;
-        };
-        let auto_flags = if is_autostart_enabled() {
-            MF_STRING | MF_CHECKED
-        } else {
-            MF_STRING | MF_UNCHECKED
-        };
-        let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE, &HSTRING::from(m_toggle));
-        let _ = AppendMenuW(menu, MF_STRING, MENU_GRID, &HSTRING::from(m_grid));
-        let _ = AppendMenuW(menu, MF_STRING, MENU_RESCAN, &HSTRING::from(m_rescan));
-        let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, &HSTRING::from(m_settings));
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(
-            menu,
-            auto_flags,
-            MENU_AUTOSTART,
-            &HSTRING::from(m_autostart),
-        );
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, &HSTRING::from(m_quit));
-
-        let mut pt = POINT::default();
-        let _ = GetCursorPos(&mut pt);
-        let _ = SetForegroundWindow(hwnd);
-        let _ = TrackPopupMenu(
-            menu,
-            TPM_LEFTALIGN | TPM_BOTTOMALIGN,
-            pt.x,
-            pt.y,
-            None,
-            hwnd,
-            None,
-        );
-        // Microsoft KB135788: ensures clicking outside the popup menu dismisses it cleanly.
-        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-        let _ = DestroyMenu(menu);
-    }
-}
-
 unsafe extern "system" fn shell_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -536,18 +410,8 @@ unsafe extern "system" fn shell_wnd_proc(
                     return LRESULT(0);
                 }
                 WM_COMMAND => {
-                    let cmd_id = wparam.0 & 0xFFFF;
-                    let cmd = match cmd_id {
-                        MENU_TOGGLE => Some(ShellCommand::ToggleWindow),
-                        MENU_GRID => Some(ShellCommand::ToggleGrid),
-                        MENU_RESCAN => Some(ShellCommand::Rescan),
-                        MENU_SETTINGS => Some(ShellCommand::OpenSettings),
-                        MENU_AUTOSTART => Some(ShellCommand::ToggleAutostart),
-                        MENU_QUIT => Some(ShellCommand::Quit),
-                        _ => None,
-                    };
-                    if let Some(c) = cmd {
-                        (state.on_command)(c);
+                    if let Some(cmd) = menu_command_from_id(wparam.0 & 0xFFFF) {
+                        (state.on_command)(cmd);
                     }
                     return LRESULT(0);
                 }

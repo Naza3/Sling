@@ -1,31 +1,27 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sling_core::BackdropStyle;
-use windows::Win32::Foundation::{ERROR_SUCCESS, GetLastError, HWND, POINT, RECT, SetLastError};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW,
     DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DwmSetWindowAttribute,
 };
-use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetWindowLongW, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW, SetWindowPos,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WS_CAPTION, WS_EX_DLGMODALFRAME, WS_EX_WINDOWEDGE,
-    WS_THICKFRAME,
-};
 use windows::core::{s, w};
+
+use super::frame::{restore_win32_standard_frame, strip_win32_nonclient_frame};
 
 const WCA_ACCENT_POLICY: u32 = 19;
 pub(crate) const ACCENT_DISABLED: u32 = 0;
 pub(crate) const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
 pub(crate) const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
-const FRAME_STYLE_MASK: u32 = WS_CAPTION.0 | WS_THICKFRAME.0;
-const FRAME_EXSTYLE_MASK: u32 = WS_EX_WINDOWEDGE.0 | WS_EX_DLGMODALFRAME.0;
 const WIN11_22H2_BUILD: u32 = 22621;
+
+static WCA_ACCENT_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 #[repr(C)]
 struct DwmMargins {
@@ -63,12 +59,17 @@ struct RtlOsVersionInfoW {
 type SetWindowCompositionAttributeFn =
     unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
 type RtlGetVersionFn = unsafe extern "system" fn(*mut RtlOsVersionInfoW) -> i32;
-type GetDpiForWindowFn = unsafe extern "system" fn(HWND) -> u32;
-type AdjustWindowRectExForDpiFn = unsafe extern "system" fn(*mut RECT, u32, i32, u32, u32) -> i32;
 
 #[link(name = "dwmapi")]
 unsafe extern "system" {
     fn DwmExtendFrameIntoClientArea(hwnd: *mut c_void, p_mar_inset: *const DwmMargins) -> i32;
+}
+
+/// Result of applying a Win32 backdrop to an HWND.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct BackdropApplyOutcome {
+    pub(super) dwm_supported: bool,
+    pub(super) frame_changed: bool,
 }
 
 fn load_set_window_composition_attribute() -> Option<SetWindowCompositionAttributeFn> {
@@ -116,67 +117,6 @@ pub(crate) fn is_win11_backdrop_supported() -> bool {
     })
 }
 
-pub(crate) fn query_window_dpi(hwnd: HWND) -> u32 {
-    static FN: OnceLock<Option<GetDpiForWindowFn>> = OnceLock::new();
-    let func = *FN.get_or_init(|| {
-        // SAFETY: `user32.dll` is always loaded in Win32 GUI processes; `GetDpiForWindow` exists on Win10 1607+.
-        unsafe {
-            let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
-            let proc = GetProcAddress(user32, s!("GetDpiForWindow"))?;
-            Some(std::mem::transmute::<
-                unsafe extern "system" fn() -> isize,
-                GetDpiForWindowFn,
-            >(proc))
-        }
-    });
-    if let Some(get_dpi) = func {
-        // SAFETY: Valid HWND passed to `GetDpiForWindow`.
-        let dpi = unsafe { get_dpi(hwnd) };
-        if dpi > 0 {
-            return dpi;
-        }
-    }
-    96
-}
-
-fn adjust_rect_for_dpi(rect: &mut RECT, style: u32, ex_style: u32, dpi: u32) -> bool {
-    static FN: OnceLock<Option<AdjustWindowRectExForDpiFn>> = OnceLock::new();
-    let func = *FN.get_or_init(|| {
-        // SAFETY: `user32.dll` is always loaded in Win32 GUI processes; `AdjustWindowRectExForDpi` exists on Win10 1607+.
-        unsafe {
-            let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
-            let proc = GetProcAddress(user32, s!("AdjustWindowRectExForDpi"))?;
-            Some(std::mem::transmute::<
-                unsafe extern "system" fn() -> isize,
-                AdjustWindowRectExForDpiFn,
-            >(proc))
-        }
-    });
-    if let Some(adjust_dpi) = func {
-        // SAFETY: Stack-allocated `RECT` passed to `AdjustWindowRectExForDpi` with no menu (`0`).
-        return unsafe { adjust_dpi(rect, style, 0, ex_style, dpi) != 0 };
-    }
-    // SAFETY: Stack-allocated `RECT` passed to legacy `AdjustWindowRectEx` fallback.
-    unsafe {
-        AdjustWindowRectEx(rect, WINDOW_STYLE(style), false, WINDOW_EX_STYLE(ex_style)).is_ok()
-    }
-}
-
-fn checked_get_window_long(
-    hwnd: HWND,
-    index: windows::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX,
-) -> Option<u32> {
-    // SAFETY: Standard Win32 `SetLastError` + `GetWindowLongW` disambiguation for zero returns.
-    unsafe {
-        SetLastError(ERROR_SUCCESS);
-        let val = GetWindowLongW(hwnd, index);
-        if val == 0 && GetLastError() != ERROR_SUCCESS {
-            return None;
-        }
-        Some(val as u32)
-    }
-}
-
 /// Computes the Windows 10 `SetWindowCompositionAttribute` `(state, flags, abgr_tint)` tuple.
 pub(crate) fn win10_accent_policy(style: BackdropStyle, dark_mode: bool) -> (u32, u32, u32) {
     match style {
@@ -191,6 +131,26 @@ pub(crate) fn win10_accent_policy(style: BackdropStyle, dark_mode: bool) -> (u32
             (ACCENT_ENABLE_ACRYLICBLURBEHIND, 2, abgr)
         }
     }
+}
+
+/// Returns `true` when the given backdrop style uses the WCA stripped-frame path (`Blur` on all
+/// Windows builds, or glass styles on Windows 10 before 22H2's `DWMWA_SYSTEMBACKDROP_TYPE`).
+pub(crate) fn backdrop_uses_stripped_frame(style: BackdropStyle, win11_supported: bool) -> bool {
+    match style {
+        BackdropStyle::Solid => false,
+        BackdropStyle::Blur => true,
+        BackdropStyle::Acrylic | BackdropStyle::Mica | BackdropStyle::MicaAlt => !win11_supported,
+    }
+}
+
+/// Returns `true` when cold-start reveal should re-apply the backdrop after `ShowWindow(SW_SHOW)`.
+/// Only WCA-backed styles (`Blur` or Win10 glass) need post-show re-application; Win11 22H2+
+/// native DWM backdrops (`Acrylic`/`Mica`/`MicaAlt`/`Solid`) stick cleanly when applied pre-show.
+pub(crate) fn requires_post_show_backdrop_refresh(
+    style: BackdropStyle,
+    win11_supported: bool,
+) -> bool {
+    backdrop_uses_stripped_frame(style, win11_supported)
 }
 
 fn apply_win10_accent(hwnd: HWND, state: u32, flags: u32, gradient_color: u32) {
@@ -214,126 +174,25 @@ fn apply_win10_accent(hwnd: HWND, state: u32, flags: u32, gradient_color: u32) {
     }
 }
 
-/// Clears non-client border flags so `GetClientRect == GetWindowRect` on Win10 / WCA blur paths.
-pub(crate) fn strip_frame_style_bits(style: u32, ex_style: u32) -> (u32, u32) {
-    (style & !FRAME_STYLE_MASK, ex_style & !FRAME_EXSTYLE_MASK)
-}
-
-/// Restores `WS_CAPTION` and `WS_EX_WINDOWEDGE` when leaving WCA blur (e.g. Win11 Mica or Solid).
-pub(crate) fn restore_frame_style_bits(style: u32, ex_style: u32) -> (u32, u32) {
-    (style | WS_CAPTION.0, ex_style | WS_EX_WINDOWEDGE.0)
-}
-
-fn strip_win32_nonclient_frame(hwnd: HWND) {
-    let Some(style) = checked_get_window_long(hwnd, GWL_STYLE) else {
-        return;
-    };
-    let Some(ex_style) = checked_get_window_long(hwnd, GWL_EXSTYLE) else {
-        return;
-    };
-    let (next_style, next_ex) = strip_frame_style_bits(style, ex_style);
-    if next_style == style && next_ex == ex_style {
-        return;
-    }
-    // SAFETY: Validated HWND style/geometry update preserving visible client area coordinates.
-    unsafe {
-        let mut client = RECT::default();
-        let mut origin = POINT::default();
-        let has_client = GetClientRect(hwnd, &mut client).is_ok()
-            && client.right > 0
-            && client.bottom > 0
-            && ClientToScreen(hwnd, &mut origin).as_bool();
-
-        let _ = SetWindowLongW(hwnd, GWL_STYLE, next_style as i32);
-        let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, next_ex as i32);
-        if has_client {
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                origin.x,
-                origin.y,
-                client.right - client.left,
-                client.bottom - client.top,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-        } else {
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-        }
+fn clear_wca_accent_if_active(hwnd: HWND) {
+    if WCA_ACCENT_ACTIVE.swap(false, Ordering::AcqRel) {
+        apply_win10_accent(hwnd, ACCENT_DISABLED, 0, 0);
     }
 }
 
-/// Restores the standard Win32 frame in a **single** `SetWindowPos` call using `AdjustWindowRectExForDpi`
-/// (with top inset zeroed to match GPUI's `WM_NCCALCSIZE`), eliminating double swapchain resize flicker.
-fn restore_win32_standard_frame(hwnd: HWND) {
-    let Some(style) = checked_get_window_long(hwnd, GWL_STYLE) else {
-        return;
-    };
-    let Some(ex_style) = checked_get_window_long(hwnd, GWL_EXSTYLE) else {
-        return;
-    };
-    let (next_style, next_ex) = restore_frame_style_bits(style, ex_style);
-    if next_style == style && next_ex == ex_style {
-        return;
-    }
-    // SAFETY: Validated HWND style/geometry update preserving exact client rect in a single SetWindowPos.
-    unsafe {
-        let mut old_client = RECT::default();
-        let mut old_origin = POINT::default();
-        let has_client = GetClientRect(hwnd, &mut old_client).is_ok()
-            && old_client.right > 0
-            && old_client.bottom > 0
-            && ClientToScreen(hwnd, &mut old_origin).as_bool();
-
-        let _ = SetWindowLongW(hwnd, GWL_STYLE, next_style as i32);
-        let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, next_ex as i32);
-
-        if has_client {
-            let mut desired = RECT {
-                left: old_origin.x,
-                top: old_origin.y,
-                right: old_origin.x + (old_client.right - old_client.left),
-                bottom: old_origin.y + (old_client.bottom - old_client.top),
-            };
-            let dpi = query_window_dpi(hwnd);
-            if adjust_rect_for_dpi(&mut desired, next_style, next_ex, dpi) {
-                // GPUI's `WM_NCCALCSIZE` restores `rgrc[0].top = saved_top`, so top inset is 0.
-                desired.top = old_origin.y;
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    desired.left,
-                    desired.top,
-                    desired.right - desired.left,
-                    desired.bottom - desired.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                );
-                return;
-            }
-        }
-        let _ = SetWindowPos(
-            hwnd,
-            None,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
-    }
+fn set_wca_accent(hwnd: HWND, state: u32, flags: u32, gradient_color: u32) {
+    WCA_ACCENT_ACTIVE.store(state != ACCENT_DISABLED, Ordering::Release);
+    apply_win10_accent(hwnd, state, flags, gradient_color);
 }
 
 /// Applies OS-appropriate native frosted glass (`Acrylic` / `Mica` / `MicaAlt` / `Blur` / `Solid`).
-/// On Win11 (22H2+), executes in strict order: `ACCENT_DISABLED` -> restore standard frame ->
-/// `DwmExtendFrameIntoClientArea(-1)` -> `DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)` last.
-pub(super) fn apply_backdrop_to_hwnd(hwnd: HWND, style: BackdropStyle, dark_mode: bool) -> bool {
+/// On Win11 (22H2+), transitions among `Acrylic`/`Mica`/`MicaAlt`/`Solid` avoid redundant
+/// `SetWindowLongW`, `SWP_FRAMECHANGED`, and WCA calls, touching only pure DWM attributes.
+pub(super) fn apply_backdrop_to_hwnd(
+    hwnd: HWND,
+    style: BackdropStyle,
+    dark_mode: bool,
+) -> BackdropApplyOutcome {
     let dark_val: i32 = i32::from(dark_mode);
     let zero_margins = DwmMargins {
         left: 0,
@@ -359,8 +218,8 @@ pub(super) fn apply_backdrop_to_hwnd(hwnd: HWND, style: BackdropStyle, dark_mode
     }
 
     if style == BackdropStyle::Solid {
-        apply_win10_accent(hwnd, ACCENT_DISABLED, 0, 0);
-        restore_win32_standard_frame(hwnd);
+        clear_wca_accent_if_active(hwnd);
+        let frame_changed = restore_win32_standard_frame(hwnd);
         let none_backdrop = DWMSBT_NONE;
         // SAFETY: Resets DWM client glass margins and system backdrop on valid HWND.
         unsafe {
@@ -372,7 +231,10 @@ pub(super) fn apply_backdrop_to_hwnd(hwnd: HWND, style: BackdropStyle, dark_mode
                 size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
             );
         }
-        return true;
+        return BackdropApplyOutcome {
+            dwm_supported: true,
+            frame_changed,
+        };
     }
 
     if style == BackdropStyle::Blur {
@@ -387,10 +249,13 @@ pub(super) fn apply_backdrop_to_hwnd(hwnd: HWND, style: BackdropStyle, dark_mode
             );
             let _ = DwmExtendFrameIntoClientArea(hwnd.0, &zero_margins);
         }
-        strip_win32_nonclient_frame(hwnd);
+        let frame_changed = strip_win32_nonclient_frame(hwnd);
         let (state, flags, abgr) = win10_accent_policy(style, dark_mode);
-        apply_win10_accent(hwnd, state, flags, abgr);
-        return true;
+        set_wca_accent(hwnd, state, flags, abgr);
+        return BackdropApplyOutcome {
+            dwm_supported: true,
+            frame_changed,
+        };
     }
 
     let dwm_backdrop: DWM_SYSTEMBACKDROP_TYPE = match style {
@@ -401,8 +266,8 @@ pub(super) fn apply_backdrop_to_hwnd(hwnd: HWND, style: BackdropStyle, dark_mode
     };
 
     if is_win11_backdrop_supported() {
-        apply_win10_accent(hwnd, ACCENT_DISABLED, 0, 0);
-        restore_win32_standard_frame(hwnd);
+        clear_wca_accent_if_active(hwnd);
+        let frame_changed = restore_win32_standard_frame(hwnd);
         // SAFETY: Win11 22H2+ native sheet-of-glass extension followed by DWMWA_SYSTEMBACKDROP_TYPE last.
         let ok = unsafe {
             let _ = DwmExtendFrameIntoClientArea(hwnd.0, &full_margins);
@@ -415,7 +280,10 @@ pub(super) fn apply_backdrop_to_hwnd(hwnd: HWND, style: BackdropStyle, dark_mode
             .is_ok()
         };
         if ok {
-            return true;
+            return BackdropApplyOutcome {
+                dwm_supported: true,
+                frame_changed,
+            };
         }
     }
 
@@ -425,8 +293,11 @@ pub(super) fn apply_backdrop_to_hwnd(hwnd: HWND, style: BackdropStyle, dark_mode
     unsafe {
         let _ = DwmExtendFrameIntoClientArea(hwnd.0, &zero_margins);
     }
-    strip_win32_nonclient_frame(hwnd);
+    let frame_changed = strip_win32_nonclient_frame(hwnd);
     let (state, flags, abgr) = win10_accent_policy(style, dark_mode);
-    apply_win10_accent(hwnd, state, flags, abgr);
-    false
+    set_wca_accent(hwnd, state, flags, abgr);
+    BackdropApplyOutcome {
+        dwm_supported: false,
+        frame_changed,
+    }
 }

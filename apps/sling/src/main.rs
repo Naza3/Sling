@@ -283,7 +283,10 @@ fn main() {
                             initial_always_on_top,
                         );
                         hwnd.show_and_focus(initial_always_on_top);
-                        let _ = hwnd.apply_backdrop(initial_backdrop, initial_dark);
+                        if hwnd.needs_post_show_backdrop_refresh(initial_backdrop) {
+                            let _ = hwnd.apply_backdrop(initial_backdrop, initial_dark);
+                        }
+                        let _ = hwnd.ensure_keyboard_focus();
                     }
                 }
             })

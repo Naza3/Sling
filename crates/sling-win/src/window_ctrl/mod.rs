@@ -1,4 +1,6 @@
 mod backdrop;
+mod focus;
+mod frame;
 
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -14,13 +16,11 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, GWL_EXSTYLE, GetClientRect, GetCursorPos,
-    GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST,
-    HWND_TOPMOST, IsWindowVisible, SW_HIDE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow,
-    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    GWL_EXSTYLE, GetClientRect, GetCursorPos, GetWindowLongW, GetWindowRect, HWND_NOTOPMOST,
+    HWND_TOPMOST, IsWindowVisible, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW, SetWindowPos, ShowWindow, WS_EX_APPWINDOW,
+    WS_EX_TOOLWINDOW,
 };
 use windows::core::{s, w};
 
@@ -48,7 +48,7 @@ fn query_monitor_dpi(hmon: HMONITOR, fallback_hwnd: HWND) -> u32 {
             return dpi_x;
         }
     }
-    backdrop::query_window_dpi(fallback_hwnd)
+    frame::query_window_dpi(fallback_hwnd)
 }
 
 /// Computes physical outer window `(width, height)` from logical client size, monitor DPI,
@@ -160,11 +160,37 @@ impl NativeWindowHandle {
     }
 
     /// Applies OS-appropriate native frosted glass (`Acrylic` / `Mica` / `MicaAlt` / `Blur` / `Solid`),
-    /// then refreshes window/class app icon handles so Win10 frame-style transitions never drop icons.
+    /// refreshes app icons only when frame styles actually changed, and guarantees Win32 keyboard
+    /// focus (`GetFocus() == hwnd`) stays intact if our window is currently in the foreground.
     pub fn apply_backdrop(self, style: BackdropStyle, dark_mode: bool) -> bool {
-        let ok = backdrop::apply_backdrop_to_hwnd(self.hwnd(), style, dark_mode);
-        crate::app_icon::apply_window_app_icon(self.hwnd());
-        ok
+        let hwnd = self.hwnd();
+        let outcome = backdrop::apply_backdrop_to_hwnd(hwnd, style, dark_mode);
+        if outcome.frame_changed {
+            crate::app_icon::apply_window_app_icon(hwnd);
+        }
+        let _ = focus::ensure_keyboard_focus(hwnd);
+        outcome.dwm_supported
+    }
+
+    /// Returns `true` when cold-start reveal should re-apply the backdrop after `ShowWindow`
+    /// (`Blur` or Win10 WCA glass paths).
+    pub fn needs_post_show_backdrop_refresh(self, style: BackdropStyle) -> bool {
+        backdrop::requires_post_show_backdrop_refresh(
+            style,
+            backdrop::is_win11_backdrop_supported(),
+        )
+    }
+
+    /// Ensures Win32 keyboard focus (`GetFocus() == hwnd`) when our window is already visible and
+    /// holds foreground status, without stealing focus from other applications.
+    pub fn ensure_keyboard_focus(self) -> bool {
+        focus::ensure_keyboard_focus(self.hwnd())
+    }
+
+    /// Explicitly activates a visible launcher window and claims Win32 keyboard focus (e.g. after
+    /// external file drop or returning from a cancelled native Windows confirmation dialog).
+    pub fn focus_if_visible(self) -> bool {
+        focus::focus_visible_window(self.hwnd())
     }
 
     /// Toggles the Win32 `HWND_TOPMOST` / `HWND_NOTOPMOST` z-order live without moving or stealing focus.
@@ -192,7 +218,7 @@ impl NativeWindowHandle {
     /// `(GetWindowRect - GetClientRect)` insets (bypassing GPUI's stale cached `border_offset`).
     pub fn resize_client_logical(self, logical_w: f32, logical_h: f32) {
         let hwnd = self.hwnd();
-        let dpi = backdrop::query_window_dpi(hwnd);
+        let dpi = frame::query_window_dpi(hwnd);
         let (fw, fh) = live_frame_insets(hwnd);
         let (outer_w, outer_h) = compute_physical_outer_size(logical_w, logical_h, dpi, fw, fh);
         // SAFETY: Standard Win32 resize on valid HWND.
@@ -207,6 +233,7 @@ impl NativeWindowHandle {
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
+        let _ = focus::ensure_keyboard_focus(hwnd);
     }
 
     /// Positions AND sizes the launcher at exact logical client dimensions on the cursor monitor.
@@ -360,45 +387,9 @@ impl NativeWindowHandle {
         }
     }
 
-    /// Instant show + optional topmost + reliable foreground focus takeover.
+    /// Instant show + optional topmost + reliable foreground and Win32 keyboard focus takeover.
     pub fn show_and_focus(self, always_on_top: bool) {
-        let z_insert = if always_on_top {
-            HWND_TOPMOST
-        } else {
-            HWND_NOTOPMOST
-        };
-        // SAFETY: Standard Win32 ShowWindow + AttachThreadInput focus handover.
-        unsafe {
-            let hwnd = self.hwnd();
-            let _ = ShowWindow(hwnd, SW_SHOW);
-            let _ = SetWindowPos(
-                hwnd,
-                Some(z_insert),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-
-            let fg = GetForegroundWindow();
-            let cur_tid = GetCurrentThreadId();
-            let fg_tid = if !fg.is_invalid() {
-                GetWindowThreadProcessId(fg, None)
-            } else {
-                0
-            };
-
-            let attached = fg_tid != 0
-                && fg_tid != cur_tid
-                && AttachThreadInput(fg_tid, cur_tid, true).as_bool();
-            let _ = AllowSetForegroundWindow(u32::MAX);
-            let _ = BringWindowToTop(hwnd);
-            let _ = SetForegroundWindow(hwnd);
-            if attached {
-                let _ = AttachThreadInput(fg_tid, cur_tid, false);
-            }
-        }
+        focus::show_and_focus_hwnd(self.hwnd(), always_on_top);
     }
 
     pub fn hide(self) {
@@ -443,11 +434,51 @@ mod tests {
 
     use super::backdrop::{
         ACCENT_DISABLED, ACCENT_ENABLE_ACRYLICBLURBEHIND, ACCENT_ENABLE_BLURBEHIND,
-        restore_frame_style_bits, strip_frame_style_bits, win10_accent_policy,
+        backdrop_uses_stripped_frame, requires_post_show_backdrop_refresh, win10_accent_policy,
     };
+    use super::frame::{restore_frame_style_bits, strip_frame_style_bits};
     use super::{
         apply_tool_window_ex_style_bits, compute_physical_outer_size, compute_window_position,
     };
+
+    #[test]
+    fn win11_dwm_material_switches_do_not_strip_frame_or_require_post_show_refresh() {
+        for style in [
+            BackdropStyle::Acrylic,
+            BackdropStyle::Mica,
+            BackdropStyle::MicaAlt,
+            BackdropStyle::Solid,
+        ] {
+            assert!(
+                !backdrop_uses_stripped_frame(style, true),
+                "Win11 {style:?} must stay on standard DWM frame"
+            );
+            assert!(
+                !requires_post_show_backdrop_refresh(style, true),
+                "Win11 {style:?} must not trigger redundant post-show backdrop refresh"
+            );
+        }
+        assert!(backdrop_uses_stripped_frame(BackdropStyle::Blur, true));
+        assert!(requires_post_show_backdrop_refresh(
+            BackdropStyle::Blur,
+            true
+        ));
+        // On Windows 10, all glass backdrops use stripped WCA frame + post-show refresh.
+        for style in [
+            BackdropStyle::Acrylic,
+            BackdropStyle::Mica,
+            BackdropStyle::MicaAlt,
+            BackdropStyle::Blur,
+        ] {
+            assert!(backdrop_uses_stripped_frame(style, false));
+            assert!(requires_post_show_backdrop_refresh(style, false));
+        }
+        assert!(!backdrop_uses_stripped_frame(BackdropStyle::Solid, false));
+        assert!(!requires_post_show_backdrop_refresh(
+            BackdropStyle::Solid,
+            false
+        ));
+    }
 
     #[test]
     fn tool_window_ex_style_clears_appwindow_and_sets_toolwindow_across_frame_changes() {

@@ -173,8 +173,10 @@ pub(crate) fn show_launcher_window(
     let _ = hwnd.apply_backdrop(cfg.backdrop, dark);
     hwnd.position_and_size_on_cursor_monitor(w, h, full_h, cfg.always_on_top);
     hwnd.show_and_focus(cfg.always_on_top);
-    // Re-apply DWM/Win10 backdrop and app icon after ShowWindow so `--background` cold-start
-    // windows reliably get Win10 blur and crisp Task Manager / Taskbar icon handles on reveal.
-    let _ = hwnd.apply_backdrop(cfg.backdrop, dark);
-    hwnd.apply_app_icon();
+    // Only WCA-backed styles (`Blur` or Win10 glass) need a post-show re-apply after ShowWindow;
+    // Win11 22H2+ native DWM backdrops persist cleanly without redundant frame/icon work.
+    if hwnd.needs_post_show_backdrop_refresh(cfg.backdrop) {
+        let _ = hwnd.apply_backdrop(cfg.backdrop, dark);
+    }
+    let _ = hwnd.ensure_keyboard_focus();
 }

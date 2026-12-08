@@ -983,7 +983,13 @@ fn language_switching_about_diagnostics_and_portable_onboarding_flow(cx: &mut Te
             .try_find("settings-modal-card")
             .expect("settings-modal-card")
             .bounds();
-        for tab_id in ["settings-tab-general", "settings-tab-ai", "settings-tab-about"] {
+        for tab_id in [
+            "settings-tab-general",
+            "settings-tab-ai",
+            "settings-tab-about",
+            "settings-toggle-autostart",
+            "settings-close-btn",
+        ] {
             let tab_bounds = window.try_find(tab_id).expect(tab_id).bounds();
             assert!(
                 tab_bounds.right() <= card_bounds.right(),
@@ -1045,7 +1051,7 @@ fn language_switching_about_diagnostics_and_portable_onboarding_flow(cx: &mut Te
     assert_eq!(cfg.language, sling_core::LanguagePreference::EnUs);
 
     // Searching by Pinyin in English mode still finds built-in system commands and renders
-    // localized English metadata (verified exhaustively by unit tests + live list presence).
+    // localized English metadata (name, subtitle, description, category) with zero Hanzi leakage.
     cx.update_window(handle, |_, window, cx| {
         window.input("suoping", cx);
         window.render_frame(cx);
@@ -1053,6 +1059,37 @@ fn language_switching_about_diagnostics_and_portable_onboarding_flow(cx: &mut Te
             window.try_find(sling_engine::CMD_LOCK_ID).is_some(),
             "Pinyin query must still surface built-in Lock Workstation command in English mode"
         );
+        let (name, sub, desc, cat) = launcher
+            .read(cx)
+            .item_display_fields(&AppId::new(sling_engine::CMD_LOCK_ID))
+            .expect("Lock Workstation command item");
+        assert_eq!(name, "Lock Workstation");
+        assert_eq!(cat, "System Commands");
+        for field in [name, sub, desc, cat] {
+            assert!(
+                !field
+                    .chars()
+                    .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+                "English command field leaked CJK characters: {field}"
+            );
+        }
+
+        // Trigger portable uninstall in English mode and verify the status toast uses English copy.
+        window.press("escape", cx);
+        window.input("potplayer", cx);
+        window.render_frame(cx);
+        window.press("ctrl-shift-delete", cx);
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, _, cx| {
+        let toast = launcher
+            .read(cx)
+            .status_toast_text()
+            .expect("English uninstall toast");
+        assert_eq!(toast, "Moved PotPlayer to Recycle Bin");
     })
     .unwrap();
 }

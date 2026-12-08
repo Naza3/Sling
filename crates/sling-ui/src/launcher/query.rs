@@ -1,5 +1,5 @@
 use gpui_kit::{App, Context};
-use sling_core::{SourceKind, ViewMode};
+use sling_core::{AppId, SourceKind, ViewMode};
 
 use super::{ListRow, MAX_RENDERED_ITEMS, SlingLauncher};
 use crate::{
@@ -188,5 +188,22 @@ impl SlingLauncher {
             .iter()
             .filter(|i| !i.hidden && tab.matches(i.source))
             .count()
+    }
+
+    /// Read-only inspection helper returning `(name, subtitle, description, category)` for an item.
+    pub fn item_display_fields(&self, id: &AppId) -> Option<(&str, &str, &str, &str)> {
+        let &idx = self.id_to_idx.get(id)?;
+        let item = &self.items[idx];
+        Some((
+            item.name.as_str(),
+            item.subtitle.as_str(),
+            item.description.as_str(),
+            item.category.as_str(),
+        ))
+    }
+
+    /// Read-only inspection helper returning the currently displayed status toast copy.
+    pub fn status_toast_text(&self) -> Option<&str> {
+        self.status_toast.as_ref().map(|(msg, _)| msg.as_ref())
     }
 }

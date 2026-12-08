@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use gpui_kit::Context;
 use sling_core::{
-    GITHUB_RELEASES_PAGE_URL, LaunchSpec, ReleaseInfo, SemVer, UiLanguage, UpdateCheckError,
-    UpdateCheckOutcome, UpdateConfig, current_unix_epoch_secs, effective_cached_update,
-    is_trusted_release_url, is_update_check_due, log_warn,
+    GITHUB_RELEASES_PAGE_URL, LaunchSpec, PackageManagerKind, ReleaseInfo, SemVer, StagedUpdate,
+    UiLanguage, UpdateCheckError, UpdateCheckOutcome, UpdateConfig, current_unix_epoch_secs,
+    effective_cached_update, is_trusted_release_url, is_update_check_due, log_warn,
 };
 use sling_engine::check_github_latest_release;
 
@@ -28,9 +28,28 @@ pub(crate) enum UpdateCheckStatus {
     Error(UpdateCheckError),
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum UpdateInstallState {
+    #[default]
+    Idle,
+    Downloading {
+        version: String,
+    },
+    ReadyToInstall(StagedUpdate),
+    Failed {
+        version: String,
+    },
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct UpdateUiState {
     pub status: UpdateCheckStatus,
+    pub install_state: UpdateInstallState,
+    pub self_update_capable: Option<bool>,
+    pub managed_by: Option<PackageManagerKind>,
+    pub auto_download_attempted_version: Option<String>,
+    pub reconcile_gen: u64,
+    pub applying_update: bool,
     pub in_flight: bool,
     pub in_flight_manual: bool,
     pub last_passive_attempt_epoch: Option<i64>,
@@ -73,6 +92,13 @@ impl SlingLauncher {
     /// Never runs a resident background service, never pops dialogs, backs off 12h after an
     /// offline failure, and resumes checking after 7 days in long-running tray sessions.
     pub fn maybe_auto_check_updates(&mut self, cx: &mut Context<Self>) {
+        // If an unskipped newer version is already cached on disk, probe staged status (and in
+        // Portable mode, auto-download in background if not yet staged).
+        let cfg = self.engine.config();
+        if let Some(cached) = self.update_state.resolved_available(&cfg.update) {
+            self.reconcile_staged_or_auto_download(cached, true, cx);
+        }
+
         if self.update_state.in_flight || self.callbacks.update_http_client.is_none() {
             return;
         }
@@ -83,7 +109,6 @@ impl SlingLauncher {
         {
             return;
         }
-        let cfg = self.engine.config();
         if !is_update_check_due(now, &cfg.update) {
             return;
         }
@@ -138,16 +163,8 @@ impl SlingLauncher {
                         let seen_ver = info.version.clone();
                         let seen_url = info.release_url.clone();
                         let seen_date = info.published_date.clone();
-                        let seen_parsed = SemVer::parse(&seen_ver);
-                        let skipped_same = seen_parsed.is_some()
-                            && view
-                                .engine
-                                .config()
-                                .update
-                                .skipped_version
-                                .as_deref()
-                                .and_then(SemVer::parse)
-                                == seen_parsed;
+                        let skipped_same =
+                            is_version_skipped(&seen_ver, &view.engine.config().update);
 
                         view.persist_config_change(
                             |cfg| {
@@ -161,7 +178,13 @@ impl SlingLauncher {
 
                         if manual || !skipped_same {
                             let ver_label = info.version.clone();
+                            let info_for_stage = info.clone();
                             view.update_state.status = UpdateCheckStatus::Available(info);
+                            view.reconcile_staged_or_auto_download(
+                                info_for_stage,
+                                !skipped_same,
+                                cx,
+                            );
                             if manual {
                                 let msg = match view.lang {
                                     UiLanguage::ZhCn => format!("发现新版本 v{ver_label}"),
@@ -187,6 +210,9 @@ impl SlingLauncher {
                             },
                             cx,
                         );
+                        view.update_state.reconcile_gen =
+                            view.update_state.reconcile_gen.wrapping_add(1);
+                        view.update_state.install_state = UpdateInstallState::Idle;
                         if manual {
                             view.update_state.status =
                                 UpdateCheckStatus::UpToDate { latest_version };
@@ -208,6 +234,9 @@ impl SlingLauncher {
                             },
                             cx,
                         );
+                        view.update_state.reconcile_gen =
+                            view.update_state.reconcile_gen.wrapping_add(1);
+                        view.update_state.install_state = UpdateInstallState::Idle;
                         if manual {
                             view.update_state.status = UpdateCheckStatus::NoReleasePublished;
                             view.status_toast =
@@ -291,7 +320,9 @@ impl SlingLauncher {
             },
             cx,
         );
+        self.update_state.reconcile_gen = self.update_state.reconcile_gen.wrapping_add(1);
         self.update_state.status = UpdateCheckStatus::Idle;
+        self.update_state.install_state = UpdateInstallState::Idle;
         let msg = match self.lang {
             UiLanguage::ZhCn => format!("已忽略 v{normalized} 更新提示"),
             UiLanguage::EnUs => format!("Skipped update prompt for v{normalized}"),
@@ -316,6 +347,16 @@ impl SlingLauncher {
         ));
         cx.notify();
     }
+}
+
+pub(crate) fn is_version_skipped(version: &str, cfg: &UpdateConfig) -> bool {
+    let Some(parsed) = SemVer::parse(version) else {
+        return false;
+    };
+    cfg.skipped_version
+        .as_deref()
+        .and_then(SemVer::parse)
+        .is_some_and(|skipped| skipped == parsed)
 }
 
 pub(crate) fn format_update_error(err: &UpdateCheckError, lang: UiLanguage) -> String {

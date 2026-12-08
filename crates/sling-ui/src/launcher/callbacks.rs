@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use sling_core::{
     BackdropStyle, DoubleTapModifier, FileSearchBackend, JsonHttpClient, ResidencyMode, UiLanguage,
+    UpdateInstaller,
 };
 
 /// Volume serial resolver callback injected by `apps/sling`.
@@ -60,6 +61,8 @@ pub struct LauncherCallbacks {
     pub file_search_backend: Option<Arc<dyn FileSearchBackend>>,
     pub ai_http_client: Option<Arc<dyn JsonHttpClient>>,
     pub update_http_client: Option<Arc<dyn JsonHttpClient>>,
+    pub update_installer: Option<Arc<dyn UpdateInstaller>>,
+    pub on_quit_for_update: Option<Arc<dyn Fn() + Send + Sync>>,
     pub has_ai_key: Arc<dyn Fn() -> bool + Send + Sync>,
     pub load_ai_key: LoadSecretCallback,
     pub save_ai_key: SaveSecretCallback,
@@ -88,6 +91,8 @@ impl Default for LauncherCallbacks {
             file_search_backend: None,
             ai_http_client: None,
             update_http_client: None,
+            update_installer: None,
+            on_quit_for_update: None,
             has_ai_key: Arc::new(|| false),
             load_ai_key: Arc::new(|| None),
             save_ai_key: Arc::new(|_| Ok(())),

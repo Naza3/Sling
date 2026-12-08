@@ -17,6 +17,7 @@ mod provider_cards;
 mod query;
 mod render;
 mod settings_ops;
+mod update_install_ops;
 mod update_ops;
 mod window_ops;
 
@@ -42,7 +43,9 @@ use self::file_search_ops::FileSearchUiState;
 use self::focus_ops::FocusDomain;
 pub use self::keybindings::*;
 use self::query::project_items;
-pub(crate) use self::update_ops::{UpdateCheckStatus, UpdateUiState, format_update_error};
+pub(crate) use self::update_ops::{
+    UpdateCheckStatus, UpdateInstallState, UpdateUiState, format_update_error,
+};
 use crate::{
     editor_modal::MetadataEditorState,
     i18n::{format_root_summary, strings},

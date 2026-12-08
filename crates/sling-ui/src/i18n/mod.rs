@@ -183,6 +183,12 @@ pub struct Strings {
     pub about_update_checking: &'static str,
     pub about_update_open_releases: &'static str,
     pub about_update_download_btn: &'static str,
+    pub about_update_stage_btn: &'static str,
+    pub about_update_retry_btn: &'static str,
+    pub about_update_install_btn: &'static str,
+    pub about_update_downloading: &'static str,
+    pub about_update_ready_hint: &'static str,
+    pub about_update_download_failed: &'static str,
     pub about_update_skip_btn: &'static str,
     pub about_update_never: &'static str,
     pub about_update_no_release: &'static str,
@@ -226,6 +232,7 @@ pub struct Strings {
     pub toast_update_opened: &'static str,
     pub toast_update_auto_on: &'static str,
     pub toast_update_auto_off: &'static str,
+    pub toast_update_download_failed: &'static str,
 }
 
 pub fn strings(lang: UiLanguage) -> &'static Strings {

@@ -8,6 +8,7 @@ mod model;
 mod storage;
 mod traits;
 mod update;
+mod update_install;
 mod web_shortcuts;
 
 pub use config::{
@@ -28,13 +29,19 @@ pub use storage::{StorageMode, StoragePaths};
 pub use traits::{
     AppDiscoverer, AppExecutor, FileSearchBackend, FileSearchItem, FileSearchOutcome,
     IconExtractor, JsonHttpClient, ProviderAction, ProviderResult, ResultProvider, SearchHit,
-    SecretStore, UninstallKind, UninstallOutcome,
+    SecretStore, UninstallKind, UninstallOutcome, UpdateInstaller,
 };
 pub use update::{
     GITHUB_RELEASES_LATEST_API, GITHUB_RELEASES_PAGE_URL, GITHUB_REPO_SLUG, ReleaseInfo, SemVer,
     UPDATE_CHECK_INTERVAL_SECS, UpdateCheckError, UpdateCheckOutcome, UpdateConfig,
     current_unix_epoch_secs, effective_cached_update, extract_iso_date_prefix,
     is_trusted_release_url, is_update_check_due, sanitize_release_url,
+};
+pub use update_install::{
+    PackageManagerKind, StagedUpdate, detect_package_manager_for_exe, is_safe_apply_update_target,
+    is_trusted_github_cdn_url, is_trusted_release_asset_url, is_valid_sha256_hex,
+    parse_sha256sums_for_asset, release_asset_download_url, release_asset_filename,
+    release_checksums_url,
 };
 pub use web_shortcuts::{
     EverythingConfig, ResolvedWebQuery, WebShortcut, WebShortcutError, default_web_shortcuts,

@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use crate::{AppEntry, AppId, IconKey, LaunchSpec, PortableRoot, SlingError, SlingResult};
+use crate::{
+    AppEntry, AppId, IconKey, LaunchSpec, PackageManagerKind, PortableRoot, SlingError,
+    SlingResult, StagedUpdate,
+};
 
 /// Discovers applications from a single source (Start Menu, UWP, Scoop, Portable roots, etc.).
 pub trait AppDiscoverer: Send + Sync {
@@ -274,4 +277,33 @@ pub trait JsonHttpClient: Send + Sync {
             "HTTP GET transport is not supported by this client".into(),
         ))
     }
+}
+
+/// Platform-isolated self-update downloader, SHA-256 verifier, ZIP extractor, and exit-to-install handoff.
+pub trait UpdateInstaller: Send + Sync {
+    /// Returns the owning package manager if `sling.exe` is managed by Scoop or WinGet.
+    fn managed_by(&self) -> Option<PackageManagerKind> {
+        None
+    }
+
+    /// Returns `true` when in-place self-update is permitted (writable install dir, not package-manager owned).
+    fn can_self_update(&self) -> bool;
+
+    /// Returns an already-downloaded and integrity-verified staged update for `version`, if present.
+    fn find_staged_update(&self, _version: &str, _staging_dir: &Path) -> Option<StagedUpdate> {
+        None
+    }
+
+    /// Downloads the matching release ZIP + `SHA256SUMS.txt`, verifies SHA-256, extracts and checks
+    /// `sling.exe` into `staging_dir/v<version>/sling.exe`, and returns the verified `StagedUpdate`.
+    fn download_and_stage(
+        &self,
+        version: &str,
+        portable_mode: bool,
+        staging_dir: &Path,
+    ) -> SlingResult<StagedUpdate>;
+
+    /// Launches the staged `sling.exe --apply-update ...` helper so the caller can exit immediately
+    /// for atomic replacement and relaunch.
+    fn launch_apply_on_exit(&self, staged: &StagedUpdate) -> SlingResult<()>;
 }

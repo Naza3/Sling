@@ -2338,3 +2338,410 @@ fn about_update_in_flight_promotion_en_22px_and_overflow_timestamp_safety(cx: &m
     })
     .unwrap();
 }
+
+struct MockUpdateInstaller {
+    managed: Option<sling_core::PackageManagerKind>,
+    can_update: bool,
+    download_calls: Arc<AtomicUsize>,
+    download_portable_flags: Arc<Mutex<Vec<bool>>>,
+    apply_calls: Arc<AtomicUsize>,
+    fail_download: Arc<AtomicBool>,
+    fail_apply: Arc<AtomicBool>,
+}
+
+impl sling_core::UpdateInstaller for MockUpdateInstaller {
+    fn managed_by(&self) -> Option<sling_core::PackageManagerKind> {
+        self.managed
+    }
+
+    fn can_self_update(&self) -> bool {
+        self.can_update
+    }
+
+    fn download_and_stage(
+        &self,
+        version: &str,
+        portable_mode: bool,
+        staging_dir: &std::path::Path,
+    ) -> SlingResult<sling_core::StagedUpdate> {
+        self.download_calls.fetch_add(1, Ordering::SeqCst);
+        self.download_portable_flags
+            .lock()
+            .unwrap()
+            .push(portable_mode);
+        if self.fail_download.load(Ordering::SeqCst) {
+            return Err(sling_core::SlingError::Platform(
+                "simulated SHA-256 mismatch".into(),
+            ));
+        }
+        Ok(sling_core::StagedUpdate {
+            version: version.to_string(),
+            staged_exe: staging_dir.join(format!("v{version}")).join("sling.exe"),
+            sha256_hex: "a".repeat(64),
+        })
+    }
+
+    fn launch_apply_on_exit(&self, _staged: &sling_core::StagedUpdate) -> SlingResult<()> {
+        self.apply_calls.fetch_add(1, Ordering::SeqCst);
+        if self.fail_apply.load(Ordering::SeqCst) {
+            return Err(sling_core::SlingError::Platform(
+                "simulated staged binary missing".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[gpui_kit::test]
+fn portable_auto_downloads_update_and_prompts_quit_to_install(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine(); // StorageMode::Portable
+    let executor = Arc::new(RecordingExecutor::default());
+    let http_calls = Arc::new(AtomicUsize::new(0));
+    let download_calls = Arc::new(AtomicUsize::new(0));
+    let portable_flags = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let apply_calls = Arc::new(AtomicUsize::new(0));
+    let quit_calls = Arc::new(AtomicUsize::new(0));
+    let quit_w = Arc::clone(&quit_calls);
+
+    let http = Arc::new(MockUpdateHttpClient {
+        calls: Arc::clone(&http_calls),
+        payload: Mutex::new(Ok(r#"{
+            "tag_name": "v9.7.0",
+            "html_url": "https://github.com/Naza3/Sling/releases/tag/v9.7.0",
+            "published_at": "2026-12-08T12:00:00Z"
+        }"#
+        .to_string())),
+    });
+    let installer = Arc::new(MockUpdateInstaller {
+        managed: None,
+        can_update: true,
+        download_calls: Arc::clone(&download_calls),
+        download_portable_flags: Arc::clone(&portable_flags),
+        apply_calls: Arc::clone(&apply_calls),
+        fail_download: Arc::new(AtomicBool::new(false)),
+        fail_apply: Arc::new(AtomicBool::new(false)),
+    });
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        executor as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "zh-CN".to_string(),
+            update_http_client: Some(http as Arc<dyn sling_core::JsonHttpClient>),
+            update_installer: Some(installer as Arc<dyn sling_core::UpdateInstaller>),
+            on_quit_for_update: Some(Arc::new(move || {
+                quit_w.fetch_add(1, Ordering::SeqCst);
+            })),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    // 1. Opening Settings in Portable mode checks GitHub Releases, then automatically downloads
+    // & stages the portable archive in the background without blocking the UI thread.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.open_settings(window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(http_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(download_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(portable_flags.lock().unwrap().as_slice(), &[true]);
+
+    // 2. Closing Settings reveals the subtle non-intrusive footer pill; clicking it opens About
+    // directly to the verified "Quit & Install" banner, and clicking Quit & Install launches the
+    // apply helper and requests clean process exit.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.close_settings(window, cx));
+        launcher.update(cx, |l, cx| l.prepare_for_show(window, cx));
+        window.render_frame(cx);
+        assert!(
+            window.try_find("footer-update-ready-pill").is_some(),
+            "footer must show non-intrusive ready-to-install pill after portable auto-download"
+        );
+        window.click("footer-update-ready-pill", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-update-install").is_some());
+        window.click("settings-update-install", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(apply_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(quit_calls.load(Ordering::SeqCst), 1);
+}
+
+#[gpui_kit::test]
+fn standard_mode_manual_stage_and_scoop_package_manager_fallback(cx: &mut TestAppContext) {
+    // Part A: Standard mode does NOT auto-download; user clicks Download Update explicitly,
+    // handles retry after failure, and then reaches Quit & Install.
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = StoragePaths::from_root(StorageMode::Standard, tmp.path().join("Sling"));
+    let engine = Arc::new(SlingEngine::bootstrap(paths).unwrap());
+
+    let http_calls = Arc::new(AtomicUsize::new(0));
+    let download_calls = Arc::new(AtomicUsize::new(0));
+    let portable_flags = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let fail_download = Arc::new(AtomicBool::new(true));
+
+    let http = Arc::new(MockUpdateHttpClient {
+        calls: Arc::clone(&http_calls),
+        payload: Mutex::new(Ok(r#"{
+            "tag_name": "v9.6.0",
+            "html_url": "https://github.com/Naza3/Sling/releases/tag/v9.6.0"
+        }"#
+        .to_string())),
+    });
+    let installer = Arc::new(MockUpdateInstaller {
+        managed: None,
+        can_update: true,
+        download_calls: Arc::clone(&download_calls),
+        download_portable_flags: Arc::clone(&portable_flags),
+        apply_calls: Arc::new(AtomicUsize::new(0)),
+        fail_download: Arc::clone(&fail_download),
+        fail_apply: Arc::new(AtomicBool::new(false)),
+    });
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::new(RecordingExecutor::default()) as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "en-US".to_string(),
+            update_http_client: Some(http as Arc<dyn sling_core::JsonHttpClient>),
+            update_installer: Some(installer as Arc<dyn sling_core::UpdateInstaller>),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.open_settings(window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        download_calls.load(Ordering::SeqCst),
+        0,
+        "Standard mode must wait for explicit Download click instead of auto-downloading"
+    );
+
+    // Click Download -> fails -> Retry button appears -> flip failure off -> succeeds to Quit & Install.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-tab-about", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-update-stage").is_some());
+        window.click("settings-update-stage", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(download_calls.load(Ordering::SeqCst), 1);
+
+    fail_download.store(false, Ordering::SeqCst);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-update-stage").is_some());
+        window.click("settings-update-stage", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(download_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(portable_flags.lock().unwrap().as_slice(), &[false, false]);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-update-install").is_some());
+    })
+    .unwrap();
+
+    // Part B: Scoop-managed installation must NEVER self-download or overwrite; shows Scoop copy button.
+    let (_tmp2, engine2) = setup_engine();
+    let scoop_dl_calls = Arc::new(AtomicUsize::new(0));
+    let scoop_installer = Arc::new(MockUpdateInstaller {
+        managed: Some(sling_core::PackageManagerKind::Scoop),
+        can_update: false,
+        download_calls: Arc::clone(&scoop_dl_calls),
+        download_portable_flags: Arc::new(Mutex::new(Vec::new())),
+        apply_calls: Arc::new(AtomicUsize::new(0)),
+        fail_download: Arc::new(AtomicBool::new(false)),
+        fail_apply: Arc::new(AtomicBool::new(false)),
+    });
+    let scoop_http = Arc::new(MockUpdateHttpClient {
+        calls: Arc::new(AtomicUsize::new(0)),
+        payload: Mutex::new(Ok(r#"{
+            "tag_name": "v9.6.0",
+            "html_url": "https://github.com/Naza3/Sling/releases/tag/v9.6.0"
+        }"#
+        .to_string())),
+    });
+
+    let (handle2, launcher2) = open_launcher(
+        cx,
+        engine2,
+        Arc::new(RecordingExecutor::default()) as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "zh-CN".to_string(),
+            update_http_client: Some(scoop_http as Arc<dyn sling_core::JsonHttpClient>),
+            update_installer: Some(scoop_installer as Arc<dyn sling_core::UpdateInstaller>),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    cx.update_window(handle2, |_, window, cx| {
+        launcher2.update(cx, |l, cx| l.open_settings(window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(scoop_dl_calls.load(Ordering::SeqCst), 0);
+
+    cx.update_window(handle2, |_, window, cx| {
+        window.click("settings-tab-about", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-update-copy-cmd").is_some());
+        assert!(window.try_find("settings-update-stage").is_none());
+        assert!(window.try_find("settings-update-install").is_none());
+        window.click("settings-update-copy-cmd", cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn self_update_edge_cases_apply_failure_recovery_skip_hides_footer_and_auto_off_respects_toggle(
+    cx: &mut TestAppContext,
+) {
+    // 1. Portable mode with `auto_check_enabled = false` must NOT auto-download even when a cached
+    // update exists; clicking Download -> apply failure transitions cleanly back to Retry and hides
+    // the footer ready pill; UpToDate clears ReadyToInstall.
+    let (_tmp, engine) = setup_engine();
+    engine
+        .update_config(|cfg| {
+            cfg.update.auto_check_enabled = false;
+            cfg.update.last_checked_epoch_secs = 1_765_000_000;
+            cfg.update.last_seen_version = Some("9.5.0".into());
+            cfg.update.last_seen_release_url =
+                Some("https://github.com/Naza3/Sling/releases/tag/v9.5.0".into());
+        })
+        .unwrap();
+
+    let download_calls = Arc::new(AtomicUsize::new(0));
+    let apply_calls = Arc::new(AtomicUsize::new(0));
+    let quit_calls = Arc::new(AtomicUsize::new(0));
+    let quit_w = Arc::clone(&quit_calls);
+    let fail_apply = Arc::new(AtomicBool::new(true));
+
+    let http = Arc::new(MockUpdateHttpClient {
+        calls: Arc::new(AtomicUsize::new(0)),
+        payload: Mutex::new(Ok(format!(
+            r#"{{"tag_name":"v{}","html_url":"https://github.com/Naza3/Sling/releases/tag/v{}"}}"#,
+            env!("CARGO_PKG_VERSION"),
+            env!("CARGO_PKG_VERSION")
+        ))),
+    });
+    let installer = Arc::new(MockUpdateInstaller {
+        managed: None,
+        can_update: true,
+        download_calls: Arc::clone(&download_calls),
+        download_portable_flags: Arc::new(Mutex::new(Vec::new())),
+        apply_calls: Arc::clone(&apply_calls),
+        fail_download: Arc::new(AtomicBool::new(false)),
+        fail_apply: Arc::clone(&fail_apply),
+    });
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::new(RecordingExecutor::default()) as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "zh-CN".to_string(),
+            update_http_client: Some(http as Arc<dyn sling_core::JsonHttpClient>),
+            update_installer: Some(installer as Arc<dyn sling_core::UpdateInstaller>),
+            on_quit_for_update: Some(Arc::new(move || {
+                quit_w.fetch_add(1, Ordering::SeqCst);
+            })),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    // Cached v9.5.0 with auto_check_enabled = false -> zero auto-download!
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.open_settings_at_about(window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        download_calls.load(Ordering::SeqCst),
+        0,
+        "Portable mode with auto_check_enabled=false must never auto-download"
+    );
+
+    // Manually stage v9.5.0 -> Quit & Install fails -> must recover to Retry Download (not trapped)
+    // and never leave a phantom footer-update-ready-pill.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-update-stage").is_some());
+        window.click("settings-update-stage", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(download_calls.load(Ordering::SeqCst), 1);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-update-install").is_some());
+        window.click("settings-update-install", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(apply_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(quit_calls.load(Ordering::SeqCst), 0);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("settings-update-stage").is_some(),
+            "apply failure must transition back to Retry Download button"
+        );
+        assert!(window.try_find("settings-update-install").is_none());
+        launcher.update(cx, |l, cx| l.close_settings(window, cx));
+        launcher.update(cx, |l, cx| l.prepare_for_show(window, cx));
+        window.render_frame(cx);
+        assert!(window.try_find("footer-update-ready-pill").is_none());
+    })
+    .unwrap();
+
+    // Stage again, then manual Check Now returns UpToDate -> must clear ReadyToInstall & footer pill.
+    fail_apply.store(false, Ordering::SeqCst);
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.open_settings_at_about(window, cx));
+        window.render_frame(cx);
+        window.click("settings-update-stage", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.scroll(
+            "settings-about-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-220.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        window.click("settings-update-check-now", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.close_settings(window, cx));
+        launcher.update(cx, |l, cx| l.prepare_for_show(window, cx));
+        window.render_frame(cx);
+        assert!(
+            window.try_find("footer-update-ready-pill").is_none(),
+            "UpToDate must clear ReadyToInstall and hide footer update pill"
+        );
+    })
+    .unwrap();
+}

@@ -28,6 +28,8 @@ sling-engine = { path = "crates/sling-engine" }
 sling-ui = { path = "crates/sling-ui" }
 
 gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
+crc32fast = "1"
+miniz_oxide = "0.9"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 thiserror = "2"

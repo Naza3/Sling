@@ -37,8 +37,17 @@ impl StoragePaths {
             .ok()
             .and_then(|p| p.parent().map(PathBuf::from))
             .ok_or(SlingError::StorageUnavailable)?;
+        Self::detect_for_dir(&exe_dir)
+    }
+
+    /// Detects runtime storage paths for an explicit installation directory (preserving 5A portable
+    /// detection when called from a staged helper living under `<root>/updates/<version>/`).
+    pub fn detect_for_dir(exe_dir: &Path) -> SlingResult<Self> {
+        if exe_dir.join("portable").exists() || exe_dir.join("data").is_dir() {
+            return Ok(Self::from_root(StorageMode::Portable, exe_dir.join("data")));
+        }
         let fallback_local_data = dirs::data_local_dir().ok_or(SlingError::StorageUnavailable)?;
-        Ok(Self::detect_from(&exe_dir, &fallback_local_data))
+        Ok(Self::detect_from(exe_dir, &fallback_local_data))
     }
 
     /// Pure, deterministic storage mode resolver (easy to unit-test without touching OS paths).
@@ -76,6 +85,11 @@ impl StoragePaths {
     /// Primary rolling log file path (`<root_dir>/logs/sling.log`).
     pub fn log_file(&self) -> PathBuf {
         self.logs_dir.join("sling.log")
+    }
+
+    /// Directory used to stage verified update executables prior to exit-to-install (`<root_dir>/updates`).
+    pub fn updates_dir(&self) -> PathBuf {
+        self.root_dir.join("updates")
     }
 
     /// Ensures the root data, icon cache, and log directories exist on disk.

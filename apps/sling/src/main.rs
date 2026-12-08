@@ -14,25 +14,36 @@ use gpui_kit::{
 use raw_window_handle::HasWindowHandle;
 use sling_core::{
     AppExecutor, FileSearchBackend, JsonHttpClient, SecretStore as _, StorageMode, StoragePaths,
-    ThemePreference, init_file_logger, install_panic_hook, log_error, log_info, log_warn,
+    ThemePreference, UpdateInstaller, init_file_logger, install_panic_hook, log_error, log_info,
+    log_warn,
 };
 use sling_engine::{EngineVolumeMount, SlingEngine};
 use sling_ui::{LauncherCallbacks, SlingAssets, SlingLauncher, gpui_backdrop};
 use sling_win::{
-    DpapiSecretStore, EverythingClient, NativeWindowHandle, ShellCommand, SingleInstanceGuard,
-    WinHttpClient, WinShellHost, WindowsPlatform, detect_system_locale, enumerate_drive_volumes,
+    DpapiSecretStore, EverythingClient, NativeWindowHandle, POST_UPDATE_FLAG, ShellCommand,
+    SingleInstanceGuard, WinHttpClient, WinShellHost, WinUpdateInstaller, WindowsPlatform,
+    cleanup_post_update_artifacts, detect_system_locale, enumerate_drive_volumes,
     init_process_app_identity, is_autostart_enabled, set_autostart_enabled, volume_serial_for_path,
 };
 
-use runtime::{AsyncFlag, AsyncSignalQueue, spawn_icon_warmup};
+use runtime::{AsyncFlag, AsyncSignalQueue, maybe_run_apply_update_helper, spawn_icon_warmup};
 use shell_loop::{initial_logical_size, spawn_shell_command_loop};
 
 const AI_API_KEY_SECRET_NAME: &str = "ai_api_key";
 
 fn main() {
+    // 0. Post-exit self-update swapper mode: runs inside staged `sling.exe` before acquiring
+    // single-instance lock, waits for old PID to exit, swaps `sling.exe` atomically, and relaunches.
+    if maybe_run_apply_update_helper() {
+        return;
+    }
+
     let boot_started = Instant::now();
+    let is_post_update = std::env::args().any(|arg| arg == POST_UPDATE_FLAG);
     // 1. Single-instance guard: if Sling is already running, wake it and exit immediately.
-    let _single_instance = match SingleInstanceGuard::acquire_or_wake() {
+    // On `--post-update` relaunch, allow a brief 2.5s window for the departing old mutex to close.
+    let retry_ms = if is_post_update { 2_500 } else { 0 };
+    let _single_instance = match SingleInstanceGuard::acquire_or_wake_with_retry(retry_ms) {
         Ok(Some(guard)) => guard,
         Ok(None) | Err(_) => return,
     };
@@ -42,6 +53,10 @@ fn main() {
 
     let paths = StoragePaths::detect()
         .unwrap_or_else(|_| StoragePaths::from_root(StorageMode::Portable, "data".into()));
+    let cleanup_updates_dir = paths.updates_dir();
+    std::thread::spawn(move || {
+        cleanup_post_update_artifacts(&cleanup_updates_dir, env!("CARGO_PKG_VERSION"));
+    });
     init_file_logger(paths.log_file());
     install_panic_hook();
     log_info(&format!(
@@ -152,6 +167,7 @@ fn main() {
             let secret_save = Arc::clone(&secret_store);
             let http_client: Arc<dyn JsonHttpClient> = Arc::new(WinHttpClient::new());
             let file_search: Arc<dyn FileSearchBackend> = Arc::new(EverythingClient::new());
+            let update_installer: Arc<dyn UpdateInstaller> = Arc::new(WinUpdateInstaller::new());
 
             let callbacks = LauncherCallbacks {
                 system_locale: system_locale.clone(),
@@ -239,6 +255,8 @@ fn main() {
                 file_search_backend: Some(file_search),
                 ai_http_client: Some(Arc::clone(&http_client)),
                 update_http_client: Some(http_client),
+                update_installer: Some(update_installer),
+                on_quit_for_update: None,
                 has_ai_key: Arc::new(move || secret_has.has_secret(AI_API_KEY_SECRET_NAME)),
                 load_ai_key: Arc::new(move || {
                     secret_load

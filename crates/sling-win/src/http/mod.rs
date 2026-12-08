@@ -1,3 +1,4 @@
+mod download;
 mod url;
 
 use std::ffi::c_void;
@@ -5,24 +6,27 @@ use std::ptr;
 
 use sling_core::{JsonHttpClient, SlingError, SlingResult};
 
+pub use self::download::download_bytes_with_redirect_allowlist;
+use self::download::{open_winhttp_session, resolve_env_proxy};
 use self::url::{is_loopback_host, parse_http_url, validate_bearer_token};
 
-const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;
-const WINHTTP_ACCESS_TYPE_NO_PROXY: u32 = 1;
-const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
-const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
-const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 88;
-const WINHTTP_OPTION_REDIRECT_POLICY_NEVER: u32 = 0;
-const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
-const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
+pub(super) const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;
+pub(super) const WINHTTP_ACCESS_TYPE_NO_PROXY: u32 = 1;
+pub(super) const WINHTTP_ACCESS_TYPE_NAMED_PROXY: u32 = 3;
+pub(super) const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
+pub(super) const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
+pub(super) const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 88;
+pub(super) const WINHTTP_OPTION_REDIRECT_POLICY_NEVER: u32 = 0;
+pub(super) const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
+pub(super) const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ERROR_RESPONSE_BYTES: usize = 4_096;
 
-type HInternet = *mut c_void;
+pub(super) type HInternet = *mut c_void;
 
 #[link(name = "winhttp")]
 unsafe extern "system" {
-    fn WinHttpOpen(
+    pub(super) fn WinHttpOpen(
         psz_agent_w: *const u16,
         dw_access_type: u32,
         psz_proxy_w: *const u16,
@@ -30,7 +34,7 @@ unsafe extern "system" {
         dw_flags: u32,
     ) -> HInternet;
 
-    fn WinHttpSetTimeouts(
+    pub(super) fn WinHttpSetTimeouts(
         h_internet: HInternet,
         n_resolve_timeout: i32,
         n_connect_timeout: i32,
@@ -38,21 +42,21 @@ unsafe extern "system" {
         n_receive_timeout: i32,
     ) -> i32;
 
-    fn WinHttpSetOption(
+    pub(super) fn WinHttpSetOption(
         h_internet: HInternet,
         dw_option: u32,
         lp_buffer: *const c_void,
         dw_buffer_length: u32,
     ) -> i32;
 
-    fn WinHttpConnect(
+    pub(super) fn WinHttpConnect(
         h_session: HInternet,
         pswz_server_name: *const u16,
         n_server_port: u16,
         dw_reserved: u32,
     ) -> HInternet;
 
-    fn WinHttpOpenRequest(
+    pub(super) fn WinHttpOpenRequest(
         h_connect: HInternet,
         pwsz_verb: *const u16,
         pwsz_object_name: *const u16,
@@ -62,7 +66,7 @@ unsafe extern "system" {
         dw_flags: u32,
     ) -> HInternet;
 
-    fn WinHttpSendRequest(
+    pub(super) fn WinHttpSendRequest(
         h_request: HInternet,
         lpsz_headers: *const u16,
         dw_headers_length: u32,
@@ -72,9 +76,9 @@ unsafe extern "system" {
         dw_context: usize,
     ) -> i32;
 
-    fn WinHttpReceiveResponse(h_request: HInternet, lp_reserved: *mut c_void) -> i32;
+    pub(super) fn WinHttpReceiveResponse(h_request: HInternet, lp_reserved: *mut c_void) -> i32;
 
-    fn WinHttpQueryHeaders(
+    pub(super) fn WinHttpQueryHeaders(
         h_request: HInternet,
         dw_info_level: u32,
         pwsz_name: *const u16,
@@ -83,12 +87,12 @@ unsafe extern "system" {
         lpdw_index: *mut u32,
     ) -> i32;
 
-    fn WinHttpQueryDataAvailable(
+    pub(super) fn WinHttpQueryDataAvailable(
         h_request: HInternet,
         lpdw_number_of_bytes_available: *mut u32,
     ) -> i32;
 
-    fn WinHttpReadData(
+    pub(super) fn WinHttpReadData(
         h_request: HInternet,
         lp_buffer: *mut c_void,
         dw_number_of_bytes_to_read: u32,
@@ -98,7 +102,7 @@ unsafe extern "system" {
     fn WinHttpCloseHandle(h_internet: HInternet) -> i32;
 }
 
-struct HInternetGuard(HInternet);
+pub(super) struct HInternetGuard(pub(super) HInternet);
 
 impl Drop for HInternetGuard {
     fn drop(&mut self) {
@@ -112,7 +116,7 @@ impl Drop for HInternetGuard {
     }
 }
 
-fn to_wide(s: &str) -> Vec<u16> {
+pub(super) fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -136,35 +140,43 @@ impl WinHttpClient {
     ) -> SlingResult<String> {
         let parsed = parse_http_url(url)?;
         let token = validate_bearer_token(bearer_token)?;
-        let agent = to_wide(concat!("Sling/", env!("CARGO_PKG_VERSION"), " (Windows)"));
-
-        // Never route loopback requests (`127.0.0.1` / `localhost` / `::1`) through system proxies
-        // (avoids Clash/v2ray/PAC hijacking and WPAD auto-discovery stalls for local Ollama/LM Studio).
-        let primary_access = if is_loopback_host(&parsed.host) {
-            WINHTTP_ACCESS_TYPE_NO_PROXY
-        } else {
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
-        };
-
-        // SAFETY: `agent` is a NUL-terminated UTF-16 string; returned handle is owned by `HInternetGuard`.
-        let mut h_session =
-            unsafe { WinHttpOpen(agent.as_ptr(), primary_access, ptr::null(), ptr::null(), 0) };
-        if h_session.is_null() && primary_access != WINHTTP_ACCESS_TYPE_NO_PROXY {
-            // SAFETY: fallback to default proxy access type with valid NUL-terminated `agent`.
-            h_session = unsafe {
-                WinHttpOpen(
-                    agent.as_ptr(),
-                    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                    ptr::null(),
-                    ptr::null(),
-                    0,
+        let loopback = is_loopback_host(&parsed.host);
+        match self.send_request_once(verb, &parsed, token, body_json, timeout_ms, None) {
+            Ok(body) => Ok(body),
+            Err(primary_err) if !loopback => {
+                // Only retry via explicit `HTTPS_PROXY`/`HTTP_PROXY` env var on transport failure
+                // (never retry non-2xx HTTP responses).
+                let is_http_status =
+                    matches!(&primary_err, SlingError::Platform(m) if m.starts_with("HTTP "));
+                if is_http_status {
+                    return Err(primary_err);
+                }
+                let Some(env_proxy) = resolve_env_proxy(parsed.https) else {
+                    return Err(primary_err);
+                };
+                self.send_request_once(
+                    verb,
+                    &parsed,
+                    token,
+                    body_json,
+                    timeout_ms,
+                    Some(&env_proxy),
                 )
-            };
+            }
+            Err(err) => Err(err),
         }
-        if h_session.is_null() {
-            return Err(SlingError::Platform("WinHttpOpen failed".into()));
-        }
-        let session = HInternetGuard(h_session);
+    }
+
+    fn send_request_once(
+        &self,
+        verb: &str,
+        parsed: &url::ParsedUrl,
+        token: Option<&str>,
+        body_json: Option<&str>,
+        timeout_ms: u32,
+        explicit_proxy: Option<&str>,
+    ) -> SlingResult<String> {
+        let session = open_winhttp_session(is_loopback_host(&parsed.host), explicit_proxy)?;
 
         let timeout_i32 = timeout_ms.clamp(1_000, 120_000) as i32;
         // SAFETY: `session.0` is a valid open WinHTTP session handle.

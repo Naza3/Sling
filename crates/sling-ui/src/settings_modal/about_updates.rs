@@ -14,13 +14,15 @@ use sling_core::{
 use super::about::diag_action_btn;
 use crate::{
     i18n::strings,
-    launcher::{SlingLauncher, UpdateCheckStatus, UpdateUiState, format_update_error},
+    launcher::{
+        SlingLauncher, UpdateCheckStatus, UpdateInstallState, UpdateUiState, format_update_error,
+    },
     theme::{Palette, s},
     widgets::flag_chip,
 };
 
-/// Renders the highlighted "New version available" banner right under the About header when
-/// an unskipped update (or explicit manual check result) is available.
+/// Renders the highlighted "New version available / Ready to install" banner right under the
+/// About header when an unskipped update (or explicit manual check result) is available.
 pub(super) fn render_update_banner_if_available(
     storage_mode: StorageMode,
     update_cfg: &UpdateConfig,
@@ -32,14 +34,56 @@ pub(super) fn render_update_banner_if_available(
     let info = update_state.resolved_available(update_cfg)?;
     let t = strings(lang);
     let dl_url = info.release_url;
-    let skip_ver = info.version.clone();
-    let headline = match lang {
-        UiLanguage::ZhCn => format!("发现新版本 v{}", info.version),
-        UiLanguage::EnUs => format!("New version v{} available", info.version),
+    let ver_str = info.version;
+    let skip_ver = ver_str.clone();
+    let stage_ver = ver_str.clone();
+
+    let is_ready = matches!(
+        &update_state.install_state,
+        UpdateInstallState::ReadyToInstall(staged) if staged.version == ver_str
+    );
+    let is_downloading = matches!(
+        &update_state.install_state,
+        UpdateInstallState::Downloading { version } if version == &ver_str
+    );
+    let is_failed = matches!(
+        &update_state.install_state,
+        UpdateInstallState::Failed { version } if version == &ver_str
+    );
+    let managed_pm = update_state.managed_by;
+    let can_stage = update_state.self_update_capable == Some(true) && managed_pm.is_none();
+
+    let headline = match (lang, is_ready) {
+        (UiLanguage::ZhCn, true) => format!("新版本 v{ver_str} 已下载就绪"),
+        (UiLanguage::EnUs, true) => format!("Version v{ver_str} ready to install"),
+        (UiLanguage::ZhCn, false) => format!("发现新版本 v{ver_str}"),
+        (UiLanguage::EnUs, false) => format!("New version v{ver_str} available"),
     };
-    let pkg_hint = match storage_mode {
-        StorageMode::Portable => t.about_update_hint_portable,
-        StorageMode::Standard => t.about_update_hint_standard,
+
+    let detail_hint = if is_ready {
+        t.about_update_ready_hint.to_string()
+    } else if is_downloading {
+        t.about_update_downloading.to_string()
+    } else if is_failed {
+        t.about_update_download_failed.to_string()
+    } else if let Some(pm) = managed_pm {
+        match lang {
+            UiLanguage::ZhCn => format!(
+                "当前由 {} 托管，推荐使用 `{}` 升级以保持清单同步",
+                pm.display_name(),
+                pm.upgrade_command()
+            ),
+            UiLanguage::EnUs => format!(
+                "Managed by {} — run `{}` to upgrade cleanly",
+                pm.display_name(),
+                pm.upgrade_command()
+            ),
+        }
+    } else {
+        match storage_mode {
+            StorageMode::Portable => t.about_update_hint_portable.to_string(),
+            StorageMode::Standard => t.about_update_hint_standard.to_string(),
+        }
     };
 
     let mut title_row = h_flex()
@@ -58,9 +102,85 @@ pub(super) fn render_update_banner_if_available(
                 .text_color(p.accent_text)
                 .child(headline),
         );
+    if is_ready {
+        title_row = title_row.child(flag_chip("SHA-256", p));
+    }
     if let Some(date) = info.published_date.as_deref() {
         title_row = title_row.child(flag_chip(date, p));
     }
+
+    let mut actions = h_flex().flex_wrap().gap(s(6.0));
+    if is_ready {
+        actions = actions.child(diag_action_btn(
+            "settings-update-install",
+            IconName::Power,
+            t.about_update_install_btn,
+            true,
+            p,
+            cx.listener(|this, _, _, cx| {
+                this.apply_staged_update_and_quit(cx);
+            }),
+        ));
+    } else if let Some(pm) = managed_pm {
+        let copy_label = match lang {
+            UiLanguage::ZhCn => match pm {
+                sling_core::PackageManagerKind::Scoop => "复制 Scoop 升级命令",
+                sling_core::PackageManagerKind::WinGet => "复制 WinGet 升级命令",
+            },
+            UiLanguage::EnUs => match pm {
+                sling_core::PackageManagerKind::Scoop => "Copy Scoop Upgrade",
+                sling_core::PackageManagerKind::WinGet => "Copy WinGet Upgrade",
+            },
+        };
+        actions = actions.child(diag_action_btn(
+            "settings-update-copy-cmd",
+            IconName::Copy,
+            copy_label,
+            true,
+            p,
+            cx.listener(move |this, _, _, cx| {
+                this.copy_package_manager_upgrade_cmd(pm, cx);
+            }),
+        ));
+    } else if can_stage && !is_downloading {
+        actions = actions.child(diag_action_btn(
+            "settings-update-stage",
+            IconName::Rocket,
+            if is_failed {
+                t.about_update_retry_btn
+            } else {
+                t.about_update_stage_btn
+            },
+            true,
+            p,
+            cx.listener(move |this, _, _, cx| {
+                this.download_and_stage_update(stage_ver.clone(), cx);
+            }),
+        ));
+    }
+
+    let release_btn_primary = !is_ready && managed_pm.is_none() && (!can_stage || is_downloading);
+    actions = actions
+        .child(diag_action_btn(
+            "settings-update-download",
+            IconName::Globe,
+            t.about_update_download_btn,
+            release_btn_primary,
+            p,
+            cx.listener(move |this, _, _, cx| {
+                this.open_release_url(dl_url.clone(), cx);
+            }),
+        ))
+        .child(diag_action_btn(
+            "settings-update-skip",
+            IconName::X,
+            t.about_update_skip_btn,
+            false,
+            p,
+            cx.listener(move |this, _, _, cx| {
+                this.skip_available_update(skip_ver.clone(), cx);
+            }),
+        ));
 
     Some(
         v_flex()
@@ -76,34 +196,15 @@ pub(super) fn render_update_banner_if_available(
             .child(
                 div()
                     .text_size(s(10.0))
-                    .text_color(p.text_secondary)
-                    .child(pkg_hint),
+                    .line_height(s(14.5))
+                    .text_color(if is_failed {
+                        p.danger
+                    } else {
+                        p.text_secondary
+                    })
+                    .child(detail_hint),
             )
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap(s(6.0))
-                    .child(diag_action_btn(
-                        "settings-update-download",
-                        IconName::Rocket,
-                        t.about_update_download_btn,
-                        true,
-                        p,
-                        cx.listener(move |this, _, _, cx| {
-                            this.open_release_url(dl_url.clone(), cx);
-                        }),
-                    ))
-                    .child(diag_action_btn(
-                        "settings-update-skip",
-                        IconName::X,
-                        t.about_update_skip_btn,
-                        false,
-                        p,
-                        cx.listener(move |this, _, _, cx| {
-                            this.skip_available_update(skip_ver.clone(), cx);
-                        }),
-                    )),
-            ),
+            .child(actions),
     )
 }
 
@@ -135,8 +236,10 @@ pub(super) fn render_updates_card(
         UpdateCheckStatus::Error(err) => (format_update_error(err, lang), p.danger),
         UpdateCheckStatus::Available(info) => (
             match lang {
-                UiLanguage::ZhCn => format!("检测到新版本 v{}（上方可一键跳转下载）", info.version),
-                UiLanguage::EnUs => format!("Version v{} available (download above)", info.version),
+                UiLanguage::ZhCn => format!("检测到新版本 v{}（上方可下载或安装）", info.version),
+                UiLanguage::EnUs => {
+                    format!("Version v{} available (see banner above)", info.version)
+                }
             },
             p.accent_text,
         ),

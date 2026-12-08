@@ -52,13 +52,18 @@ impl SlingLauncher {
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_settings_inner(false, window, cx);
+        self.open_settings_inner(SettingsTab::General, false, window, cx);
     }
 
     /// Opens Settings scrolled directly to the Portable App Roots section (used by the
     /// first-run onboarding banner and the filter bar portable summary shortcut).
     pub fn open_settings_at_roots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_settings_inner(true, window, cx);
+        self.open_settings_inner(SettingsTab::General, true, window, cx);
+    }
+
+    /// Opens Settings directly on the About tab (used by the footer update-ready pill).
+    pub fn open_settings_at_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_inner(SettingsTab::About, false, window, cx);
     }
 
     pub(super) fn sync_ai_key_placeholder(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -77,6 +82,7 @@ impl SlingLauncher {
 
     fn open_settings_inner(
         &mut self,
+        initial_tab: SettingsTab,
         scroll_to_roots: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -178,7 +184,7 @@ impl SlingLauncher {
         }
         self.schedule_ensure_keyboard_focus(cx);
         self.settings_modal = Some(SettingsModalState {
-            active_tab: SettingsTab::General,
+            active_tab: initial_tab,
             general_scroll_handle,
             extensions_scroll_handle: ScrollHandle::new(),
             ai_scroll_handle: ScrollHandle::new(),

@@ -86,6 +86,14 @@ mod tests {
         }
         assert_eq!(
             deny_val
+                .get("advisories")
+                .and_then(|a| a.get("unmaintained"))
+                .and_then(toml::Value::as_str),
+            Some("workspace"),
+            "deny.toml must scope unmaintained checks to direct workspace crates"
+        );
+        assert_eq!(
+            deny_val
                 .get("sources")
                 .and_then(|s| s.get("unknown-registry"))
                 .and_then(toml::Value::as_str),

@@ -11,6 +11,9 @@ no-default-features = false
 
 [advisories]
 yanked = "warn"
+# Enforce unmaintained checks on direct workspace dependencies while letting upstream
+# transitive crates (e.g. `instant` / `paste` pulled by `gpui-kit`) avoid false CI breaks.
+unmaintained = "workspace"
 ignore = []
 
 [licenses]

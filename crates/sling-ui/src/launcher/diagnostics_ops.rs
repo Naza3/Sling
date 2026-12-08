@@ -39,7 +39,7 @@ impl SlingLauncher {
                             // Let the newly launched Windows Explorer window surface above Sling
                             // instead of hiding underneath our centered always-on-top modal.
                             view.topmost_suspended_for_external = true;
-                            (view.callbacks.on_always_on_top_change)(false);
+                            view.schedule_always_on_top_sync(false, cx);
                         }
                         (
                             if is_data {

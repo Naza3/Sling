@@ -1,6 +1,6 @@
 use gpui_kit::{
-    BoxShadow, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled,
+    BoxShadow, Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, StatefulInteractiveElement, Styled, TestSupportExt as _,
     assets::IconName,
     component::{
         Icon, Sizable as _, StyledExt as _, h_flex,
@@ -27,6 +27,7 @@ pub struct MetadataEditorState {
 
 pub fn render_metadata_editor(
     editor: &MetadataEditorState,
+    modal_focus_handle: &FocusHandle,
     lang: UiLanguage,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
@@ -42,6 +43,7 @@ pub fn render_metadata_editor(
 
     div()
         .id("metadata-modal-backdrop")
+        .test_support()
         .absolute()
         .inset_0()
         .occlude()
@@ -52,19 +54,18 @@ pub fn render_metadata_editor(
         .on_scroll(|_, _, cx| {
             cx.stop_propagation();
         })
-        .on_mouse_down(MouseButton::Right, |_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, window, cx| {
+        .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+            if event.button == MouseButton::Left {
                 this.close_metadata_editor(window, cx);
-                cx.stop_propagation();
-            }),
-        )
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+        }))
         .child(
             v_flex()
                 .id("metadata-modal-card")
+                .test_support()
+                .track_focus(modal_focus_handle)
                 .w(s(380.0))
                 .max_w(gpui_kit::relative(0.92))
                 .max_h(gpui_kit::relative(0.90))
@@ -76,9 +77,13 @@ pub fn render_metadata_editor(
                 .shadow(vec![shadow])
                 .p(s(16.0))
                 .gap(s(12.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                    if !window.default_prevented() {
+                        this.focus_modal_container(window, cx);
+                        window.prevent_default();
+                    }
                     cx.stop_propagation();
-                })
+                }))
                 .child(
                     h_flex()
                         .gap(s(8.0))

@@ -30,6 +30,9 @@ pub type LoadSecretCallback = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 /// Live logical client-area resize hook injected by `apps/sling` (bypasses stale GPUI frame cache).
 pub type ResizeClientCallback = Arc<dyn Fn(f32, f32) + Send + Sync>;
 
+/// Win32 keyboard focus guard callback injected by `apps/sling` (`ensure_keyboard_focus` / `focus_if_visible`).
+pub type WindowFocusCallback = Arc<dyn Fn() + Send + Sync>;
+
 /// Host callbacks injected by `apps/sling` (keeps `sling-ui` decoupled from `sling-win`).
 pub struct LauncherCallbacks {
     pub system_locale: String,
@@ -40,6 +43,8 @@ pub struct LauncherCallbacks {
     pub on_backdrop_change: BackdropChangeCallback,
     pub on_always_on_top_change: AlwaysOnTopChangeCallback,
     pub on_resize_client: Option<ResizeClientCallback>,
+    pub on_ensure_keyboard_focus: WindowFocusCallback,
+    pub on_focus_window: WindowFocusCallback,
     pub on_residency_change: ResidencyChangeCallback,
     pub on_language_change: LanguageChangeCallback,
     pub is_autostart_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -63,6 +68,8 @@ impl Default for LauncherCallbacks {
             on_backdrop_change: Arc::new(|_, _| true),
             on_always_on_top_change: Arc::new(|_| {}),
             on_resize_client: None,
+            on_ensure_keyboard_focus: Arc::new(|| {}),
+            on_focus_window: Arc::new(|| {}),
             on_residency_change: Arc::new(|_| {}),
             on_language_change: Arc::new(|_| {}),
             is_autostart_enabled: Arc::new(|| false),

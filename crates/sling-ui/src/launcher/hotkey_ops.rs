@@ -26,7 +26,7 @@ impl SlingLauncher {
         modal.recording_hotkey = true;
         modal.hotkey_hint = None;
         // Move focus away from any Settings text box so typing never leaks while recording.
-        window.focus(&self.focus_handle, cx);
+        self.focus_modal_container(window, cx);
         (self.callbacks.on_hotkey_suspend)(true);
 
         let weak = cx.entity().downgrade();

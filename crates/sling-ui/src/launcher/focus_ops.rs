@@ -1,0 +1,150 @@
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use gpui_kit::{App, Context, Focusable as _, Window};
+
+use super::SlingLauncher;
+use crate::settings_modal::SettingsTab;
+
+/// Authoritative focus domain for `SlingLauncher` (Single Focus Authority).
+///
+/// Every UI state maps deterministically to one domain so GPUI focus and Win32 keyboard focus
+/// (`GetFocus() == hwnd`) never drift into a focus black hole or dangling handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FocusDomain {
+    /// Main launcher (SearchList or CategoryGrid, Standard or Compact) — `search_input` is the
+    /// sole valid keyboard focus owner.
+    MainSearch,
+    /// Settings modal active tab (`General` / `Ai` / `About`).
+    Settings(SettingsTab),
+    /// Settings global-hotkey recorder armed — modal container holds focus so keystrokes never
+    /// leak into text boxes.
+    HotkeyRecorder,
+    /// Metadata (aliases / category) editor modal.
+    MetadataEditor,
+}
+
+impl SlingLauncher {
+    /// Returns the authoritative focus domain for the current UI mode.
+    pub(super) fn focus_domain(&self) -> FocusDomain {
+        if let Some(modal) = &self.settings_modal {
+            if modal.recording_hotkey {
+                FocusDomain::HotkeyRecorder
+            } else {
+                FocusDomain::Settings(modal.active_tab)
+            }
+        } else if self.metadata_editor.is_some() {
+            FocusDomain::MetadataEditor
+        } else {
+            FocusDomain::MainSearch
+        }
+    }
+
+    /// Returns `true` when the main search input's inner text-input handle (the one that installs
+    /// GPUI's `EntityInputHandler` and Windows IMM32 IME context) currently holds GPUI focus.
+    pub fn is_search_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.search_input.focus_handle(cx).is_focused(window)
+    }
+
+    /// Focuses the main search input's inner text handle and schedules a coalesced Win32 keyboard
+    /// focus verification (`GetFocus() == hwnd`) outside `&mut App` borrow.
+    pub(super) fn focus_search_input(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input
+            .update(cx, |input, cx| input.focus(window, cx));
+        self.schedule_ensure_keyboard_focus(cx);
+    }
+
+    /// Focuses the active modal container handle (`modal_focus_handle`) so modal shortcuts (`Esc`,
+    /// `Ctrl+,`) stay alive even on input-less tabs (`About`) or during hotkey recording.
+    pub(crate) fn focus_modal_container(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.modal_focus_handle, cx);
+        self.schedule_ensure_keyboard_focus(cx);
+    }
+
+    /// Reconciles GPUI focus with the current `FocusDomain` invariant and verifies Win32 keyboard
+    /// focus. Preserves an already-valid focus inside modals while healing any drift or dangling
+    /// focus (e.g. unmounted tab inputs, disabled sliders, `BaseInput` frame-focus traps, or
+    /// window re-activation).
+    pub(super) fn reconcile_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.focus_domain() {
+            FocusDomain::MainSearch => {
+                self.focus_search_input(window, cx);
+            }
+            FocusDomain::HotkeyRecorder | FocusDomain::Settings(SettingsTab::About) => {
+                self.focus_modal_container(window, cx);
+            }
+            FocusDomain::Settings(SettingsTab::General) => {
+                let valid = self.modal_focus_handle.is_focused(window)
+                    || self.settings_modal.as_ref().is_some_and(|modal| {
+                        modal.root_path_input.focus_handle(cx).is_focused(window)
+                            || modal.root_label_input.focus_handle(cx).is_focused(window)
+                    });
+                if !valid {
+                    window.focus(&self.modal_focus_handle, cx);
+                }
+                self.schedule_ensure_keyboard_focus(cx);
+            }
+            FocusDomain::Settings(SettingsTab::Ai) => {
+                let valid = self.modal_focus_handle.is_focused(window)
+                    || self.settings_modal.as_ref().is_some_and(|modal| {
+                        modal.ai_base_url_input.focus_handle(cx).is_focused(window)
+                            || modal.ai_model_input.focus_handle(cx).is_focused(window)
+                            || modal.ai_api_key_input.focus_handle(cx).is_focused(window)
+                    });
+                if !valid {
+                    if let Some(modal) = &self.settings_modal {
+                        modal
+                            .ai_base_url_input
+                            .update(cx, |input, cx| input.focus(window, cx));
+                    } else {
+                        window.focus(&self.modal_focus_handle, cx);
+                    }
+                }
+                self.schedule_ensure_keyboard_focus(cx);
+            }
+            FocusDomain::MetadataEditor => {
+                let valid = self.modal_focus_handle.is_focused(window)
+                    || self.metadata_editor.as_ref().is_some_and(|editor| {
+                        editor.aliases_input.focus_handle(cx).is_focused(window)
+                            || editor.category_input.focus_handle(cx).is_focused(window)
+                    });
+                if !valid {
+                    if let Some(editor) = &self.metadata_editor {
+                        editor
+                            .aliases_input
+                            .update(cx, |input, cx| input.focus(window, cx));
+                    } else {
+                        window.focus(&self.modal_focus_handle, cx);
+                    }
+                }
+                self.schedule_ensure_keyboard_focus(cx);
+            }
+        }
+    }
+
+    /// Defers a coalesced Win32 `ensure_keyboard_focus` check onto the foreground executor so
+    /// native `SetFocus` never runs synchronously while GPUI holds `&mut App`.
+    pub(super) fn schedule_ensure_keyboard_focus(&self, cx: &Context<Self>) {
+        let cb = Arc::clone(&self.callbacks.on_ensure_keyboard_focus);
+        let gen_counter = Arc::clone(&self.focus_gen);
+        let my_gen = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
+        cx.foreground_executor()
+            .spawn(async move {
+                if gen_counter.load(Ordering::SeqCst) == my_gen {
+                    (cb)();
+                }
+            })
+            .detach();
+    }
+
+    /// Schedules an explicit Win32 foreground + keyboard focus takeover for a visible window
+    /// (e.g. after external folder drop or returning from a cancelled native Windows dialog).
+    pub(super) fn schedule_focus_window(&self, cx: &Context<Self>) {
+        let cb = Arc::clone(&self.callbacks.on_focus_window);
+        cx.foreground_executor()
+            .spawn(async move {
+                (cb)();
+            })
+            .detach();
+    }
+}

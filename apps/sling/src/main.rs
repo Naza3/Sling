@@ -132,6 +132,8 @@ fn main() {
             let backdrop_slot = Arc::clone(&native_hwnd_slot);
             let topmost_slot = Arc::clone(&native_hwnd_slot);
             let resize_slot = Arc::clone(&native_hwnd_slot);
+            let ensure_focus_slot = Arc::clone(&native_hwnd_slot);
+            let focus_window_slot = Arc::clone(&native_hwnd_slot);
             let host_for_hk = shell_host_for_app.clone();
             let host_for_hk_suspend = shell_host_for_app.clone();
             let host_for_residency = shell_host_for_app.clone();
@@ -187,6 +189,20 @@ fn main() {
                         hwnd.resize_client_logical(w, h);
                     }
                 })),
+                on_ensure_keyboard_focus: Arc::new(move || {
+                    if let Ok(guard) = ensure_focus_slot.lock()
+                        && let Some(hwnd) = *guard
+                    {
+                        let _ = hwnd.ensure_keyboard_focus();
+                    }
+                }),
+                on_focus_window: Arc::new(move || {
+                    if let Ok(guard) = focus_window_slot.lock()
+                        && let Some(hwnd) = *guard
+                    {
+                        let _ = hwnd.focus_if_visible();
+                    }
+                }),
                 on_residency_change: Arc::new(move |mode| {
                     if let Some(host) = host_for_residency.as_ref() {
                         host.set_tray_visible(mode.shows_tray());

@@ -1,12 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use gpui_kit::{
-    AppContext as _, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size,
-    test::TestWindowExt as _,
+    AppContext as _, Bounds, MouseButton, Point, TestAppContext, WindowBounds, WindowOptions, px,
+    size,
+    test::{ClickOptions, TestWindowExt as _},
 };
 use sling_core::{
     AppDiscoverer, AppEntry, AppExecutor, AppId, LaunchSpec, SlingResult, SourceKind, StorageMode,
@@ -1013,6 +1014,7 @@ fn language_switching_about_diagnostics_and_portable_onboarding_flow(cx: &mut Te
         window.click("settings-close-btn", cx);
     })
     .unwrap();
+    cx.run_until_parked();
     assert_eq!(
         topmost_events.lock().unwrap().last().copied(),
         Some(true),
@@ -1168,6 +1170,345 @@ fn registered_custom_result_provider_renders_live_card_and_copies_on_enter(
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("provider-card-web::github").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn backdrop_material_switches_and_settings_tabs_preserve_typing_and_shortcuts(
+    cx: &mut TestAppContext,
+) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let backdrop_calls = Arc::new(Mutex::new(Vec::<sling_core::BackdropStyle>::new()));
+    let backdrop_w = Arc::clone(&backdrop_calls);
+    let ensure_focus_calls = Arc::new(AtomicUsize::new(0));
+    let ensure_focus_w = Arc::clone(&ensure_focus_calls);
+
+    let callbacks = LauncherCallbacks {
+        on_backdrop_change: Arc::new(move |style, _| {
+            backdrop_w.lock().unwrap().push(style);
+            true
+        }),
+        on_ensure_keyboard_focus: Arc::new(move || {
+            ensure_focus_w.fetch_add(1, Ordering::SeqCst);
+        }),
+        ..LauncherCallbacks::default()
+    };
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        callbacks,
+    );
+
+    // 1. Rapidly cycle through all 5 backdrop materials (including Blur & Solid disabling opacity
+    // slider) and close via Done button: coalesced backdrop sync + immediate typing works.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-,", cx);
+        window.render_frame(cx);
+
+        for id in [
+            "backdrop-blur",
+            "backdrop-mica",
+            "backdrop-mica-alt",
+            "backdrop-solid",
+            "backdrop-acrylic",
+        ] {
+            window.click(id, cx);
+        }
+        launcher.update(cx, |l, cx| l.set_window_opacity_percent(60, window, cx));
+        window.click("backdrop-solid", cx);
+        window.click("settings-close-btn", cx);
+        window.render_frame(cx);
+
+        assert!(window.try_find("settings-modal-backdrop").is_none());
+        assert!(
+            launcher.read(cx).is_search_input_focused(window, cx),
+            "closing Settings via Done after switching materials must focus main search input"
+        );
+        window.input("abc", cx);
+        assert_eq!(launcher.read(cx).query(cx), "abc");
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+    assert_eq!(
+        *backdrop_calls.lock().unwrap(),
+        vec![sling_core::BackdropStyle::Solid],
+        "rapid material switches must coalesce into a single deferred Win32 backdrop call"
+    );
+    assert!(
+        ensure_focus_calls.load(Ordering::SeqCst) > 0,
+        "reconciling focus must schedule Win32 keyboard focus guard"
+    );
+
+    // 2. Switch material -> close via clicking outside modal backdrop -> typing works immediately.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx); // clear "abc"
+        window.press("ctrl-,", cx);
+        window.render_frame(cx);
+        window.click("backdrop-blur", cx);
+        window.click("backdrop-mica", cx);
+        window.click_at(
+            "settings-modal-backdrop",
+            gpui_kit::point(px(8.0), px(8.0)),
+            cx,
+        );
+        window.render_frame(cx);
+
+        assert!(window.try_find("settings-modal-backdrop").is_none());
+        assert!(launcher.read(cx).is_search_input_focused(window, cx));
+        window.input("xyz", cx);
+        assert_eq!(launcher.read(cx).query(cx), "xyz");
+    })
+    .unwrap();
+
+    // 3. Switching to About (input-less) and AI tabs must keep Esc and Ctrl+, alive and restore
+    // main search input immediately on close.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx); // clear "xyz"
+        window.press("ctrl-,", cx);
+        window.render_frame(cx);
+        window.click("settings-tab-about", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("settings-modal-backdrop").is_none(),
+            "Esc on About tab must close Settings instead of dropping into dangling focus"
+        );
+        window.input("pot", cx);
+        assert_eq!(launcher.read(cx).query(cx), "pot");
+
+        window.press("escape", cx);
+        window.press("ctrl-,", cx);
+        window.render_frame(cx);
+        window.click("settings-tab-ai", cx);
+        window.render_frame(cx);
+        window.press("ctrl-,", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("settings-modal-backdrop").is_none(),
+            "Ctrl+, on AI tab must close Settings"
+        );
+        window.input("zip", cx);
+        assert_eq!(launcher.read(cx).query(cx), "zip");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn main_ui_pointer_interactions_and_mouse_buttons_never_steal_search_focus(
+    cx: &mut TestAppContext,
+) {
+    let (_tmp, engine) = setup_engine();
+    engine.register_provider(Arc::new(DemoWebProvider));
+    let executor = Arc::new(RecordingExecutor::default());
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        LauncherCallbacks::default(),
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Clicking drag header icon / header margin never steals focus.
+        window.click("drag-header-icon", cx);
+        window.render_frame(cx);
+        assert!(launcher.read(cx).is_search_input_focused(window, cx));
+        window.input("1+2", cx);
+        assert_eq!(launcher.read(cx).query(cx), "1+2");
+
+        // 2. Clicking calculator card copies result without stealing search focus.
+        window.render_frame(cx);
+        window.click("calc-card", cx);
+        window.render_frame(cx);
+        window.input("0", cx);
+        assert_eq!(launcher.read(cx).query(cx), "1+20");
+
+        // 3. Clicking custom ResultProvider card keeps search focus alive.
+        window.press("escape", cx);
+        window.input("gh ok", cx);
+        window.render_frame(cx);
+        window.click("provider-card-web::github", cx);
+        window.render_frame(cx);
+        window.input("!", cx);
+        assert_eq!(launcher.read(cx).query(cx), "gh ok!");
+
+        // 4. Clicking blank areas in list/inspector, right/middle clicking search header,
+        // toggling header buttons/grid, and dismissing actions popover never break typing.
+        window.press("escape", cx);
+        window.render_frame(cx);
+        let list_bounds = window.find("results-scroll").bounds();
+        window.click_at(
+            "results-scroll",
+            gpui_kit::point(px(24.0), list_bounds.size.height - px(10.0)),
+            cx,
+        );
+        window.render_frame(cx);
+        window.input("a", cx);
+        assert_eq!(launcher.read(cx).query(cx), "a");
+
+        window.click("inspector-scroll", cx);
+        window.render_frame(cx);
+        window.input("b", cx);
+        assert_eq!(launcher.read(cx).query(cx), "ab");
+
+        window.right_click("drag-header", cx);
+        window.click_with_options(
+            "drag-header",
+            ClickOptions::new().with_button(MouseButton::Middle),
+            cx,
+        );
+        window.render_frame(cx);
+        window.input("c", cx);
+        assert_eq!(launcher.read(cx).query(cx), "abc");
+
+        window.click("btn-inspector", cx);
+        window.click("btn-theme", cx);
+        window.click("btn-grid", cx);
+        window.render_frame(cx);
+        window.click("grid-scroll", cx);
+        window.click("btn-grid", cx);
+        window.render_frame(cx);
+        window.input("d", cx);
+        assert_eq!(launcher.read(cx).query(cx), "abcd");
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.click("footer-actions-btn", cx);
+        window.render_frame(cx);
+        window.click_with_options(
+            "actions-popover-backdrop",
+            ClickOptions::new().with_button(MouseButton::Middle),
+            cx,
+        );
+        window.click_at(
+            "actions-popover-backdrop",
+            gpui_kit::point(px(12.0), px(12.0)),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(launcher.read(cx).is_search_input_focused(window, cx));
+        window.input("e", cx);
+        assert_eq!(launcher.read(cx).query(cx), "e");
+
+        // 5. Self-healing focus invariants: even an unexpected `window.blur(cx)` (dangling focus)
+        // or stray third-party FocusHandle theft in MainSearch heals back to search_input.
+        window.blur(cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            launcher.read(cx).is_search_input_focused(window, cx),
+            "on_focus_lost must self-heal dangling focus back to main search input"
+        );
+        window.input("f", cx);
+        assert_eq!(launcher.read(cx).query(cx), "ef");
+
+        let stray_handle = cx.focus_handle();
+        window.focus(&stray_handle, cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            launcher.read(cx).is_search_input_focused(window, cx),
+            "on_blur self-healing must reclaim focus stolen by stray handles in MainSearch"
+        );
+        window.input("g", cx);
+        assert_eq!(launcher.read(cx).query(cx), "efg");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn hotkey_recorder_metadata_editor_and_cancelled_uninstall_reconcile_focus(
+    cx: &mut TestAppContext,
+) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    executor
+        .cancel_next_uninstall
+        .store(true, Ordering::Relaxed);
+    let focus_window_calls = Arc::new(AtomicUsize::new(0));
+    let focus_window_w = Arc::clone(&focus_window_calls);
+
+    let callbacks = LauncherCallbacks {
+        on_focus_window: Arc::new(move || {
+            focus_window_w.fetch_add(1, Ordering::SeqCst);
+        }),
+        ..LauncherCallbacks::default()
+    };
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        callbacks,
+    );
+
+    // 1. Hotkey recorder cancel -> second Esc closes Settings cleanly -> typing works immediately.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-,", cx);
+        window.render_frame(cx);
+        window.click("settings-hotkey-recorder", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-modal-backdrop").is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-modal-backdrop").is_none());
+        window.input("hi", cx);
+        assert_eq!(launcher.read(cx).query(cx), "hi");
+
+        // 2. Metadata editor blocks middle-click backdrop and restores search input on Left-click close.
+        window.press("escape", cx);
+        window.press("ctrl-e", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("metadata-modal-card").is_some());
+        window.click_with_options(
+            "metadata-modal-backdrop",
+            ClickOptions::new().with_button(MouseButton::Middle),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            window.try_find("metadata-modal-card").is_some(),
+            "middle click on metadata backdrop must not dismiss or steal focus"
+        );
+        window.click_at(
+            "metadata-modal-backdrop",
+            gpui_kit::point(px(8.0), px(8.0)),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.try_find("metadata-modal-card").is_none());
+        window.input("ok", cx);
+        assert_eq!(launcher.read(cx).query(cx), "ok");
+
+        // 3. Cancelled native uninstall dialog reclaims OS window focus + restores search typing.
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.press("ctrl-shift-delete", cx);
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+    assert!(
+        focus_window_calls.load(Ordering::SeqCst) >= 1,
+        "returning from cancelled native uninstall dialog must reclaim Win32 keyboard focus"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(launcher.read(cx).is_search_input_focused(window, cx));
+        window.input("after", cx);
+        assert_eq!(launcher.read(cx).query(cx), "after");
     })
     .unwrap();
 }

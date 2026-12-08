@@ -4,6 +4,7 @@ mod appearance_ops;
 mod callbacks;
 mod chrome;
 mod diagnostics_ops;
+mod focus_ops;
 mod hotkey_ops;
 mod keybindings;
 mod list_view;
@@ -32,6 +33,7 @@ use sling_core::{
 use sling_engine::{IndexSnapshot, SlingEngine};
 
 pub use self::callbacks::LauncherCallbacks;
+use self::focus_ops::FocusDomain;
 pub use self::keybindings::*;
 use self::query::project_items;
 use crate::{
@@ -54,7 +56,7 @@ pub(super) enum ListRow {
 }
 
 pub struct SlingLauncher {
-    focus_handle: FocusHandle,
+    modal_focus_handle: FocusHandle,
     search_input: Entity<InputState>,
     scroll_handle: ScrollHandle,
     grid_scroll_handle: ScrollHandle,
@@ -94,6 +96,9 @@ pub struct SlingLauncher {
     current_hotkey: String,
     last_window_size: (u32, u32),
     resize_gen: Arc<AtomicU64>,
+    backdrop_gen: Arc<AtomicU64>,
+    topmost_gen: Arc<AtomicU64>,
+    focus_gen: Arc<AtomicU64>,
     autostart_enabled: bool,
     has_ai_key: bool,
     ai_running: bool,
@@ -149,8 +154,24 @@ impl SlingLauncher {
             },
         );
 
-        let focus_handle = cx.focus_handle();
-        let focus_blur_sub = cx.on_blur(&focus_handle, window, |this, _, cx| {
+        let search_focus_handle = search_input.focus_handle(cx);
+        let search_blur_sub = cx.on_blur(&search_focus_handle, window, |this, window, cx| {
+            // Self-heal any unexpected focus drift while in MainSearch (e.g. BaseInput's outer
+            // frame_focus_handle trap on right/middle click or clear-button drag-cancel).
+            // Checking `!is_search_input_focused` avoids false triggers when the OS window blurs.
+            if this.focus_domain() == FocusDomain::MainSearch
+                && !this.is_search_input_focused(window, cx)
+            {
+                this.focus_search_input(window, cx);
+            }
+        });
+
+        let focus_lost_sub = cx.on_focus_lost(window, |this, window, cx| {
+            this.reconcile_focus(window, cx);
+        });
+
+        let modal_focus_handle = cx.focus_handle();
+        let modal_blur_sub = cx.on_blur(&modal_focus_handle, window, |this, _, cx| {
             this.cancel_hotkey_recording(cx);
         });
 
@@ -159,9 +180,10 @@ impl SlingLauncher {
                 if this.topmost_suspended_for_external {
                     this.topmost_suspended_for_external = false;
                     if this.always_on_top && this.native_dialog_count == 0 {
-                        (this.callbacks.on_always_on_top_change)(true);
+                        this.schedule_always_on_top_sync(true, cx);
                     }
                 }
+                this.reconcile_focus(window, cx);
                 return;
             }
             this.cancel_hotkey_recording(cx);
@@ -194,7 +216,7 @@ impl SlingLauncher {
         };
 
         Self {
-            focus_handle,
+            modal_focus_handle,
             search_input,
             scroll_handle: ScrollHandle::new(),
             grid_scroll_handle: ScrollHandle::new(),
@@ -237,13 +259,22 @@ impl SlingLauncher {
             current_hotkey: cfg.hotkey.clone(),
             last_window_size: (init_w.round() as u32, init_h.round() as u32),
             resize_gen: Arc::new(AtomicU64::new(0)),
+            backdrop_gen: Arc::new(AtomicU64::new(0)),
+            topmost_gen: Arc::new(AtomicU64::new(0)),
+            focus_gen: Arc::new(AtomicU64::new(0)),
             autostart_enabled: cfg.launch_at_startup,
             has_ai_key: false,
             ai_running: false,
             status_toast: None,
             hotkey_capture_sub: None,
             settings_subscriptions: Vec::new(),
-            _subscriptions: vec![sub, focus_blur_sub, blur_sub],
+            _subscriptions: vec![
+                sub,
+                search_blur_sub,
+                focus_lost_sub,
+                modal_blur_sub,
+                blur_sub,
+            ],
         }
     }
 
@@ -263,10 +294,9 @@ impl SlingLauncher {
         self.selected_idx = 0;
         self.scroll_handle.scroll_to_item(0);
         self.reset_inspector_scroll();
-        self.search_input.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-            input.focus(window, cx);
-        });
+        self.search_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.focus_search_input(window, cx);
         cx.notify();
     }
 
@@ -298,10 +328,11 @@ impl SlingLauncher {
             .detach();
     }
 
-    pub fn close_actions(&mut self, cx: &mut Context<Self>) {
+    pub fn close_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.show_actions {
             self.show_actions = false;
             self.actions_anchor = None;
+            self.reconcile_focus(window, cx);
             cx.notify();
         }
     }

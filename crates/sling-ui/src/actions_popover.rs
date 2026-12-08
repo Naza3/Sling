@@ -1,6 +1,7 @@
 use gpui_kit::{
-    BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
-    SharedString, Size, StatefulInteractiveElement, Styled, TestSupportExt as _,
+    BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Point, SharedString, Size, StatefulInteractiveElement, Styled,
+    TestSupportExt as _,
     component::{Icon, StyledExt as _, h_flex, v_flex},
     div, point,
     prelude::FluentBuilder as _,
@@ -91,20 +92,13 @@ pub fn render_actions_popover(
         .on_scroll(|_, _, cx| {
             cx.stop_propagation();
         })
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                this.close_actions(cx);
-                cx.stop_propagation();
-            }),
-        )
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(|this, _, _, cx| {
-                this.close_actions(cx);
-                cx.stop_propagation();
-            }),
-        )
+        .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+            if matches!(event.button, MouseButton::Left | MouseButton::Right) {
+                this.close_actions(window, cx);
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+        }))
         .child(
             v_flex()
                 .id("actions-popover")
@@ -130,10 +124,7 @@ pub fn render_actions_popover(
                 .on_scroll(|_, _, cx| {
                     cx.stop_propagation();
                 })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                .on_any_mouse_down(|_, _, cx| {
                     cx.stop_propagation();
                 })
                 .child(

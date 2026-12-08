@@ -63,14 +63,34 @@ impl SlingLauncher {
     }
 
     /// Defers Win32 backdrop application onto the foreground executor outside GPUI's `&mut App`
-    /// borrow so `SetWindowPos(..., SWP_FRAMECHANGED)` never re-enters `WndProc` while borrowed.
+    /// borrow with generation coalescing so rapid material switches execute only the final style
+    /// and never re-enter `WndProc` while borrowed.
     pub(super) fn schedule_backdrop_sync(&self, cx: &Context<Self>) {
         let cb = Arc::clone(&self.callbacks.on_backdrop_change);
         let style = self.backdrop;
         let dark = self.dark_mode;
+        let gen_counter = Arc::clone(&self.backdrop_gen);
+        let my_gen = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
         cx.foreground_executor()
             .spawn(async move {
-                let _ = (cb)(style, dark);
+                if gen_counter.load(Ordering::SeqCst) == my_gen {
+                    let _ = (cb)(style, dark);
+                }
+            })
+            .detach();
+    }
+
+    /// Defers Win32 `HWND_TOPMOST` / `HWND_NOTOPMOST` z-order updates onto the foreground executor
+    /// outside GPUI's `&mut App` borrow with generation coalescing.
+    pub(super) fn schedule_always_on_top_sync(&self, enabled: bool, cx: &Context<Self>) {
+        let cb = Arc::clone(&self.callbacks.on_always_on_top_change);
+        let gen_counter = Arc::clone(&self.topmost_gen);
+        let my_gen = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
+        cx.foreground_executor()
+            .spawn(async move {
+                if gen_counter.load(Ordering::SeqCst) == my_gen {
+                    (cb)(enabled);
+                }
             })
             .detach();
     }
@@ -161,7 +181,7 @@ impl SlingLauncher {
     pub fn toggle_always_on_top(&mut self, cx: &mut Context<Self>) {
         let next = !self.always_on_top;
         self.always_on_top = next;
-        (self.callbacks.on_always_on_top_change)(next);
+        self.schedule_always_on_top_sync(next, cx);
         self.persist_config_change(|cfg| cfg.always_on_top = next, cx);
         let t = strings(self.lang);
         self.status_toast = Some((

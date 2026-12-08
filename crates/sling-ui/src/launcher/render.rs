@@ -1,6 +1,6 @@
 use gpui_kit::{
-    Context, ExternalPaths, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    SharedString, Styled, Window,
+    Context, ExternalPaths, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    Styled, Window,
     component::{h_flex, v_flex},
     prelude::FluentBuilder as _,
 };
@@ -100,35 +100,21 @@ impl Render for SlingLauncher {
             .relative()
             .size_full()
             .key_context("SlingLauncher")
-            .track_focus(&self.focus_handle)
             .bg(p.shell_bg)
             .text_color(p.text_primary)
             .border_1()
             .border_color(p.shell_border)
             .overflow_hidden()
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                this.handle_external_drop(paths, cx);
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.handle_external_drop(paths, window, cx);
             }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if this.show_actions {
-                        this.show_actions = false;
-                        this.actions_anchor = None;
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, _, _, cx| {
-                    if this.show_actions {
-                        this.show_actions = false;
-                        this.actions_anchor = None;
-                        cx.notify();
-                    }
-                }),
-            )
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                if this.show_actions {
+                    this.close_actions(window, cx);
+                } else if this.focus_domain() == super::focus_ops::FocusDomain::MainSearch {
+                    this.focus_search_input(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &SelectUp, _, cx| {
                 if this.metadata_editor.is_some() || this.settings_modal.is_some() {
                     cx.propagate();
@@ -201,7 +187,7 @@ impl Render for SlingLauncher {
                 this.scroll_handle.scroll_to_item(0);
                 this.reset_inspector_scroll();
                 this.sync_window_size(window, cx);
-                this.search_input.update(cx, |i, cx| i.focus(window, cx));
+                this.focus_search_input(window, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &PrevFilter, window, cx| {
@@ -216,7 +202,7 @@ impl Render for SlingLauncher {
                 this.scroll_handle.scroll_to_item(0);
                 this.reset_inspector_scroll();
                 this.sync_window_size(window, cx);
-                this.search_input.update(cx, |i, cx| i.focus(window, cx));
+                this.focus_search_input(window, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleActions, _, cx| {
@@ -328,6 +314,7 @@ impl Render for SlingLauncher {
                 if this.show_actions {
                     this.show_actions = false;
                     this.actions_anchor = None;
+                    this.reconcile_focus(window, cx);
                 } else if !this.query(cx).trim().is_empty() {
                     this.search_input
                         .update(cx, |input, cx| input.set_value("", window, cx));
@@ -399,7 +386,13 @@ impl Render for SlingLauncher {
                 ))
             })
             .when_some(self.metadata_editor.as_ref(), |this, editor| {
-                this.child(render_metadata_editor(editor, self.lang, &p, cx))
+                this.child(render_metadata_editor(
+                    editor,
+                    &self.modal_focus_handle,
+                    self.lang,
+                    &p,
+                    cx,
+                ))
             })
             .when_some(self.settings_modal.as_ref(), |this, modal| {
                 let cfg = self.engine.config();
@@ -434,7 +427,13 @@ impl Render for SlingLauncher {
                     has_ai_key: self.has_ai_key,
                     ai_running: self.ai_running,
                 };
-                this.child(render_settings_modal(modal, &props, &p, cx))
+                this.child(render_settings_modal(
+                    modal,
+                    &self.modal_focus_handle,
+                    &props,
+                    &p,
+                    cx,
+                ))
             })
     }
 }

@@ -17,13 +17,34 @@ use crate::{
 };
 
 impl SlingLauncher {
-    pub fn set_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
-        if let Some(modal) = &mut self.settings_modal
-            && modal.active_tab != tab
-        {
-            modal.active_tab = tab;
-            cx.notify();
+    pub fn set_settings_tab(
+        &mut self,
+        tab: SettingsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(modal) = &mut self.settings_modal else {
+            return;
+        };
+        if modal.active_tab == tab {
+            return;
         }
+        modal.active_tab = tab;
+        self.cancel_hotkey_recording(cx);
+        match tab {
+            SettingsTab::General | SettingsTab::About => {
+                self.focus_modal_container(window, cx);
+            }
+            SettingsTab::Ai => {
+                if let Some(modal) = &self.settings_modal {
+                    modal
+                        .ai_base_url_input
+                        .update(cx, |input, cx| input.focus(window, cx));
+                }
+                self.schedule_ensure_keyboard_focus(cx);
+            }
+        }
+        cx.notify();
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -132,8 +153,11 @@ impl SlingLauncher {
         if scroll_to_roots {
             // Child 2 in `settings-scroll-body` is `render_portable_roots_section`.
             general_scroll_handle.scroll_to_item(2);
+            root_path_input.update(cx, |i, cx| i.focus(window, cx));
+        } else {
+            window.focus(&self.modal_focus_handle, cx);
         }
-        root_path_input.update(cx, |i, cx| i.focus(window, cx));
+        self.schedule_ensure_keyboard_focus(cx);
         self.settings_modal = Some(SettingsModalState {
             active_tab: SettingsTab::General,
             general_scroll_handle,
@@ -185,14 +209,13 @@ impl SlingLauncher {
         if self.topmost_suspended_for_external {
             self.topmost_suspended_for_external = false;
             if self.always_on_top && self.native_dialog_count == 0 {
-                (self.callbacks.on_always_on_top_change)(true);
+                self.schedule_always_on_top_sync(true, cx);
             }
         }
         self.settings_modal = None;
         self.settings_subscriptions.clear();
         self.sync_window_size(window, cx);
-        self.search_input
-            .update(cx, |input, cx| input.focus(window, cx));
+        self.reconcile_focus(window, cx);
         cx.notify();
     }
 

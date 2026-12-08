@@ -1,6 +1,6 @@
 use gpui_kit::{
-    App, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, TestSupportExt as _, Window,
+    App, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    StatefulInteractiveElement, Styled, TestSupportExt as _, Window, WindowControlArea,
     assets::IconName,
     component::{Icon, Sizable as _, h_flex, input::Input},
     div,
@@ -26,6 +26,7 @@ impl SlingLauncher {
     ) -> impl IntoElement + use<> {
         h_flex()
             .id("drag-header")
+            .test_support()
             .h(s(56.0))
             .w_full()
             .flex_none()
@@ -33,14 +34,14 @@ impl SlingLauncher {
             .gap(s(10.0))
             .items_center()
             .bg(p.top_sheen())
+            .window_control_area(WindowControlArea::Drag)
             .when(!compact_collapsed, |this| {
                 this.border_b_1().border_color(p.divider)
             })
-            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                window.start_window_move();
-            })
             .child(
                 div()
+                    .id("drag-header-icon")
+                    .test_support()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -63,9 +64,18 @@ impl SlingLauncher {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        // Stop propagation so `WindowControlArea::Drag` never drags from the text box,
+                        // and keep inner text input focused on right/middle clicks (avoiding BaseInput's
+                        // outer `frame_focus_handle` stealing focus with no `EntityInputHandler`).
                         cx.stop_propagation();
-                    })
+                        if event.button != MouseButton::Left
+                            || !this.is_search_input_focused(window, cx)
+                        {
+                            this.focus_search_input(window, cx);
+                            window.prevent_default();
+                        }
+                    }))
                     .child(
                         Input::new(&self.search_input)
                             .id("search-input")
@@ -91,7 +101,7 @@ impl SlingLauncher {
                             .py(s(2.5))
                             .rounded(s(6.0))
                             .bg(if is_ok { p.success_bg } else { p.accent_soft })
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            .on_any_mouse_down(|_, _, cx| {
                                 cx.stop_propagation();
                             })
                             .child(
@@ -121,7 +131,7 @@ impl SlingLauncher {
                 h_flex()
                     .items_center()
                     .gap(s(4.0))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    .on_any_mouse_down(|_, _, cx| {
                         cx.stop_propagation();
                     })
                     .child(self.icon_btn(
@@ -223,7 +233,7 @@ impl SlingLauncher {
                             this.scroll_handle.scroll_to_item(0);
                             this.reset_inspector_scroll();
                             this.sync_window_size(window, cx);
-                            this.search_input.update(cx, |i, cx| i.focus(window, cx));
+                            this.focus_search_input(window, cx);
                             cx.notify();
                         }))
                         .child(
@@ -373,7 +383,7 @@ impl SlingLauncher {
                             .cursor_pointer()
                             .when(self.show_actions, |this| this.bg(p.accent_soft))
                             .hover(move |st| st.bg(p.pill_hover_bg))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            .on_any_mouse_down(|_, _, cx| {
                                 cx.stop_propagation();
                             })
                             .on_click(cx.listener(|this, _, _, cx| {

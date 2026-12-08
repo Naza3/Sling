@@ -30,7 +30,12 @@ impl SlingLauncher {
     }
 
     /// Handles external folders or `.exe` files dropped onto the Sling window (off the UI thread).
-    pub(super) fn handle_external_drop(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+    pub(super) fn handle_external_drop(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let dropped: Vec<PathBuf> = paths.paths().to_vec();
         if dropped.is_empty() {
             return;
@@ -40,7 +45,7 @@ impl SlingLauncher {
         let on_watch_dir = Arc::clone(&self.callbacks.on_watch_dir);
         let on_rescan = Arc::clone(&self.callbacks.on_rescan);
 
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
@@ -80,7 +85,7 @@ impl SlingLauncher {
                 .await;
 
             if outcome.0 > 0 {
-                let _ = this.update(cx, |view, cx| {
+                let _ = this.update_in(cx, |view, window, cx| {
                     if let Some(cfg) = outcome.1 {
                         view.has_portable_roots = !cfg.portable_roots.is_empty();
                         view.portable_root_label = format_root_summary(&cfg, view.lang);
@@ -94,6 +99,8 @@ impl SlingLauncher {
                         }
                     };
                     view.status_toast = Some((msg.into(), true));
+                    view.reconcile_focus(window, cx);
+                    view.schedule_focus_window(cx);
                     cx.notify();
                 });
             }
@@ -104,8 +111,7 @@ impl SlingLauncher {
     pub fn close_metadata_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.metadata_editor = None;
         self.sync_window_size(window, cx);
-        self.search_input
-            .update(cx, |input, cx| input.focus(window, cx));
+        self.reconcile_focus(window, cx);
         cx.notify();
     }
 
@@ -150,8 +156,7 @@ impl SlingLauncher {
         .detach();
 
         self.sync_window_size(window, cx);
-        self.search_input
-            .update(cx, |input, cx| input.focus(window, cx));
+        self.reconcile_focus(window, cx);
         cx.notify();
     }
 }

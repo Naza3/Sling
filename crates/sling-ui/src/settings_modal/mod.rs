@@ -5,8 +5,9 @@ mod footer;
 mod roots;
 
 use gpui_kit::{
-    BoxShadow, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _,
+    BoxShadow, Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    TestSupportExt as _,
     assets::IconName,
     component::{
         Icon, StyledExt as _, h_flex, input::InputState, scroll::Scrollbar, slider::SliderState,
@@ -82,6 +83,7 @@ pub struct SettingsModalProps<'a> {
 
 pub fn render_settings_modal(
     state: &SettingsModalState,
+    modal_focus_handle: &FocusHandle,
     props: &SettingsModalProps<'_>,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
@@ -114,20 +116,18 @@ pub fn render_settings_modal(
         .on_scroll(|_, _, cx| {
             cx.stop_propagation();
         })
-        .on_mouse_down(MouseButton::Right, |_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, window, cx| {
+        .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+            if event.button == MouseButton::Left {
                 this.close_settings(window, cx);
-                cx.stop_propagation();
-            }),
-        )
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+        }))
         .child(
             v_flex()
                 .id("settings-modal-card")
                 .test_support()
+                .track_focus(modal_focus_handle)
                 .w(s(560.0))
                 .max_w(gpui_kit::relative(0.94))
                 .h(s(504.0))
@@ -140,13 +140,16 @@ pub fn render_settings_modal(
                 .p(s(14.0))
                 .gap(s(9.0))
                 .overflow_hidden()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
+                .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if event.button == MouseButton::Left {
                         this.cancel_hotkey_recording(cx);
-                        cx.stop_propagation();
-                    }),
-                )
+                    }
+                    if !window.default_prevented() {
+                        this.focus_modal_container(window, cx);
+                        window.prevent_default();
+                    }
+                    cx.stop_propagation();
+                }))
                 .child(
                     h_flex()
                         .justify_between()
@@ -187,8 +190,8 @@ pub fn render_settings_modal(
                                     t.settings_tab_general,
                                     state.active_tab == SettingsTab::General,
                                     p,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.set_settings_tab(SettingsTab::General, cx);
+                                    cx.listener(|this, _, window, cx| {
+                                        this.set_settings_tab(SettingsTab::General, window, cx);
                                     }),
                                 ))
                                 .child(settings_tab_btn(
@@ -196,8 +199,8 @@ pub fn render_settings_modal(
                                     t.settings_tab_ai,
                                     state.active_tab == SettingsTab::Ai,
                                     p,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.set_settings_tab(SettingsTab::Ai, cx);
+                                    cx.listener(|this, _, window, cx| {
+                                        this.set_settings_tab(SettingsTab::Ai, window, cx);
                                     }),
                                 ))
                                 .child(settings_tab_btn(
@@ -205,8 +208,8 @@ pub fn render_settings_modal(
                                     t.settings_tab_about,
                                     state.active_tab == SettingsTab::About,
                                     p,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.set_settings_tab(SettingsTab::About, cx);
+                                    cx.listener(|this, _, window, cx| {
+                                        this.set_settings_tab(SettingsTab::About, window, cx);
                                     }),
                                 ))
                                 .child(kbd_cap("Esc", p)),

@@ -35,8 +35,7 @@ impl SlingLauncher {
         self.actions_anchor = None;
 
         if item.source == SourceKind::Command && kind != AppActionKind::Open {
-            self.search_input
-                .update(cx, |input, cx| input.focus(window, cx));
+            self.focus_search_input(window, cx);
             cx.notify();
             return;
         }
@@ -46,15 +45,13 @@ impl SlingLauncher {
                 self.is_scanning = true;
                 self.status_toast = Some((strings(self.lang).toast_rescanning.into(), false));
                 (self.callbacks.on_rescan)();
-                self.search_input
-                    .update(cx, |input, cx| input.focus(window, cx));
+                self.focus_search_input(window, cx);
                 cx.notify();
                 return;
             }
             CMD_GRID_ID => {
                 self.toggle_view_mode(window, cx);
-                self.search_input
-                    .update(cx, |input, cx| input.focus(window, cx));
+                self.focus_search_input(window, cx);
                 return;
             }
             CMD_SETTINGS_ID => {
@@ -255,19 +252,25 @@ impl SlingLauncher {
                 let portable_roots = self.engine.config().portable_roots;
                 let executor = Arc::clone(&self.executor);
                 let on_rescan = Arc::clone(&self.callbacks.on_rescan);
+                let on_topmost = Arc::clone(&self.callbacks.on_always_on_top_change);
+                let on_focus_window = Arc::clone(&self.callbacks.on_focus_window);
+                let suspend_topmost = self.always_on_top;
                 self.native_dialog_count += 1;
-                if self.always_on_top {
-                    // Temporarily suspend HWND_TOPMOST so Windows' native Recycle Bin / uninstaller
-                    // confirmation prompt is never hidden behind Sling's centered window.
-                    (self.callbacks.on_always_on_top_change)(false);
-                }
 
-                cx.spawn(async move |this, cx| {
+                cx.spawn_in(window, async move |this, cx| {
+                    // Temporarily suspend HWND_TOPMOST strictly outside `&mut App` borrow BEFORE
+                    // spawning the Recycle Bin / uninstaller confirmation dialog so it never
+                    // hides behind Sling or re-enters WndProc while GPUI holds a mutable borrow.
+                    if suspend_topmost {
+                        (on_topmost)(false);
+                    }
                     let outcome = cx
                         .background_executor()
                         .spawn(async move { executor.uninstall_or_trash(&entry, &portable_roots) })
                         .await;
-                    let _ = this.update(cx, |view, cx| {
+                    let mut should_restore_topmost = false;
+                    let mut should_reclaim_focus = false;
+                    let _ = this.update_in(cx, |view, window, cx| {
                         view.native_dialog_count = view.native_dialog_count.saturating_sub(1);
                         view.suppress_blur_until =
                             Some(Instant::now() + Duration::from_millis(450));
@@ -297,19 +300,26 @@ impl SlingLauncher {
                                         (on_hide)();
                                     })
                                     .detach();
-                            } else if view.always_on_top {
-                                (view.callbacks.on_always_on_top_change)(true);
+                            } else {
+                                should_restore_topmost = view.always_on_top;
+                                should_reclaim_focus = true;
+                                view.reconcile_focus(window, cx);
                             }
                         }
                         cx.notify();
                     });
+                    if should_restore_topmost {
+                        (on_topmost)(true);
+                    }
+                    if should_reclaim_focus {
+                        (on_focus_window)();
+                    }
                 })
                 .detach();
             }
         }
 
-        self.search_input
-            .update(cx, |input, cx| input.focus(window, cx));
+        self.focus_search_input(window, cx);
         cx.notify();
     }
 

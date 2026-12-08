@@ -158,6 +158,10 @@ impl SlingLauncher {
         self.backdrop = style;
         window.set_background_appearance(gpui_backdrop(style));
         self.schedule_backdrop_sync(cx);
+        if style == BackdropStyle::Solid && self.settings_modal.is_some() {
+            // Opacity slider becomes disabled in Solid mode; ensure focus does not dangle.
+            self.reconcile_focus(window, cx);
+        }
 
         self.persist_config_change(|cfg| cfg.backdrop = style, cx);
         self.status_toast = Some((

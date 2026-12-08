@@ -13,7 +13,7 @@ use crate::{
 };
 
 impl SlingLauncher {
-    pub(super) fn query(&self, cx: &App) -> String {
+    pub fn query(&self, cx: &App) -> String {
         self.search_input.read(cx).value().to_string()
     }
 

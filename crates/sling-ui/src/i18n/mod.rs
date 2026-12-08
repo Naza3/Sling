@@ -176,6 +176,21 @@ pub struct Strings {
     pub ai_run_btn: &'static str,
 
     pub about_subtitle: &'static str,
+    pub about_update_heading: &'static str,
+    pub about_update_auto_on: &'static str,
+    pub about_update_auto_off: &'static str,
+    pub about_update_check_btn: &'static str,
+    pub about_update_checking: &'static str,
+    pub about_update_open_releases: &'static str,
+    pub about_update_download_btn: &'static str,
+    pub about_update_skip_btn: &'static str,
+    pub about_update_never: &'static str,
+    pub about_update_no_release: &'static str,
+    pub about_update_hint_portable: &'static str,
+    pub about_update_hint_standard: &'static str,
+    pub about_update_err_rate_limit: &'static str,
+    pub about_update_err_network: &'static str,
+    pub about_update_err_invalid: &'static str,
     pub about_storage_heading: &'static str,
     pub about_mode_label: &'static str,
     pub about_data_dir_label: &'static str,
@@ -207,6 +222,10 @@ pub struct Strings {
     pub toast_diag_copied: &'static str,
     pub toast_data_dir_opened: &'static str,
     pub toast_logs_dir_opened: &'static str,
+    pub toast_update_up_to_date: &'static str,
+    pub toast_update_opened: &'static str,
+    pub toast_update_auto_on: &'static str,
+    pub toast_update_auto_off: &'static str,
 }
 
 pub fn strings(lang: UiLanguage) -> &'static Strings {

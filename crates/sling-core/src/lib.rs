@@ -7,6 +7,7 @@ mod error;
 mod model;
 mod storage;
 mod traits;
+mod update;
 mod web_shortcuts;
 
 pub use config::{
@@ -28,6 +29,12 @@ pub use traits::{
     AppDiscoverer, AppExecutor, FileSearchBackend, FileSearchItem, FileSearchOutcome,
     IconExtractor, JsonHttpClient, ProviderAction, ProviderResult, ResultProvider, SearchHit,
     SecretStore, UninstallKind, UninstallOutcome,
+};
+pub use update::{
+    GITHUB_RELEASES_LATEST_API, GITHUB_RELEASES_PAGE_URL, GITHUB_REPO_SLUG, ReleaseInfo, SemVer,
+    UPDATE_CHECK_INTERVAL_SECS, UpdateCheckError, UpdateCheckOutcome, UpdateConfig,
+    current_unix_epoch_secs, effective_cached_update, extract_iso_date_prefix,
+    is_trusted_release_url, is_update_check_due, sanitize_release_url,
 };
 pub use web_shortcuts::{
     EverythingConfig, ResolvedWebQuery, WebShortcut, WebShortcutError, default_web_shortcuts,

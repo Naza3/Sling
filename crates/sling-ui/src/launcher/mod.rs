@@ -17,6 +17,7 @@ mod provider_cards;
 mod query;
 mod render;
 mod settings_ops;
+mod update_ops;
 mod window_ops;
 
 use std::collections::HashMap;
@@ -41,6 +42,7 @@ use self::file_search_ops::FileSearchUiState;
 use self::focus_ops::FocusDomain;
 pub use self::keybindings::*;
 use self::query::project_items;
+pub(crate) use self::update_ops::{UpdateCheckStatus, UpdateUiState, format_update_error};
 use crate::{
     editor_modal::MetadataEditorState,
     i18n::{format_root_summary, strings},
@@ -111,6 +113,7 @@ pub struct SlingLauncher {
     autostart_enabled: bool,
     has_ai_key: bool,
     ai_running: bool,
+    update_state: UpdateUiState,
     status_toast: Option<(SharedString, bool)>,
     hotkey_capture_sub: Option<Subscription>,
     settings_subscriptions: Vec<Subscription>,
@@ -276,6 +279,7 @@ impl SlingLauncher {
             autostart_enabled: cfg.launch_at_startup,
             has_ai_key: false,
             ai_running: false,
+            update_state: UpdateUiState::default(),
             status_toast: None,
             hotkey_capture_sub: None,
             settings_subscriptions: Vec::new(),
@@ -349,20 +353,6 @@ impl SlingLauncher {
             self.reconcile_focus(window, cx);
             cx.notify();
         }
-    }
-
-    pub fn report_error(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.is_scanning = false;
-        self.status_toast = Some((msg.into(), false));
-        cx.notify();
-    }
-
-    pub fn report_scan_error(&mut self, err: &str, cx: &mut Context<Self>) {
-        let msg = match self.lang {
-            UiLanguage::ZhCn => format!("后台扫描失败: {err}"),
-            UiLanguage::EnUs => format!("Background scan failed: {err}"),
-        };
-        self.report_error(msg, cx);
     }
 
     pub fn view_mode(&self) -> ViewMode {

@@ -6,11 +6,12 @@ use gpui_kit::{
     div,
     prelude::FluentBuilder as _,
 };
-use sling_core::{StorageMode, UiLanguage};
+use sling_core::{StorageMode, UiLanguage, UpdateConfig};
 
+use super::about_updates::{render_update_banner_if_available, render_updates_card};
 use crate::{
     i18n::{storage_mode_label, strings},
-    launcher::SlingLauncher,
+    launcher::{SlingLauncher, UpdateUiState},
     theme::{Palette, s},
     widgets::{app_squircle, flag_chip},
 };
@@ -22,10 +23,12 @@ pub(super) fn render_about_section(
     log_file_path: &str,
     indexed_count: usize,
     portable_root_count: usize,
+    update_cfg: &UpdateConfig,
+    update_state: &UpdateUiState,
     lang: UiLanguage,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let t = strings(lang);
     let version = env!("CARGO_PKG_VERSION");
     let backend = if gpui_kit::GPUI_FAST {
@@ -41,6 +44,9 @@ pub(super) fn render_about_section(
             format!("{indexed_count} indexed entries · {portable_root_count} portable roots")
         }
     };
+
+    let update_banner =
+        render_update_banner_if_available(storage_mode, update_cfg, update_state, lang, p, cx);
 
     v_flex()
         .gap(s(10.0))
@@ -87,6 +93,7 @@ pub(super) fn render_about_section(
                         ),
                 ),
         )
+        .when_some(update_banner, |this, banner| this.child(banner))
         .child(
             v_flex()
                 .gap(s(7.0))
@@ -147,6 +154,7 @@ pub(super) fn render_about_section(
                     }),
                 )),
         )
+        .child(render_updates_card(update_cfg, update_state, lang, p, cx))
         .child(
             div()
                 .px(s(9.0))
@@ -187,7 +195,7 @@ fn about_kv_row(label: &'static str, value: &str, mono: bool, p: &Palette) -> im
         )
 }
 
-fn diag_action_btn(
+pub(super) fn diag_action_btn(
     id: &'static str,
     icon: IconName,
     label: &'static str,

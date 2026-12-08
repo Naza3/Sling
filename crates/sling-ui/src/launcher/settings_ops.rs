@@ -32,8 +32,12 @@ impl SlingLauncher {
         modal.active_tab = tab;
         self.cancel_hotkey_recording(cx);
         match tab {
-            SettingsTab::General | SettingsTab::Extensions | SettingsTab::About => {
+            SettingsTab::General | SettingsTab::Extensions => {
                 self.focus_modal_container(window, cx);
+            }
+            SettingsTab::About => {
+                self.focus_modal_container(window, cx);
+                self.maybe_auto_check_updates(cx);
             }
             SettingsTab::Ai => {
                 if let Some(modal) = &self.settings_modal {
@@ -194,6 +198,8 @@ impl SlingLauncher {
             font_size_slider,
         });
         self.sync_window_size(window, cx);
+        self.update_state.clear_transient_status();
+        self.maybe_auto_check_updates(cx);
 
         let check_autostart = Arc::clone(&self.callbacks.is_autostart_enabled);
         let check_ai_key = Arc::clone(&self.callbacks.has_ai_key);

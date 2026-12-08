@@ -1,4 +1,5 @@
 mod about;
+mod about_updates;
 mod ai_section;
 mod appearance;
 mod extensions;
@@ -34,7 +35,7 @@ use self::{
 };
 use crate::{
     i18n::strings,
-    launcher::SlingLauncher,
+    launcher::{SlingLauncher, UpdateUiState},
     theme::{Palette, s},
     widgets::kbd_cap,
 };
@@ -94,6 +95,8 @@ pub struct SettingsModalProps<'a> {
     pub current_hotkey: &'a str,
     pub has_ai_key: bool,
     pub ai_running: bool,
+    pub update_state: &'a UpdateUiState,
+    pub has_update_badge: bool,
 }
 
 pub fn render_settings_modal(
@@ -204,6 +207,7 @@ pub fn render_settings_modal(
                                     "settings-tab-general",
                                     t.settings_tab_general,
                                     state.active_tab == SettingsTab::General,
+                                    None,
                                     p,
                                     cx.listener(|this, _, window, cx| {
                                         this.set_settings_tab(SettingsTab::General, window, cx);
@@ -213,6 +217,7 @@ pub fn render_settings_modal(
                                     "settings-tab-extensions",
                                     t.settings_tab_extensions,
                                     state.active_tab == SettingsTab::Extensions,
+                                    None,
                                     p,
                                     cx.listener(|this, _, window, cx| {
                                         this.set_settings_tab(SettingsTab::Extensions, window, cx);
@@ -222,6 +227,7 @@ pub fn render_settings_modal(
                                     "settings-tab-ai",
                                     t.settings_tab_ai,
                                     state.active_tab == SettingsTab::Ai,
+                                    None,
                                     p,
                                     cx.listener(|this, _, window, cx| {
                                         this.set_settings_tab(SettingsTab::Ai, window, cx);
@@ -231,12 +237,19 @@ pub fn render_settings_modal(
                                     "settings-tab-about",
                                     t.settings_tab_about,
                                     state.active_tab == SettingsTab::About,
+                                    props.has_update_badge.then_some("settings-tab-about-badge"),
                                     p,
                                     cx.listener(|this, _, window, cx| {
                                         this.set_settings_tab(SettingsTab::About, window, cx);
                                     }),
                                 ))
-                                .child(kbd_cap("Esc", p)),
+                                .child(
+                                    div()
+                                        .id("settings-esc-kbd")
+                                        .test_support()
+                                        .flex_none()
+                                        .child(kbd_cap("Esc", p)),
+                                ),
                         ),
                 )
                 .child(div().h(px(1.0)).w_full().flex_none().bg(p.divider))
@@ -327,6 +340,8 @@ pub fn render_settings_modal(
                                     props.log_file_path,
                                     props.indexed_count,
                                     config.portable_roots.len(),
+                                    &config.update,
+                                    props.update_state,
                                     lang,
                                     p,
                                     cx,
@@ -364,14 +379,18 @@ fn settings_tab_btn(
     id: &'static str,
     label: &'static str,
     active: bool,
+    badge_id: Option<&'static str>,
     p: &Palette,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> impl IntoElement {
     let hover_bg = p.pill_hover_bg;
-    div()
+    let accent = p.accent;
+    let mut row = h_flex()
         .id(id)
         .test_support()
         .flex_none()
+        .items_center()
+        .gap(s(5.0))
         .whitespace_nowrap()
         .px(s(9.0))
         .py(s(3.0))
@@ -392,5 +411,18 @@ fn settings_tab_btn(
         })
         .hover(move |st| st.bg(if active { p.accent_soft } else { hover_bg }))
         .on_click(on_click)
-        .child(label)
+        .child(label);
+    if let Some(dot_id) = badge_id {
+        row = row.child(
+            div()
+                .id(dot_id)
+                .test_support()
+                .flex_none()
+                .w(s(6.0))
+                .h(s(6.0))
+                .rounded_full()
+                .bg(accent),
+        );
+    }
+    row
 }

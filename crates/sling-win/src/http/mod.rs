@@ -1,7 +1,11 @@
+mod url;
+
 use std::ffi::c_void;
 use std::ptr;
 
 use sling_core::{JsonHttpClient, SlingError, SlingResult};
+
+use self::url::{is_loopback_host, parse_http_url, validate_bearer_token};
 
 const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;
 const WINHTTP_ACCESS_TYPE_NO_PROXY: u32 = 1;
@@ -12,6 +16,7 @@ const WINHTTP_OPTION_REDIRECT_POLICY_NEVER: u32 = 0;
 const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
 const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_ERROR_RESPONSE_BYTES: usize = 4_096;
 
 type HInternet = *mut c_void;
 
@@ -107,117 +112,6 @@ impl Drop for HInternetGuard {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ParsedUrl {
-    https: bool,
-    host: String,
-    port: u16,
-    path: String,
-}
-
-fn is_loopback_host(host: &str) -> bool {
-    let lower = host.to_ascii_lowercase();
-    matches!(lower.as_str(), "localhost" | "127.0.0.1" | "::1")
-}
-
-fn parse_http_url(url: &str) -> SlingResult<ParsedUrl> {
-    let trimmed = url.trim();
-    if trimmed
-        .bytes()
-        .any(|b| b < 0x20 || b == 0x7F || b.is_ascii_whitespace())
-    {
-        return Err(SlingError::Platform(
-            "URL contains invalid whitespace or control characters".into(),
-        ));
-    }
-
-    let (https, rest) = if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
-        (true, &trimmed[8..])
-    } else if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
-        (false, &trimmed[7..])
-    } else {
-        return Err(SlingError::Platform(format!(
-            "unsupported URL scheme (expected http:// or https://): {trimmed}"
-        )));
-    };
-
-    // Strip any `#fragment` before splitting authority vs path/query.
-    let before_frag = rest.split('#').next().unwrap_or(rest);
-    let (authority, path) = match before_frag.find(['/', '?']) {
-        Some(idx) => {
-            let suffix = &before_frag[idx..];
-            let normalized_path = if suffix.starts_with('?') {
-                format!("/{suffix}")
-            } else {
-                suffix.to_string()
-            };
-            (&before_frag[..idx], normalized_path)
-        }
-        None => (before_frag, "/".to_string()),
-    };
-    if authority.is_empty() || authority.contains('@') {
-        return Err(SlingError::Platform(
-            "URL authority is empty or contains disallowed userinfo".into(),
-        ));
-    }
-
-    let default_port = if https { 443 } else { 80 };
-    let (host, port) = if let Some(bracket_rest) = authority.strip_prefix('[') {
-        let Some(end) = bracket_rest.find(']') else {
-            return Err(SlingError::Platform("unclosed IPv6 host bracket".into()));
-        };
-        let host = bracket_rest[..end].to_string();
-        let tail = &bracket_rest[end + 1..];
-        let port = if let Some(port_str) = tail.strip_prefix(':') {
-            port_str
-                .parse::<u16>()
-                .map_err(|_| SlingError::Platform(format!("invalid port: {port_str}")))?
-        } else if tail.is_empty() {
-            default_port
-        } else {
-            return Err(SlingError::Platform(format!(
-                "invalid authority suffix: {tail}"
-            )));
-        };
-        (host, port)
-    } else if let Some((h, port_str)) = authority.rsplit_once(':') {
-        if h.contains(':') {
-            return Err(SlingError::Platform(
-                "unbracketed IPv6 literal or duplicate port separator".into(),
-            ));
-        }
-        let port = port_str
-            .parse::<u16>()
-            .map_err(|_| SlingError::Platform(format!("invalid port: {port_str}")))?;
-        (h.to_string(), port)
-    } else {
-        (authority.to_string(), default_port)
-    };
-
-    if host.is_empty() || port == 0 {
-        return Err(SlingError::Platform("URL host or port is invalid".into()));
-    }
-
-    Ok(ParsedUrl {
-        https,
-        host,
-        port,
-        path,
-    })
-}
-
-fn validate_bearer_token(raw: Option<&str>) -> SlingResult<Option<&str>> {
-    let Some(token) = raw.map(str::trim).filter(|t| !t.is_empty()) else {
-        return Ok(None);
-    };
-    if token.bytes().any(|b| b < 0x20 || b == 0x7F) {
-        return Err(SlingError::Platform(
-            "API Key 包含非法换行或控制字符，已拒绝发送".into(),
-        ));
-    }
-    Ok(Some(token))
-}
-
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -231,19 +125,18 @@ impl WinHttpClient {
     pub fn new() -> Self {
         Self
     }
-}
 
-impl JsonHttpClient for WinHttpClient {
-    fn post_json(
+    fn send_request(
         &self,
+        verb: &str,
         url: &str,
         bearer_token: Option<&str>,
-        body_json: &str,
+        body_json: Option<&str>,
         timeout_ms: u32,
     ) -> SlingResult<String> {
         let parsed = parse_http_url(url)?;
         let token = validate_bearer_token(bearer_token)?;
-        let agent = to_wide("Sling/2.0 (Windows)");
+        let agent = to_wide(concat!("Sling/", env!("CARGO_PKG_VERSION"), " (Windows)"));
 
         // Never route loopback requests (`127.0.0.1` / `localhost` / `::1`) through system proxies
         // (avoids Clash/v2ray/PAC hijacking and WPAD auto-discovery stalls for local Ollama/LM Studio).
@@ -276,7 +169,13 @@ impl JsonHttpClient for WinHttpClient {
         let timeout_i32 = timeout_ms.clamp(1_000, 120_000) as i32;
         // SAFETY: `session.0` is a valid open WinHTTP session handle.
         unsafe {
-            WinHttpSetTimeouts(session.0, 5_000, 10_000, timeout_i32, timeout_i32);
+            WinHttpSetTimeouts(
+                session.0,
+                timeout_i32.min(5_000),
+                timeout_i32.min(10_000),
+                timeout_i32,
+                timeout_i32,
+            );
         }
 
         let host_w = to_wide(&parsed.host);
@@ -290,7 +189,7 @@ impl JsonHttpClient for WinHttpClient {
         }
         let connect = HInternetGuard(h_connect);
 
-        let verb_w = to_wide("POST");
+        let verb_w = to_wide(verb);
         let path_w = to_wide(&parsed.path);
         let req_flags = if parsed.https { WINHTTP_FLAG_SECURE } else { 0 };
         // SAFETY: `connect.0` is valid and verb/path are NUL-terminated UTF-16.
@@ -310,37 +209,51 @@ impl JsonHttpClient for WinHttpClient {
         }
         let request = HInternetGuard(h_req);
 
-        // Disable automatic HTTP redirect following so a local endpoint can never redirect
-        // requests or Authorization headers to an external host (preserves `local_only` lock).
+        // Disable automatic HTTP redirect following so endpoints can never redirect requests or
+        // Authorization headers to an untrusted host. Fail closed if WinHTTP rejects the option.
         let no_redirect: u32 = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         // SAFETY: `request.0` is valid and `no_redirect` is a valid `u32` option buffer.
-        unsafe {
+        let policy_ok = unsafe {
             WinHttpSetOption(
                 request.0,
                 WINHTTP_OPTION_REDIRECT_POLICY,
                 (&no_redirect as *const u32).cast(),
                 std::mem::size_of::<u32>() as u32,
-            );
+            )
+        };
+        if policy_ok == 0 {
+            return Err(SlingError::Platform(
+                "WinHttpSetOption redirect policy failed".into(),
+            ));
         }
 
-        let mut headers =
-            String::from("Content-Type: application/json\r\nAccept: application/json");
+        let mut headers = if body_json.is_some() {
+            String::from("Content-Type: application/json\r\nAccept: application/json")
+        } else {
+            String::from("Accept: application/vnd.github+json, application/json")
+        };
         if let Some(tok) = token {
             headers.push_str("\r\nAuthorization: Bearer ");
             headers.push_str(tok);
         }
         let headers_w: Vec<u16> = headers.encode_utf16().collect();
-        let body_bytes = body_json.as_bytes();
-        let body_len = u32::try_from(body_bytes.len())
-            .map_err(|_| SlingError::Platform("HTTP request body too large".into()))?;
+        let (opt_ptr, body_len) = match body_json {
+            Some(body) => {
+                let bytes = body.as_bytes();
+                let len = u32::try_from(bytes.len())
+                    .map_err(|_| SlingError::Platform("HTTP request body too large".into()))?;
+                (bytes.as_ptr().cast(), len)
+            }
+            None => (ptr::null(), 0),
+        };
 
-        // SAFETY: `request.0` is valid; `headers_w` and `body_bytes` stay valid throughout the call.
+        // SAFETY: `request.0` is valid; `headers_w` and optional `body_json` bytes stay valid throughout the call.
         let sent = unsafe {
             WinHttpSendRequest(
                 request.0,
                 headers_w.as_ptr(),
                 headers_w.len() as u32,
-                body_bytes.as_ptr().cast(),
+                opt_ptr,
                 body_len,
                 body_len,
                 0,
@@ -348,14 +261,16 @@ impl JsonHttpClient for WinHttpClient {
         };
         if sent == 0 {
             return Err(SlingError::Platform(format!(
-                "无法连接到 AI 服务 ({}:{})",
+                "failed to connect to remote host ({}:{})",
                 parsed.host, parsed.port
             )));
         }
 
         // SAFETY: `request.0` is valid after a successful `WinHttpSendRequest`.
         if unsafe { WinHttpReceiveResponse(request.0, ptr::null_mut()) } == 0 {
-            return Err(SlingError::Platform("AI 服务无响应或连接被重置".into()));
+            return Err(SlingError::Platform(
+                "remote host did not respond or reset connection".into(),
+            ));
         }
 
         let mut status_code: u32 = 0;
@@ -371,9 +286,18 @@ impl JsonHttpClient for WinHttpClient {
                 ptr::null_mut(),
             )
         };
+        if got_status == 0 {
+            return Err(SlingError::Platform(
+                "WinHttpQueryHeaders status query failed".into(),
+            ));
+        }
 
+        let is_success = (200..300).contains(&status_code);
         let mut response_bytes = Vec::new();
         loop {
+            if !is_success && response_bytes.len() >= MAX_ERROR_RESPONSE_BYTES {
+                break;
+            }
             let mut avail: u32 = 0;
             // SAFETY: `request.0` is valid and `avail` is a writable `u32`.
             if unsafe { WinHttpQueryDataAvailable(request.0, &mut avail) } == 0 {
@@ -384,10 +308,17 @@ impl JsonHttpClient for WinHttpClient {
             if avail == 0 {
                 break;
             }
-            let to_read = (avail as usize).min(65_536);
-            if response_bytes.len().saturating_add(to_read) > MAX_RESPONSE_BYTES {
-                return Err(SlingError::Platform("AI 响应体超过 2MB 安全上限".into()));
-            }
+            let to_read = if is_success {
+                let chunk = (avail as usize).min(65_536);
+                if response_bytes.len().saturating_add(chunk) > MAX_RESPONSE_BYTES {
+                    return Err(SlingError::Platform(
+                        "HTTP response body exceeded 2 MiB limit".into(),
+                    ));
+                }
+                chunk
+            } else {
+                (avail as usize).min(MAX_ERROR_RESPONSE_BYTES - response_bytes.len())
+            };
             let old_len = response_bytes.len();
             response_bytes.resize(old_len + to_read, 0);
             let mut read_count: u32 = 0;
@@ -410,13 +341,29 @@ impl JsonHttpClient for WinHttpClient {
         }
 
         let body_text = String::from_utf8_lossy(&response_bytes).into_owned();
-        if got_status != 0 && !(200..300).contains(&status_code) {
+        if !is_success {
             let snippet: String = body_text.chars().take(200).collect();
             return Err(SlingError::Platform(format!(
-                "AI 服务返回 HTTP {status_code}: {snippet}"
+                "HTTP {status_code}: {snippet}"
             )));
         }
         Ok(body_text)
+    }
+}
+
+impl JsonHttpClient for WinHttpClient {
+    fn post_json(
+        &self,
+        url: &str,
+        bearer_token: Option<&str>,
+        body_json: &str,
+        timeout_ms: u32,
+    ) -> SlingResult<String> {
+        self.send_request("POST", url, bearer_token, Some(body_json), timeout_ms)
+    }
+
+    fn get_json(&self, url: &str, timeout_ms: u32) -> SlingResult<String> {
+        self.send_request("GET", url, None, None, timeout_ms)
     }
 }
 
@@ -448,6 +395,7 @@ mod tests {
         assert!(parse_http_url("http://127.0.0.1:0/v1").is_err());
         assert!(parse_http_url("http://[::1]evil.com/v1").is_err());
         assert!(parse_http_url("http://127.0.0.1\r\nX-Inject: 1/v1").is_err());
+        assert!(parse_http_url("你好世界测试链接").is_err());
     }
 
     #[test]
@@ -461,7 +409,7 @@ mod tests {
                 2_000,
             )
             .expect_err("CRLF in bearer token must be rejected");
-        assert!(err.to_string().contains("非法"));
+        assert!(err.to_string().contains("invalid newline or control"));
     }
 
     #[test]
@@ -522,19 +470,127 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept");
-            let mut buf = [0u8; 2048];
-            let _ = stream.read(&mut buf);
-            let resp = "HTTP/1.1 302 Found\r\nLocation: http://192.0.2.1/leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            let _ = stream.write_all(resp.as_bytes());
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let resp = "HTTP/1.1 302 Found\r\nLocation: http://192.0.2.1/leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+            }
         });
 
         let client = WinHttpClient::new();
         let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
-        let err = client
+        let err_post = client
             .post_json(&url, Some("secret-tok"), "{}", 3_000)
-            .expect_err("302 redirect must not be followed and must surface HTTP 302 error");
-        assert!(err.to_string().contains("302"));
+            .expect_err("POST 302 redirect must not be followed");
+        assert!(err_post.to_string().contains("HTTP 302"));
+
+        let err_get = client
+            .get_json(&url, 3_000)
+            .expect_err("GET 302 redirect must not be followed");
+        assert!(err_get.to_string().contains("HTTP 302"));
+        let _ = server.join();
+    }
+
+    #[test]
+    fn winhttp_client_gets_json_and_sends_user_agent() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut req_bytes = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                req_bytes.extend_from_slice(&buf[..n]);
+                if String::from_utf8_lossy(&req_bytes).contains("\r\n\r\n") {
+                    break;
+                }
+            }
+            let req = String::from_utf8_lossy(&req_bytes).into_owned();
+            let resp_body = r#"{"tag_name":"v0.2.0"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            req
+        });
+
+        let client = WinHttpClient::new();
+        let url = format!("http://127.0.0.1:{port}/repos/Naza3/Sling/releases/latest");
+        let body = client.get_json(&url, 5_000).expect("winhttp GET succeeds");
+        assert_eq!(body, r#"{"tag_name":"v0.2.0"}"#);
+
+        let captured = server.join().unwrap();
+        assert!(captured.starts_with("GET /repos/Naza3/Sling/releases/latest "));
+        assert!(captured.contains("User-Agent: Sling/"));
+        assert!(captured.contains("Accept: application/vnd.github+json"));
+    }
+
+    #[test]
+    fn winhttp_client_caps_large_error_body_and_rejects_oversized_2xx_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            // 1. Oversized 404 HTML page (> 2 MiB) must still report HTTP 404 cleanly.
+            {
+                let (mut stream, _) = listener.accept().expect("accept 404");
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let total = MAX_RESPONSE_BYTES + 8_192;
+                let hdr = format!(
+                    "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(hdr.as_bytes());
+                let chunk = vec![b'X'; 65_536];
+                let mut sent = 0;
+                while sent < total {
+                    let n = (total - sent).min(chunk.len());
+                    if stream.write_all(&chunk[..n]).is_err() {
+                        break;
+                    }
+                    sent += n;
+                }
+            }
+            // 2. Oversized 200 OK body (> 2 MiB) must trigger the 2 MiB safety cap.
+            {
+                let (mut stream, _) = listener.accept().expect("accept 200");
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let total = MAX_RESPONSE_BYTES + 16_384;
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(hdr.as_bytes());
+                let chunk = vec![b'A'; 65_536];
+                let mut sent = 0;
+                while sent < total {
+                    let n = (total - sent).min(chunk.len());
+                    if stream.write_all(&chunk[..n]).is_err() {
+                        break;
+                    }
+                    sent += n;
+                }
+            }
+        });
+
+        let client = WinHttpClient::new();
+        let url = format!("http://127.0.0.1:{port}/repos/Naza3/Sling/releases/latest");
+        let err_404 = client
+            .get_json(&url, 5_000)
+            .expect_err("404 must surface exact status even on oversized error page");
+        assert!(err_404.to_string().contains("HTTP 404"));
+
+        let err_big = client
+            .get_json(&url, 5_000)
+            .expect_err("oversized 200 OK response must be rejected");
+        assert!(err_big.to_string().contains("2 MiB"));
         let _ = server.join();
     }
 }

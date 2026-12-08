@@ -51,6 +51,8 @@ impl SlingLauncher {
             current_hotkey: &self.current_hotkey,
             has_ai_key: self.has_ai_key,
             ai_running: self.ai_running,
+            update_state: &self.update_state,
+            has_update_badge: self.update_state.resolved_available(&cfg.update).is_some(),
         };
         render_settings_modal(modal, &self.modal_focus_handle, &props, p, cx)
     }

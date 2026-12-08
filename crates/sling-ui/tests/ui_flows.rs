@@ -2025,3 +2025,316 @@ fn double_tap_modifier_and_dedup_merge_audit_persist_in_settings(cx: &mut TestAp
         sling_core::DoubleTapModifier::Ctrl
     );
 }
+
+struct MockUpdateHttpClient {
+    calls: Arc<AtomicUsize>,
+    payload: Mutex<Result<String, String>>,
+}
+
+impl sling_core::JsonHttpClient for MockUpdateHttpClient {
+    fn post_json(&self, _: &str, _: Option<&str>, _: &str, _: u32) -> SlingResult<String> {
+        unreachable!("update check must issue GET")
+    }
+
+    fn get_json(&self, url: &str, _timeout_ms: u32) -> SlingResult<String> {
+        assert_eq!(url, sling_core::GITHUB_RELEASES_LATEST_API);
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.payload
+            .lock()
+            .unwrap()
+            .clone()
+            .map_err(sling_core::SlingError::Platform)
+    }
+}
+
+#[gpui_kit::test]
+fn about_update_check_low_frequency_download_and_skip_flow(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine();
+    let config_file = engine.paths().config_file.clone();
+
+    let executor = Arc::new(RecordingExecutor::default());
+    let get_calls = Arc::new(AtomicUsize::new(0));
+    let http = Arc::new(MockUpdateHttpClient {
+        calls: Arc::clone(&get_calls),
+        // Intentionally inject an untrusted html_url to verify strict GitHub repo sanitization.
+        payload: Mutex::new(Ok(r#"{
+            "tag_name": "v9.9.0",
+            "html_url": "https://evil.example/dropper.exe",
+            "published_at": "2026-12-08T10:00:00Z",
+            "draft": false,
+            "prerelease": false
+        }"#
+        .to_string())),
+    });
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "zh-CN".to_string(),
+            update_http_client: Some(Arc::clone(&http) as Arc<dyn sling_core::JsonHttpClient>),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    // 1. Opening Settings triggers one quiet low-frequency check (since last_checked == 0)
+    // without blocking boot or requiring any background daemon.
+    assert_eq!(
+        get_calls.load(Ordering::SeqCst),
+        0,
+        "booting launcher must never make background update HTTP requests"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.open_settings(window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(get_calls.load(Ordering::SeqCst), 1);
+
+    // 2. About tab shows subtle update badge; switching to About renders banner and Download opens
+    // the sanitized canonical GitHub Releases tag URL (never the malicious html_url).
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("settings-tab-about-badge").is_some(),
+            "About tab must show subtle update indicator dot when a newer version is available"
+        );
+        window.click("settings-tab-about", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-update-banner").is_some());
+        window.click("settings-update-download", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    {
+        let launched = executor.launched.lock().unwrap();
+        assert_eq!(launched.len(), 1);
+        assert_eq!(
+            launched[0].target_path,
+            PathBuf::from("https://github.com/Naza3/Sling/releases/tag/v9.9.0")
+        );
+    }
+
+    // 3. Reopening Settings within 7 days must NOT re-query GitHub API.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.close_settings(window, cx));
+        launcher.update(cx, |l, cx| l.open_settings(window, cx));
+        window.render_frame(cx);
+        window.click("settings-tab-about", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        get_calls.load(Ordering::SeqCst),
+        1,
+        "low-frequency auto-check must throttle for 7 days after a completed check"
+    );
+
+    // 4. Clicking Skip persists skipped_version and clears both banner and About tab dot;
+    // scroll to the Updates card below diagnostics, toggle 7d auto-check, and verify persistence.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-update-skip", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-update-banner").is_none());
+        assert!(window.try_find("settings-tab-about-badge").is_none());
+
+        window.scroll(
+            "settings-about-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-220.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        window.click("settings-update-auto-toggle", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let saved = sling_core::SlingConfig::load_or_default(&config_file).unwrap();
+    assert!(!saved.update.auto_check_enabled);
+    assert_eq!(saved.update.skipped_version.as_deref(), Some("9.9.0"));
+    assert!(saved.update.last_checked_epoch_secs > 0);
+
+    // 5. Manual "Check Now" on a skipped version still surfaces the release immediately,
+    // and closing + reopening Settings clears transient state so the skipped version stays quiet.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-update-check-now", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(get_calls.load(Ordering::SeqCst), 2);
+    cx.update_window(handle, |_, window, cx| {
+        window.scroll(
+            "settings-about-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(220.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            window.try_find("settings-update-banner").is_some(),
+            "manual check must show latest release even if previously skipped"
+        );
+        launcher.update(cx, |l, cx| l.close_settings(window, cx));
+        launcher.update(cx, |l, cx| l.open_settings(window, cx));
+        window.render_frame(cx);
+        assert!(
+            window.try_find("settings-tab-about-badge").is_none(),
+            "reopening Settings must keep skipped version quiet"
+        );
+        window.click("settings-tab-about", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-update-banner").is_none());
+    })
+    .unwrap();
+
+    // 6. HTTP 404 (NoReleasePublished) clears stale cached `last_seen_version`, and UpToDate works.
+    *http.payload.lock().unwrap() = Err("HTTP 404: Not Found".to_string());
+    cx.update_window(handle, |_, window, cx| {
+        window.scroll(
+            "settings-about-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-220.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        window.click("settings-update-check-now", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(get_calls.load(Ordering::SeqCst), 3);
+    let after_404 = sling_core::SlingConfig::load_or_default(&config_file).unwrap();
+    assert!(
+        after_404.update.last_seen_version.is_none(),
+        "NoReleasePublished must clear stale cached last_seen_version"
+    );
+
+    *http.payload.lock().unwrap() = Ok(format!(
+        r#"{{"tag_name":"v{}","html_url":"https://github.com/Naza3/Sling/releases/tag/v{}"}}"#,
+        env!("CARGO_PKG_VERSION"),
+        env!("CARGO_PKG_VERSION")
+    ));
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-update-check-now", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(get_calls.load(Ordering::SeqCst), 4);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-update-banner").is_none());
+        assert!(window.try_find("settings-update-status").is_some());
+        // Clicking update controls must keep Esc alive on the Settings modal.
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-modal-backdrop").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn about_update_in_flight_promotion_en_22px_and_overflow_timestamp_safety(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine();
+    // Seed an extreme i64::MAX timestamp (Windows FILETIME overflow safety + forward-skew recovery)
+    // and pre-skip v9.8.0: a passive check would stay silent, whereas promoting the queued in-flight
+    // check to manual must surface the v9.8.0 banner with only a single HTTP GET.
+    engine
+        .update_config(|cfg| {
+            cfg.update.auto_check_enabled = true;
+            cfg.update.last_checked_epoch_secs = i64::MAX;
+            cfg.update.skipped_version = Some("v9.8.0".into());
+        })
+        .unwrap();
+
+    let executor = Arc::new(RecordingExecutor::default());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let http = Arc::new(MockUpdateHttpClient {
+        calls: Arc::clone(&calls),
+        payload: Mutex::new(Ok(r#"{
+            "tag_name": "v9.8.0",
+            "html_url": "https://github.com/Naza3/Sling/releases/tag/v9.8.0",
+            "published_at": "2026-12-08T00:00:00Z"
+        }"#
+        .to_string())),
+    });
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        executor as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "en-US".to_string(),
+            update_http_client: Some(http as Arc<dyn sling_core::JsonHttpClient>),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    // 1. Open Settings (queues passive check on deterministic background executor without completing yet).
+    // Switch to About and click "Check Now" while passive check is queued -> promotes to manual
+    // without spawning a duplicate request, and rendering i64::MAX never panics.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.open_settings(window, cx));
+        window.render_frame(cx);
+        window.click("settings-tab-about", cx);
+        window.scroll(
+            "settings-about-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-220.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        window.click("settings-update-check-now", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-update-status").is_some());
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "clicking Check Now during an in-flight passive check must promote, not duplicate"
+    );
+
+    // 2. Verify promotion surfaced v9.8.0 (despite skipped_version) AND English 22px max font size
+    // keeps all 4 tabs, badge dot, Esc, and update banner within settings-modal-card bounds.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.set_font_size_px(22, window, cx));
+        window.scroll(
+            "settings-about-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(220.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            window.try_find("settings-tab-about-badge").is_some(),
+            "promoted manual check must display v9.8.0 update badge"
+        );
+        assert!(
+            window.try_find("settings-update-banner").is_some(),
+            "promoted manual check must display v9.8.0 update banner"
+        );
+
+        let card_bounds = window
+            .try_find("settings-modal-card")
+            .expect("settings-modal-card")
+            .bounds();
+        for id in [
+            "settings-tab-general",
+            "settings-tab-extensions",
+            "settings-tab-ai",
+            "settings-tab-about",
+            "settings-tab-about-badge",
+            "settings-esc-kbd",
+            "settings-update-banner",
+        ] {
+            let b = window.try_find(id).expect(id).bounds();
+            assert!(
+                b.right() <= card_bounds.right() + px(1.0),
+                "{id} overflowed modal card at 22px English with badge: b={b:?}, card={card_bounds:?}"
+            );
+        }
+    })
+    .unwrap();
+}

@@ -258,7 +258,7 @@ pub trait SecretStore: Send + Sync {
     fn delete_secret(&self, key: &str) -> SlingResult<()>;
 }
 
-/// Lightweight JSON HTTP POST transport (implemented via native WinHTTP in `sling-win`).
+/// Lightweight JSON HTTP transport (implemented via native WinHTTP in `sling-win`).
 pub trait JsonHttpClient: Send + Sync {
     fn post_json(
         &self,
@@ -267,4 +267,11 @@ pub trait JsonHttpClient: Send + Sync {
         body_json: &str,
         timeout_ms: u32,
     ) -> SlingResult<String>;
+
+    /// Issues an HTTPS/HTTP GET request expecting a JSON response body (no auth header, no redirects).
+    fn get_json(&self, _url: &str, _timeout_ms: u32) -> SlingResult<String> {
+        Err(SlingError::Platform(
+            "HTTP GET transport is not supported by this client".into(),
+        ))
+    }
 }

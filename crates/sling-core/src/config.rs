@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DoubleTapModifier, EverythingConfig, PortableRoot, SlingError, SlingResult, ViewMode,
-    WebShortcut, default_web_shortcuts,
+    DoubleTapModifier, EverythingConfig, PortableRoot, SlingError, SlingResult, UpdateConfig,
+    ViewMode, WebShortcut, default_web_shortcuts,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,6 +288,7 @@ pub struct SlingConfig {
     pub web_shortcuts: Vec<WebShortcut>,
     pub everything: EverythingConfig,
     pub ai: AiConfig,
+    pub update: UpdateConfig,
 }
 
 impl Default for SlingConfig {
@@ -336,6 +337,7 @@ impl Default for SlingConfig {
             web_shortcuts: default_web_shortcuts(),
             everything: EverythingConfig::default(),
             ai: AiConfig::default(),
+            update: UpdateConfig::default(),
         }
     }
 }
@@ -524,10 +526,20 @@ mod tests {
         assert!(!cfg.web_shortcuts.is_empty());
         assert!(cfg.everything.enabled);
         assert_eq!(cfg.everything.prefix, "f");
+        assert!(cfg.update.auto_check_enabled);
+        assert_eq!(cfg.update.last_checked_epoch_secs, 0);
+        assert!(cfg.update.last_seen_version.is_none());
 
         cfg.double_tap_modifier = DoubleTapModifier::Ctrl;
         cfg.everything.prefix = "file".into();
         cfg.everything.max_results = 20;
+        cfg.update.auto_check_enabled = false;
+        cfg.update.last_checked_epoch_secs = 1_765_000_000;
+        cfg.update.last_seen_version = Some("0.2.0".into());
+        cfg.update.last_seen_release_url =
+            Some("https://github.com/Naza3/Sling/releases/tag/v0.2.0".into());
+        cfg.update.last_seen_published_date = Some("2026-12-08".into());
+        cfg.update.skipped_version = Some("0.2.0".into());
         cfg.web_shortcuts.push(WebShortcut {
             keyword: "mdn".into(),
             name: "MDN".into(),

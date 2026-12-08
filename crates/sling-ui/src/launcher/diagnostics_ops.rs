@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui_kit::{ClipboardItem, Context};
+use gpui_kit::{ClipboardItem, Context, SharedString};
 use sling_core::{DiagnosticSummaryInput, UiLanguage, format_diagnostic_summary};
 
 use super::SlingLauncher;
@@ -64,6 +64,20 @@ impl SlingLauncher {
             });
         })
         .detach();
+    }
+
+    pub fn report_error(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.is_scanning = false;
+        self.status_toast = Some((msg.into(), false));
+        cx.notify();
+    }
+
+    pub fn report_scan_error(&mut self, err: &str, cx: &mut Context<Self>) {
+        let msg = match self.lang {
+            UiLanguage::ZhCn => format!("后台扫描失败: {err}"),
+            UiLanguage::EnUs => format!("Background scan failed: {err}"),
+        };
+        self.report_error(msg, cx);
     }
 
     /// Copies a privacy-sanitized diagnostic report (no personal paths, usernames, or keys)

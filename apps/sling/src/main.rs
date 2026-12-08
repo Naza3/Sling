@@ -237,7 +237,8 @@ fn main() {
                     }
                 }),
                 file_search_backend: Some(file_search),
-                ai_http_client: Some(http_client),
+                ai_http_client: Some(Arc::clone(&http_client)),
+                update_http_client: Some(http_client),
                 has_ai_key: Arc::new(move || secret_has.has_secret(AI_API_KEY_SECRET_NAME)),
                 load_ai_key: Arc::new(move || {
                     secret_load

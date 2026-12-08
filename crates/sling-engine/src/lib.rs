@@ -7,6 +7,7 @@ mod dedup;
 mod icons;
 pub mod providers;
 mod store;
+mod update;
 mod watcher;
 mod web_provider;
 
@@ -35,6 +36,9 @@ pub use providers::{
 pub use sling_portable::VolumeMount as EngineVolumeMount;
 pub use sling_search::eval_quick_calc;
 pub use store::{AiEnrichmentRecord, IndexedApp};
+pub use update::{
+    check_github_latest_release, check_github_latest_release_from, parse_github_release_json,
+};
 pub use watcher::DirectoryWatcher;
 pub use web_provider::WebSearchProvider;
 

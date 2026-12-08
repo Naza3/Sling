@@ -44,10 +44,10 @@ pub fn s(design_px: f32) -> Rems {
 /// `SetWindowCompositionAttribute` with `accent_flags = 2` on Win10).
 pub fn gpui_backdrop(style: BackdropStyle) -> WindowBackgroundAppearance {
     match style {
-        BackdropStyle::Acrylic | BackdropStyle::Mica | BackdropStyle::Blur => {
-            WindowBackgroundAppearance::MicaBackdrop
-        }
-        BackdropStyle::MicaAlt => WindowBackgroundAppearance::MicaAltBackdrop,
+        BackdropStyle::Acrylic
+        | BackdropStyle::Mica
+        | BackdropStyle::MicaAlt
+        | BackdropStyle::Blur => WindowBackgroundAppearance::MicaBackdrop,
         BackdropStyle::Solid => WindowBackgroundAppearance::Opaque,
     }
 }
@@ -377,5 +377,25 @@ mod tests {
         let high_dark = Palette::for_appearance(true, BackdropStyle::Acrylic, 0.85);
         assert!(low_dark.divider.a > high_dark.divider.a);
         assert!(low_dark.text_muted.l > high_dark.text_muted.l);
+    }
+
+    #[test]
+    fn gpui_backdrop_maps_all_glass_materials_identically_to_avoid_dwm_flashes() {
+        for style in [
+            BackdropStyle::Acrylic,
+            BackdropStyle::Mica,
+            BackdropStyle::MicaAlt,
+            BackdropStyle::Blur,
+        ] {
+            assert_eq!(
+                gpui_backdrop(style),
+                WindowBackgroundAppearance::MicaBackdrop,
+                "translucent style {style:?} must share MicaBackdrop so DirectX alpha clear stays stable"
+            );
+        }
+        assert_eq!(
+            gpui_backdrop(BackdropStyle::Solid),
+            WindowBackgroundAppearance::Opaque
+        );
     }
 }

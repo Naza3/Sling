@@ -5,6 +5,7 @@ mod callbacks;
 mod chrome;
 mod diagnostics_ops;
 mod focus_ops;
+mod footer;
 mod hotkey_ops;
 mod keybindings;
 mod list_view;

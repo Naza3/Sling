@@ -293,13 +293,19 @@ impl SlingLauncher {
                             }
                         }
                         if view.native_dialog_count == 0 {
-                            if launched_external && view.residency_mode != ResidencyMode::OnDemand {
-                                let on_hide = Arc::clone(&view.callbacks.on_hide);
-                                cx.foreground_executor()
-                                    .spawn(async move {
-                                        (on_hide)();
-                                    })
-                                    .detach();
+                            if launched_external {
+                                if view.residency_mode != ResidencyMode::OnDemand {
+                                    let on_hide = Arc::clone(&view.callbacks.on_hide);
+                                    cx.foreground_executor()
+                                        .spawn(async move {
+                                            (on_hide)();
+                                        })
+                                        .detach();
+                                } else if view.always_on_top {
+                                    // Keep HWND_TOPMOST suspended while the external uninstaller is
+                                    // active; `observe_window_activation` restores it on return.
+                                    view.topmost_suspended_for_external = true;
+                                }
                             } else {
                                 should_restore_topmost = view.always_on_top;
                                 should_reclaim_focus = true;

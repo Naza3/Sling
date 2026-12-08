@@ -99,6 +99,7 @@ struct RecordingExecutor {
     opened_folders: Mutex<Vec<PathBuf>>,
     uninstalled: Mutex<Vec<AppId>>,
     cancel_next_uninstall: AtomicBool,
+    external_next_uninstall: AtomicBool,
 }
 
 impl AppExecutor for RecordingExecutor {
@@ -123,6 +124,8 @@ impl AppExecutor for RecordingExecutor {
         self.uninstalled.lock().unwrap().push(entry.id.clone());
         if self.cancel_next_uninstall.swap(false, Ordering::SeqCst) {
             Ok(UninstallOutcome::cancelled_by_user())
+        } else if self.external_next_uninstall.swap(false, Ordering::SeqCst) {
+            Ok(UninstallOutcome::apps_settings_opened(&entry.name))
         } else {
             Ok(UninstallOutcome::portable_trashed(&entry.name))
         }
@@ -1318,7 +1321,16 @@ fn main_ui_pointer_interactions_and_mouse_buttons_never_steal_search_focus(
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
 
-        // 1. Clicking drag header icon / header margin never steals focus.
+        // 1. Dedicated left drag handle is isolated from the search input (`HTCLIENT`) so
+        // clicking or right-clicking it never steals focus or breaks input drag-selection.
+        let handle_bounds = window.find("drag-header-handle").bounds();
+        let grid_btn_bounds = window.find("btn-grid").bounds();
+        assert!(
+            handle_bounds.size.width <= px(80.0) && handle_bounds.right() < grid_btn_bounds.left(),
+            "HTCAPTION drag handle must stay scoped to the left icon zone, not over search-input: handle={handle_bounds:?}, grid_btn={grid_btn_bounds:?}"
+        );
+        window.click("drag-header-handle", cx);
+        window.right_click("drag-header-handle", cx);
         window.click("drag-header-icon", cx);
         window.render_frame(cx);
         assert!(launcher.read(cx).is_search_input_focused(window, cx));
@@ -1436,10 +1448,15 @@ fn hotkey_recorder_metadata_editor_and_cancelled_uninstall_reconcile_focus(
         .store(true, Ordering::Relaxed);
     let focus_window_calls = Arc::new(AtomicUsize::new(0));
     let focus_window_w = Arc::clone(&focus_window_calls);
+    let topmost_events = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let topmost_w = Arc::clone(&topmost_events);
 
     let callbacks = LauncherCallbacks {
         on_focus_window: Arc::new(move || {
             focus_window_w.fetch_add(1, Ordering::SeqCst);
+        }),
+        on_always_on_top_change: Arc::new(move |enabled| {
+            topmost_w.lock().unwrap().push(enabled);
         }),
         ..LauncherCallbacks::default()
     };
@@ -1509,6 +1526,31 @@ fn hotkey_recorder_metadata_editor_and_cancelled_uninstall_reconcile_focus(
         assert!(launcher.read(cx).is_search_input_focused(window, cx));
         window.input("after", cx);
         assert_eq!(launcher.read(cx).query(cx), "after");
+
+        // 4. Launching an external uninstaller in OnDemand mode must NOT reclaim focus on top of
+        // the uninstaller or immediately restore HWND_TOPMOST over it.
+        window.press("escape", cx);
+        launcher.update(cx, |l, cx| {
+            l.set_residency_mode(sling_core::ResidencyMode::OnDemand, cx);
+        });
+        executor
+            .external_next_uninstall
+            .store(true, Ordering::SeqCst);
+        window.render_frame(cx);
+        window.press("ctrl-shift-delete", cx);
     })
     .unwrap();
+
+    let focus_calls_before_external = focus_window_calls.load(Ordering::SeqCst);
+    cx.run_until_parked();
+    assert_eq!(
+        focus_window_calls.load(Ordering::SeqCst),
+        focus_calls_before_external,
+        "external uninstaller in OnDemand mode must not have focus stolen back by Sling"
+    );
+    assert_eq!(
+        topmost_events.lock().unwrap().last().copied(),
+        Some(false),
+        "external uninstaller in OnDemand mode must keep HWND_TOPMOST suspended until Sling reactivates"
+    );
 }

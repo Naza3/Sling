@@ -46,18 +46,22 @@ impl SlingLauncher {
         self.search_input.focus_handle(cx).is_focused(window)
     }
 
-    /// Focuses the main search input's inner text handle and schedules a coalesced Win32 keyboard
-    /// focus verification (`GetFocus() == hwnd`) outside `&mut App` borrow.
+    /// Focuses the main search input's inner text handle (skipping redundant cursor-blink
+    /// restarts if already focused) and schedules a coalesced Win32 keyboard focus check.
     pub(super) fn focus_search_input(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_input
-            .update(cx, |input, cx| input.focus(window, cx));
+        if !self.is_search_input_focused(window, cx) {
+            self.search_input
+                .update(cx, |input, cx| input.focus(window, cx));
+        }
         self.schedule_ensure_keyboard_focus(cx);
     }
 
     /// Focuses the active modal container handle (`modal_focus_handle`) so modal shortcuts (`Esc`,
     /// `Ctrl+,`) stay alive even on input-less tabs (`About`) or during hotkey recording.
     pub(crate) fn focus_modal_container(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.modal_focus_handle, cx);
+        if !self.modal_focus_handle.is_focused(window) {
+            window.focus(&self.modal_focus_handle, cx);
+        }
         self.schedule_ensure_keyboard_focus(cx);
     }
 

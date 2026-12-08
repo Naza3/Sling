@@ -155,8 +155,15 @@ impl SlingLauncher {
         if self.backdrop == style {
             return;
         }
+        let prev_gpui = gpui_backdrop(self.backdrop);
+        let next_gpui = gpui_backdrop(style);
         self.backdrop = style;
-        window.set_background_appearance(gpui_backdrop(style));
+        // Only invoke GPUI's synchronous `set_background_appearance` when crossing between
+        // transparent and opaque DirectX clear modes (`MicaBackdrop <-> Opaque`), preventing
+        // redundant 1-frame Mica flashes when switching among Acrylic/Mica/MicaAlt/Blur.
+        if next_gpui != prev_gpui {
+            window.set_background_appearance(next_gpui);
+        }
         self.schedule_backdrop_sync(cx);
         if style == BackdropStyle::Solid && self.settings_modal.is_some() {
             // Opacity slider becomes disabled in Solid mode; ensure focus does not dangle.

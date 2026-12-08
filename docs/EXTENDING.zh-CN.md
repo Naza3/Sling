@@ -56,7 +56,7 @@ impl ResultProvider for WebSearchProvider {
         if term.is_empty() {
             return Vec::new();
         }
-        let encoded = term.replace(' ', "+");
+        let encoded = percent_encode_query(term);
         let url = format!("https://github.com/search?q={encoded}");
         vec![ProviderResult {
             id: "web::github".into(),
@@ -65,6 +65,23 @@ impl ResultProvider for WebSearchProvider {
             copy_text: Some(url),
         }]
     }
+}
+
+fn percent_encode_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            b' ' => out.push('+'),
+            _ => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{byte:02X}");
+            }
+        }
+    }
+    out
 }
 ```
 

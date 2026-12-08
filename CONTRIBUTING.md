@@ -46,7 +46,7 @@ pwsh -File scripts/check-guardrails.ps1
 cargo test --workspace
 
 # 3. Optional: Verify RustSec advisories, SPDX licenses, bans, and sources locally (enforced in CI)
-cargo deny check --locked
+cargo deny --locked check
 ```
 
 For significant architectural or milestone changes, update both English and Chinese docs under `docs/` (`ARCHITECTURE`, `ROADMAP`, `REVIEW`).

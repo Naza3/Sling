@@ -87,3 +87,14 @@ Sling 定位为 AI 长期持续开发的 Windows 原生启动器。为在高频�
 - **启动关键失败日志覆盖与显示语言精准探测（`P1-3`、`P2-1`）**：为 `start_watcher`、`WinShellHost::start` 及启动时 `RegisterHotKey` 冲突补齐 `log_warn`/`log_error`；将 `sling-win::detect_system_locale()` 升级为优先读取 Windows UI 显示语言（`GetUserPreferredUILanguages(MUI_LANGUAGE_NAME)`），无值时再回退区域格式 `GetUserDefaultLocaleName`。
 - **引导条直达目录区、22px 三标签防截断、目录置顶避让与异步状态同步（`P1-1`、`P1-4`、`P2-2`、`P2-3`、`P3-1`）**：新增 `open_settings_at_roots`（`scroll_to_item(2)`）让首次引导条与筛选栏快捷入口直达「便携软件根目录」输入区；为设置弹窗三标签顶栏补齐 `min_w_0`/`truncate`/`flex_none` 防 22px 溢出；点击打开数据/日志目录时临时退让 `HWND_TOPMOST` 并在回焦/关设置后自动恢复；消除异步回调中旧 `lang` 捕获，并通过 `cx.spawn_in` 实时刷新 `ai_api_key_input` 占位提示。
 - **Release Tag 版本一致性门禁（`P3-2`）**：在 `.github/workflows/release.yml` 打包前校验发布 Tag 版本号与编译产物内嵌 `VERSIONINFO.ProductVersion` 一致，避免错打标签发布版本不匹配的压缩包与 Scoop 清单。
+
+---
+
+## 9. P2 供应链合规、WinGet 与双语收口（`V2.4`）专项硬化审计成果
+
+针对 P2 批次提交（`2ee8906..84afc3a`）执行五层分域审查（并结合 `winget validate --manifest packaging\winget` 与实机 `target/release/sling.exe` PE `VERSIONINFO` 实测），共检出并闭环修复 **2 项 P0 发版/CI 必现阻断、3 项 P1 缺陷与 2 项 P2 细节项**，全工作区保持 **115 项全通过 / 0 失败**：
+
+- **Release 四段式 `VERSIONINFO` 校验修复与 WinGet 产物门禁（`P0-1`）**：修复 `.github/workflows/release.yml` 直接将三段 Tag `$ver`（`"0.1.0"`）与四段 PE `ProductVersion`（`"0.1.0.0"`）比对导致首次发版必败的阻塞问题，改为同时校验 `Cargo.toml` 版本与四段 PE 版本，并在打包后执行 `winget validate --manifest dist/winget` 复核成品清单。
+- **`deny.toml` 传递依赖未维护作用域校准（`P0-2`）**：在 `[advisories]` 显式配置 `unmaintained = "workspace"`（并在 `sling-core` 补充单测锁定），避免上游 `gpui-kit` 传递引入的 `instant 0.1.13` / `paste 1.0.15` 导致 `security.yml` 首跑误红，同时继续对全部漏洞、unsound 与工作区直接依赖严格阻断。
+- **`cargo-deny` 命令语法、Win32 卸载报错与无头 UI 真实双语断言（`P1-1`、`P1-2`、`P1-3`）**：修正 `CONTRIBUTING.md` 全局参数顺序（`cargo deny --locked check`）；将 `crates/sling-win/src/uninstall/{mod,portable}.rs` 剩余 8 处硬编码中文 `SlingError::Platform` 统一为英文诊断并补充单测；在 `ui_flows.rs` 新增英文模式下 `CMD_LOCK_ID` 元数据零汉字泄露及便携卸载英文 Toast 真实端到端断言。
+- **22px 设置底栏防挤压与扩展指南安全 URL 编码（`P2-1`、`P2-2`）**：为 `settings_modal/footer.rs` 右侧开关胶囊与完成按钮补齐 `.flex_none()` + `.whitespace_nowrap()`（并在 22px 无头测试中校验边界），并将 `docs/EXTENDING*.md` 示例升级为完整 RFC 3986 percent-encoding。

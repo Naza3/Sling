@@ -78,7 +78,10 @@
 - [x] **M5.9 — 单一焦点权威架构与 Win32 材质/键盘焦点硬化（`V2.5.1`）**：
   - 根治在设置中切换材质后概率触发主输入框无法输入字符以及点击顶栏/卡片/空白/右键/切 Tab 引起的全量焦点失效问题：移除 `sling-root` 的 `.track_focus` 焦点黑洞，建立集中式 `FocusDomain` 状态机（`sling-ui/src/launcher/focus_ops.rs`）与 `cx.on_focus_lost` / `cx.on_blur` / `observe_window_activation` 三道自愈防线，将顶栏升级为 Windows 原生 `WindowControlArea::Drag`，并在弹窗/遮罩/搜索包装层用 `on_any_mouse_down` 拦截全部鼠标按键。
   - 硬化 `sling-win::window_ctrl`（`backdrop.rs`、`frame.rs`、`focus.rs`）：Win11 22H2+ 下在 `Acrylic`/`Mica`/`MicaAlt`/`Solid` 间切换零 `SetWindowLongW` / `SWP_FRAMECHANGED` / `WM_SETICON` / WCA 震荡；材质、置顶与焦点回调统一脱离 `&mut App` 借用并按版本号合并；通过 `ensure_keyboard_focus` 与 `focus_if_visible`（含管理员前景窗口 UIPI 兜底）强制守卫 `GetFocus() == hwnd`。
+- [x] **M5.10 — 跨来源规范去重与无损用户资产迁移（`V2.5.2`）**：
+  - 根治同一软件在开始菜单、便携包目录、Scoop、UWP 与注册表中同时重复出现的问题：在 `sling-core` 新增 `DeduplicationPolicy`（`PortableFirst` 默认 / `InstalledFirst` / `ExactPathOnly`），在 `sling-win` 增强开始菜单（识别 PWA/浏览器多配置/脚本包装 `distinct_instance` 及解析 Squirrel `Update.exe --processStart`）与 Scoop（解析 `.shim` 真实目标路径），并在 `sling-engine::dedup`（`mod.rs`、`signals.rs`、`synonyms.rs`）实现物理路径 + 逻辑应用三阶段规范去重管线。
+  - 在 `sling-search` 补充中文别名拼音索引使融合后的中英文名与拼音首字母全可检出；通过通道/版本防误并守卫精准保护 `VS Code` vs `Insiders`、`Chrome` vs `Canary`、`Python 3.11` vs `3.12` 及 FastStone 套件；实现单事务严格幂等的 `Store::migrate_merged_user_data` 无损迁移置顶/使用频率/查询记忆/自定义别名分类（且绝不传递 `hidden`），并在设置页便携根目录下方提供三档实时切换并自动重扫。
 
 ### Milestone 5 自动化验收汇总
 - `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（**0 条模块化软告警**、Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、`cargo fmt`、`clippy -D warnings` 全绿）。
-- `cargo test --workspace`：**122 项全通过 / 0 失败**（`core` 16、`portable` 16、`search` 14、`win` 38、`engine` 16、`ui` 8 单元 + 14 无头 GPUI 集成测试）。
+- `cargo test --workspace`：**136 项全通过 / 0 失败**（`core` 17、`portable` 16、`search` 14、`win` 40、`engine` 26、`ui` 8 单元 + 15 无头 GPUI 集成测试）。

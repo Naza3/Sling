@@ -118,3 +118,13 @@ Sling 定位为 AI 长期持续开发的 Windows 原生启动器。为在高频�
 - **Win32 材质无震荡切换与 OS 键盘焦点守卫（`sling-win::window_ctrl/{backdrop,frame,focus}.rs`）**：Win11 22H2+ 下 `Acrylic`/`Mica`/`MicaAlt`/`Solid` 互切仅更新纯 DWM 属性，不再触发冗余 `SetWindowLongW` / `SWP_FRAMECHANGED` / `WM_SETICON` / WCA 调用，且显窗后跳过 Win11 冗余补刷；新增 `ensure_keyboard_focus`（针对 `gpui-fast-windows` 点击不调用 `SetFocus` 的特性，在材质/尺寸变更后强制守卫 `GetFocus() == hwnd`）与 `focus_if_visible`（含管理员前景进程 UIPI 兜底），并将全部材质/置顶/焦点回调脱离 `&mut App` 借用执行且按版本号合并（`backdrop_gen`/`topmost_gen`/`focus_gen`）。
 - **UI 单一焦点权威与三道自愈防线（`sling-ui::launcher/focus_ops.rs`）**：移除 `sling-root` 的 `.track_focus` 焦点黑洞，将 `modal_focus_handle` 收口至设置/元数据弹窗卡片（确保「关于」页与热键录制态 `Esc`/`Ctrl+,` 永不失效），顶栏升级为 Windows 原生 `WindowControlArea::Drag`，弹窗/遮罩/搜索栏统一用 `on_any_mouse_down` 拦截全鼠标按键，并通过 `cx.on_focus_lost`、`cx.on_blur(&search_input)`、`observe_window_activation` 以及卸载取消/外部拖入回调统一收敛至 `reconcile_focus`。
 - **端到端焦点回归矩阵与二次复审收口**：将 `WindowControlArea::Drag` 严格限定在左侧独立 `drag-header-handle`（确保 `search-input` 与顶栏按钮保持原生 `HTCLIENT`、划词拖选与按钮捕获正常且右键不弹出系统菜单）并拆出 `launcher/footer.rs` 维持模块化余量；将全部半透明材质统一映射为 `MicaBackdrop` 且仅在 `next != prev` 时调用 `window.set_background_appearance` 消除玻璃材质互切的 1 帧 Mica 闪烁；修复 `OnDemand` 模式下外部卸载器启动后被抢焦/置顶覆盖的问题；为 UIPI `SendInput(VK_MENU)` 补充 `GetAsyncKeyState` 物理按键守卫并避免已聚焦时重复重启光标闪烁；配合 `ui_flows.rs` 3 组无头 GPUI 回归测试及 `sling-ui::theme` / `sling-win::window_ctrl` 单元测试全链路锁死。
+
+---
+
+## 12. 跨来源规范去重（`V2.5.2`）专项验收成果
+
+针对开始菜单、便携包、Scoop、UWP 与注册表重复显示同一程序的问题完成端到端设计与验证，全面落定防误并守卫与用户数据无损迁移，自动化测试套件扩充至 **136 项全通过 / 0 失败**（`core` 17、`portable` 16、`search` 14、`win` 40、`engine` 26、`ui` 8 单元 + 15 无头 GPUI 集成测试）：
+
+- **严格一应用一行同义词表（杜绝按分类桶误并）**：审查发现 `catalog/entries_*.rs` 按功能大类收纳多个软件（如 Chrome/Edge/Firefox、微信/QQ/Discord），因此在 `dedup/synonyms.rs` 建立独立的精确匹配同义词表 `CANONICAL_APP_SYNONYMS`，配合 `dedup/signals.rs` 中携带 `EditionQualifiers` 的并查集在通道（`Insiders`/`Canary`/`Beta`/`Dev`）或显式版本号（`Python 3.11` vs `3.12`）冲突时彻底拦截传递桥接合并。
+- **发现器信号增强与中文别名拼音索引**：移除 `WindowsPlatform::discover` 过早的原始路径截断，在 `start_menu.rs` 识别 PWA/多配置/脚本 `distinct_instance` 并按语义化版本解析 Squirrel `Update.exe --processStart` 的 `app-*` 目标，在 `scoop.rs` 解析 `.shim` 真实路径，并在 `sling-search` 补齐中文别名拼音预索引，确保便携版融合开始菜单中文名后仍支持 `wx`/`weixin` 首字母秒搜。
+- **幂等事务迁移与设置页实时策略切换**：在 `store/overrides.rs` 实现单事务幂等 `migrate_merged_user_data`（累加迁移启动次数/查询记忆与置顶/自定义别名分类/LLM 富化且重扫零重复计数，同时绝不将重复条目的 `hidden` 传递至胜出者），在设置页便携根目录下方接入三档切换（`便携优先 / 安装优先 / 仅同路径`）实时触发重扫，并由 `sling-engine` 单元测试与 `ui_flows.rs` 无头 GPUI 集成测试全链路锁死。

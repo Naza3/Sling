@@ -1,8 +1,13 @@
 use std::collections::VecDeque;
 use std::future::poll_fn;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 use std::task::{Poll, Waker};
+use std::time::Instant;
 
+use sling_core::log_info;
 use sling_engine::{IndexSnapshot, SlingEngine};
 use sling_ui::SlingLauncher;
 use sling_win::WindowsPlatform;
@@ -98,8 +103,11 @@ pub fn spawn_icon_warmup(
     platform: Arc<WindowsPlatform>,
     snapshot: Arc<IndexSnapshot>,
     weak_view: gpui_kit::WeakEntity<SlingLauncher>,
+    boot_started: Instant,
+    logged_first_warmup: Arc<AtomicBool>,
     cx: &mut gpui_kit::AsyncApp,
 ) {
+    let warmup_started = Instant::now();
     let mut ranked: Vec<_> = snapshot
         .entries
         .iter()
@@ -107,9 +115,20 @@ pub fn spawn_icon_warmup(
             !app.hidden
                 && app.entry.source != sling_core::SourceKind::Command
                 && engine.memory_cached_icon_path(&app.entry).is_none()
+                && !app
+                    .entry
+                    .icon_key
+                    .as_ref()
+                    .is_some_and(|k| engine.icons().is_known_missing(k))
         })
         .collect();
     if ranked.is_empty() {
+        if !logged_first_warmup.swap(true, Ordering::SeqCst) {
+            log_info(&format!(
+                "icon_warmup_done: total_since_boot_ms={} duration_ms=0 extracted=0",
+                boot_started.elapsed().as_millis()
+            ));
+        }
         return;
     }
     ranked.sort_by(|a, b| {
@@ -121,15 +140,16 @@ pub fn spawn_icon_warmup(
     let entries: Vec<_> = ranked.into_iter().map(|app| app.entry.clone()).collect();
 
     cx.spawn(async move |cx| {
+        let mut total_extracted = 0usize;
         for chunk in entries.chunks(ICON_PREFETCH_BATCH_SIZE) {
             let batch = chunk.to_vec();
             let eng = Arc::clone(&engine);
             let plat = Arc::clone(&platform);
-            let extracted_any = cx
+            let extracted_batch = cx
                 .background_executor()
                 .spawn(async move {
                     let per_worker = batch.len().div_ceil(ICON_WORKER_THREADS).max(1);
-                    let extracted = std::sync::atomic::AtomicUsize::new(0);
+                    let extracted = AtomicUsize::new(0);
                     std::thread::scope(|scope| {
                         for slice in batch.chunks(per_worker) {
                             let eng_ref = &eng;
@@ -140,23 +160,30 @@ pub fn spawn_icon_warmup(
                                     if let Ok(Some(_)) =
                                         eng_ref.ensure_icon_cached(entry, plat_ref.as_ref())
                                     {
-                                        extracted_ref
-                                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                        extracted_ref.fetch_add(1, Ordering::Relaxed);
                                     }
                                 }
                             });
                         }
                     });
-                    extracted.load(std::sync::atomic::Ordering::Relaxed) > 0
+                    extracted.load(Ordering::Relaxed)
                 })
                 .await;
-            if extracted_any
+            total_extracted += extracted_batch;
+            if extracted_batch > 0
                 && weak_view
                     .update(cx, |view, cx| view.refresh_icons(cx))
                     .is_err()
             {
                 break;
             }
+        }
+        if !logged_first_warmup.swap(true, Ordering::SeqCst) {
+            log_info(&format!(
+                "icon_warmup_done: total_since_boot_ms={} duration_ms={} extracted={total_extracted}",
+                boot_started.elapsed().as_millis(),
+                warmup_started.elapsed().as_millis(),
+            ));
         }
     })
     .detach();

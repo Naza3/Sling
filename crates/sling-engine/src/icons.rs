@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,6 +35,7 @@ pub fn compute_icon_key(target: &Path) -> IconKey {
 pub struct IconCache {
     cache_dir: PathBuf,
     mem: RwLock<HashMap<IconKey, PathBuf>>,
+    missed: RwLock<HashSet<IconKey>>,
 }
 
 impl IconCache {
@@ -42,12 +43,18 @@ impl IconCache {
         Self {
             cache_dir,
             mem: RwLock::new(HashMap::new()),
+            missed: RwLock::new(HashSet::new()),
         }
     }
 
     /// Pure in-memory lookup for the UI thread (zero filesystem syscalls).
     pub fn memory_cached_path(&self, key: &IconKey) -> Option<PathBuf> {
         self.mem.read().get(key).cloned()
+    }
+
+    /// Returns `true` if extraction already yielded no icon for this `IconKey` in this session.
+    pub fn is_known_missing(&self, key: &IconKey) -> bool {
+        self.missed.read().contains(key)
     }
 
     /// Background helper that populates the in-memory index for icons already cached on disk.
@@ -97,11 +104,16 @@ impl IconCache {
         if let Some(existing) = self.cached_path(key) {
             return Ok(Some(existing));
         }
+        if self.is_known_missing(key) {
+            return Ok(None);
+        }
 
         let Some(png_bytes) = extractor.extract_png(target, key)? else {
+            self.missed.write().insert(key.clone());
             return Ok(None);
         };
         if png_bytes.is_empty() {
+            self.missed.write().insert(key.clone());
             return Ok(None);
         }
 
@@ -176,5 +188,37 @@ mod tests {
         // Fresh cache instance reading same disk folder hits disk without re-extracting.
         let reloaded = IconCache::new(tmp.path().join("icons"));
         assert_eq!(reloaded.cached_path(&key), Some(p1));
+    }
+
+    struct MissingExtractor(AtomicUsize);
+    impl IconExtractor for MissingExtractor {
+        fn extract_png(&self, _target: &Path, _key: &IconKey) -> SlingResult<Option<Vec<u8>>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn negative_cache_avoids_retrying_missing_icons_within_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = IconCache::new(tmp.path().join("icons"));
+        let key = IconKey("missing001".into());
+        let extractor = MissingExtractor(AtomicUsize::new(0));
+
+        assert!(!cache.is_known_missing(&key));
+        assert!(
+            cache
+                .ensure_cached(Path::new("no_icon.exe"), &key, &extractor)
+                .unwrap()
+                .is_none()
+        );
+        assert!(cache.is_known_missing(&key));
+        assert!(
+            cache
+                .ensure_cached(Path::new("no_icon.exe"), &key, &extractor)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(extractor.0.load(Ordering::SeqCst), 1);
     }
 }

@@ -3,7 +3,8 @@
 mod runtime;
 mod shell_loop;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
+use std::time::Instant;
 
 use gpui_kit::{
     AppContext as _, Styled as _, TitlebarOptions, WindowBounds, WindowKind, WindowOptions,
@@ -29,6 +30,7 @@ use shell_loop::{initial_logical_size, spawn_shell_command_loop};
 const AI_API_KEY_SECRET_NAME: &str = "ai_api_key";
 
 fn main() {
+    let boot_started = Instant::now();
     // 1. Single-instance guard: if Sling is already running, wake it and exit immediately.
     let _single_instance = match SingleInstanceGuard::acquire_or_wake() {
         Ok(Some(guard)) => guard,
@@ -56,6 +58,8 @@ fn main() {
             return;
         }
     };
+    let bootstrap_ms = boot_started.elapsed().as_millis();
+    let cached_entries = engine.snapshot().entries.len();
     let platform = Arc::new(WindowsPlatform::new());
     let rescan_signal = Arc::new(AsyncFlag::new(true));
 
@@ -90,6 +94,7 @@ fn main() {
     })
     .ok()
     .map(Arc::new);
+    let shell_ms = boot_started.elapsed().as_millis();
 
     let engine_for_app = Arc::clone(&engine);
     let platform_for_app = Arc::clone(&platform);
@@ -305,6 +310,10 @@ fn main() {
                         let _ = hwnd.ensure_keyboard_focus();
                     }
                 }
+                log_info(&format!(
+                    "startup_ready: bootstrap_ms={bootstrap_ms} shell_ms={shell_ms} window_ready_ms={} cached_entries={cached_entries} hidden={start_hidden}",
+                    boot_started.elapsed().as_millis()
+                ));
             })
             .detach();
 
@@ -326,6 +335,8 @@ fn main() {
             let weak_view = view.downgrade();
 
             cx.spawn(async move |cx| {
+                let mut logged_first_scan = false;
+                let logged_first_warmup = Arc::new(AtomicBool::new(false));
                 loop {
                     signal_bg.wait().await;
                     let _ = weak_view.update(cx, |view, cx| view.set_scanning(true, cx));
@@ -349,11 +360,22 @@ fn main() {
                             let _ = weak_view.update(cx, |view, cx| {
                                 view.apply_snapshot(Arc::clone(&snapshot), cx);
                             });
+                            if !logged_first_scan {
+                                logged_first_scan = true;
+                                log_info(&format!(
+                                    "first_scan_done: total_since_boot_ms={} scan_duration_ms={} entries={}",
+                                    boot_started.elapsed().as_millis(),
+                                    snapshot.scan_duration_ms,
+                                    snapshot.entries.len()
+                                ));
+                            }
                             spawn_icon_warmup(
                                 Arc::clone(&engine_bg),
                                 Arc::clone(&platform_bg),
                                 snapshot,
                                 weak_view.clone(),
+                                boot_started,
+                                Arc::clone(&logged_first_warmup),
                                 cx,
                             );
                         }

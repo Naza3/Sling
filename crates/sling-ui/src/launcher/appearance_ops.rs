@@ -311,10 +311,16 @@ impl SlingLauncher {
         self.status_toast = Some((
             match self.lang {
                 UiLanguage::ZhCn => {
-                    format!("重复程序去重已切换为 {}，正在重新索引...", policy.label(self.lang))
+                    format!(
+                        "重复程序去重已切换为 {}，正在重新索引...",
+                        policy.label(self.lang)
+                    )
                 }
                 UiLanguage::EnUs => {
-                    format!("Deduplication set to {}, rescanning...", policy.label(self.lang))
+                    format!(
+                        "Deduplication set to {}, rescanning...",
+                        policy.label(self.lang)
+                    )
                 }
             }
             .into(),

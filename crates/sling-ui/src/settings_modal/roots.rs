@@ -224,20 +224,23 @@ pub(super) fn render_deduplication_section(
     v_flex()
         .gap(s(5.0))
         .child(section_heading(t.app_dedup_heading, p))
-        .child(h_flex().flex_wrap().gap(s(5.0)).children(
-            DeduplicationPolicy::ALL.into_iter().map(|opt| {
-                let active = policy == opt;
-                option_chip(
-                    SharedString::from(dedup_dom_id(opt)),
-                    opt.label(lang),
-                    active,
-                    p,
-                    cx.listener(move |this, _, _, cx| {
-                        this.set_deduplication_policy(opt, cx);
-                    }),
-                )
-            }),
-        ))
+        .child(
+            h_flex()
+                .flex_wrap()
+                .gap(s(5.0))
+                .children(DeduplicationPolicy::ALL.into_iter().map(|opt| {
+                    let active = policy == opt;
+                    option_chip(
+                        SharedString::from(dedup_dom_id(opt)),
+                        opt.label(lang),
+                        active,
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_deduplication_policy(opt, cx);
+                        }),
+                    )
+                })),
+        )
         .child(
             div()
                 .text_size(s(10.0))

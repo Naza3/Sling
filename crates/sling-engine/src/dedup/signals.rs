@@ -3,81 +3,7 @@ use std::path::{Path, PathBuf};
 
 use sling_core::AppEntry;
 
-/// Strict 1-app-per-row synonym table bridging cross-language / cross-source naming
-/// (e.g. Start Menu `"微信"` <-> Portable `"WeChat"`, UWP `"终端"` <-> Scoop `"wt"`).
-/// Every pattern matches ONLY by exact equality against a normalized stem or display name.
-const CANONICAL_APP_SYNONYMS: &[(&str, &[&str])] = &[
-    ("wechat", &["wechat", "weixin", "微信"]),
-    ("qq", &["qq", "tencent qq", "qqnt", "腾讯qq"]),
-    ("tim", &["tim", "tencent tim"]),
-    ("cloudmusic", &["cloudmusic", "网易云音乐", "netease cloud music"]),
-    ("qqmusic", &["qqmusic", "qq音乐"]),
-    ("dingtalk", &["dingtalk", "dingtalklauncher", "钉钉"]),
-    ("feishu", &["feishu", "lark", "飞书"]),
-    ("vscode", &["code", "vscode", "vs code", "visual studio code"]),
-    ("7zip", &["7zfm", "7 zip", "7zip", "7 zip file manager"]),
-    ("winrar", &["winrar", "winrar archiver"]),
-    ("potplayer", &["potplayer", "potplayermini", "potplayer mini"]),
-    ("everything", &["everything"]),
-    ("chrome", &["chrome", "google chrome"]),
-    ("msedge", &["msedge", "microsoft edge", "edge"]),
-    ("firefox", &["firefox", "mozilla firefox"]),
-    ("windowsterminal", &["wt", "windowsterminal", "windows terminal", "终端"]),
-    ("wps", &["wps", "ksolaunch", "wps office"]),
-    ("notepad++", &["notepad++", "notepadplusplus"]),
-    ("obs", &["obs", "obs64", "obs32", "obs studio"]),
-    ("snipaste", &["snipaste"]),
-    ("pixpin", &["pixpin"]),
-    ("steam", &["steam", "steam client"]),
-    ("telegram", &["telegram", "telegram desktop"]),
-    ("discord", &["discord"]),
-    ("slack", &["slack"]),
-    ("fsviewer", &["fsviewer", "faststone image viewer", "faststoneviewer"]),
-    ("fscapture", &["fscapture", "faststone capture", "faststonecapture"]),
-    ("totalcmd", &["totalcmd", "total commander"]),
-    ("dopus", &["dopus", "directory opus"]),
-    ("sumatrapdf", &["sumatrapdf", "sumatra pdf"]),
-    ("sublimetext", &["sublime text", "sublime_text"]),
-    ("sublimemerge", &["sublime merge", "sublime_merge"]),
-    ("procexp", &["procexp", "process explorer"]),
-    ("procmon", &["procmon", "process monitor"]),
-    ("crystaldiskinfo", &["diskinfo", "crystaldiskinfo"]),
-    ("crystaldiskmark", &["diskmark", "crystaldiskmark"]),
-    ("cpuz", &["cpuz", "cpu z"]),
-    ("gpuz", &["gpuz", "gpu z"]),
-    ("idm", &["idman", "internet download manager", "idm"]),
-    ("baidu-netdisk", &["baidunetdisk", "百度网盘"]),
-    ("aliyun-drive", &["adrive", "alidrive", "阿里云盘"]),
-    ("quark", &["quarkclouddrive", "夸克网盘"]),
-    ("bilibili", &["bilibili", "哔哩哔哩"]),
-    ("douyin", &["douyin", "抖音"]),
-    ("kugou", &["kugou", "酷狗音乐"]),
-    ("thunder", &["thunder", "迅雷"]),
-    ("youdao", &["youdaodict", "网易有道词典", "有道词典"]),
-    ("clash-verge", &["clash verge", "clash verge rev"]),
-    ("v2rayn", &["v2rayn"]),
-    ("flclash", &["flclash"]),
-    ("keepassxc", &["keepassxc"]),
-    ("obsidian", &["obsidian"]),
-    ("typora", &["typora"]),
-    ("notion", &["notion"]),
-    ("calculator", &["calc", "calculator", "计算器"]),
-    ("mspaint", &["mspaint", "paint", "画图"]),
-    ("notepad", &["notepad", "记事本"]),
-];
-
-const GENERIC_STEMS: &[&str] = &[
-    "app", "main", "client", "launcher", "start", "run", "gui", "cli", "tool", "tools", "helper",
-    "update", "updater", "setup", "install", "player", "editor", "viewer", "browser", "studio",
-    "portable", "server", "service", "daemon", "bin", "exec", "core", "host", "agent", "loader",
-    "wrapper", "proxy", "runner", "desktop", "window", "manager", "index",
-];
-
-const GENERIC_NAMES: &[&str] = &[
-    "app", "application", "launcher", "player", "editor", "viewer", "browser", "settings", "tools",
-    "client", "studio", "portable", "server", "manager", "desktop", "应用", "工具", "播放器",
-    "编辑器", "浏览器", "设置",
-];
+use super::synonyms::{GENERIC_NAMES, GENERIC_STEMS, canonical_synonym_id};
 
 /// Side-by-side channel and explicit release version guards preventing false merges such as
 /// `VS Code` vs `VS Code Insiders`, `Chrome` vs `Chrome Canary`, or `Python 3.11` vs `Python 3.12`.
@@ -214,11 +140,45 @@ pub(super) fn canonical_exe_stem(raw_stem: &str) -> Option<String> {
     s = strip_trailing_version_from_stem(&s);
 
     const SUFFIXES: &[&str] = &[
-        "_aarch64", "-aarch64", "aarch64", "_arm64", "-arm64", "arm64", "_amd64", "-amd64",
-        "amd64", "_x86_64", "-x86_64", "x86_64", "_win64", "-win64", "win64", "_win32", "-win32",
-        "win32", "_x64", "-x64", "x64", "_x86", "-x86", "x86", "_portable", "-portable",
-        "portable", "_mini", "-mini", "mini", "_64a", "-64a", "64a", "_64", "-64", "64", "_32",
-        "-32", "32",
+        "_aarch64",
+        "-aarch64",
+        "aarch64",
+        "_arm64",
+        "-arm64",
+        "arm64",
+        "_amd64",
+        "-amd64",
+        "amd64",
+        "_x86_64",
+        "-x86_64",
+        "x86_64",
+        "_win64",
+        "-win64",
+        "win64",
+        "_win32",
+        "-win32",
+        "win32",
+        "_x64",
+        "-x64",
+        "x64",
+        "_x86",
+        "-x86",
+        "x86",
+        "_portable",
+        "-portable",
+        "portable",
+        "_mini",
+        "-mini",
+        "mini",
+        "_64a",
+        "-64a",
+        "64a",
+        "_64",
+        "-64",
+        "64",
+        "_32",
+        "-32",
+        "32",
     ];
     for _ in 0..3 {
         let mut changed = false;
@@ -251,9 +211,28 @@ pub(super) fn normalize_display_name(raw_name: &str) -> Option<String> {
     }
     // Strip common parenthetical packaging / architecture qualifiers.
     const PAREN_NOISE: &[&str] = &[
-        "(x64)", "(x86)", "(64-bit)", "(32-bit)", "(64bit)", "(32bit)", "(arm64)", "(aarch64)",
-        "(portable)", "(scoop)", "(user)", "(system)", "(installed)", "(desktop)", "(桌面版)",
-        "(便携版)", "(绿色版)", "(64位)", "(32位)", "（便携版）", "（绿色版）", "（64位）",
+        "(x64)",
+        "(x86)",
+        "(64-bit)",
+        "(32-bit)",
+        "(64bit)",
+        "(32bit)",
+        "(arm64)",
+        "(aarch64)",
+        "(portable)",
+        "(scoop)",
+        "(user)",
+        "(system)",
+        "(installed)",
+        "(desktop)",
+        "(桌面版)",
+        "(便携版)",
+        "(绿色版)",
+        "(64位)",
+        "(32位)",
+        "（便携版）",
+        "（绿色版）",
+        "（64位）",
         "（32位）",
     ];
     for noise in PAREN_NOISE {
@@ -268,8 +247,21 @@ pub(super) fn normalize_display_name(raw_name: &str) -> Option<String> {
     let mut tokens: Vec<&str> = normalized.split_whitespace().collect();
 
     const TRAILING_NOISE: &[&str] = &[
-        "portable", "scoop", "x64", "x86", "64-bit", "32-bit", "64bit", "32bit", "arm64",
-        "aarch64", "便携版", "绿色版", "免安装版", "单文件版", "桌面版",
+        "portable",
+        "scoop",
+        "x64",
+        "x86",
+        "64-bit",
+        "32-bit",
+        "64bit",
+        "32bit",
+        "arm64",
+        "aarch64",
+        "便携版",
+        "绿色版",
+        "免安装版",
+        "单文件版",
+        "桌面版",
     ];
     while tokens.len() > 1 {
         let last = *tokens.last().unwrap_or(&"");
@@ -288,20 +280,6 @@ pub(super) fn normalize_display_name(raw_name: &str) -> Option<String> {
     Some(out)
 }
 
-pub(super) fn canonical_synonym_id(
-    exe_stem: Option<&str>,
-    norm_name: Option<&str>,
-) -> Option<&'static str> {
-    for &(id, aliases) in CANONICAL_APP_SYNONYMS {
-        if exe_stem.is_some_and(|st| aliases.contains(&st))
-            || norm_name.is_some_and(|nm| aliases.contains(&nm))
-        {
-            return Some(id);
-        }
-    }
-    None
-}
-
 pub(super) fn is_boilerplate_desc(desc: &str) -> bool {
     let trimmed = desc.trim();
     trimmed.is_empty()
@@ -316,8 +294,7 @@ pub(super) fn is_boilerplate_desc(desc: &str) -> bool {
 
 fn extract_qualifiers(name: &str, raw_stem: &str) -> EditionQualifiers {
     let channel = find_channel(name).or_else(|| find_channel(raw_stem));
-    let explicit_version =
-        find_explicit_version(name).or_else(|| find_explicit_version(raw_stem));
+    let explicit_version = find_explicit_version(name).or_else(|| find_explicit_version(raw_stem));
     EditionQualifiers {
         channel,
         explicit_version,
@@ -414,8 +391,11 @@ mod tests {
     fn normalizes_windows_verbatim_unc_and_slashes() {
         let mut cache = HashMap::new();
         assert_eq!(
-            normalize_physical_path(Path::new(r"\\?\D:\Portable/App\..\App\Tool.EXE"), &mut cache)
-                .as_deref(),
+            normalize_physical_path(
+                Path::new(r"\\?\D:\Portable/App\..\App\Tool.EXE"),
+                &mut cache
+            )
+            .as_deref(),
             Some(r"d:\portable\app\tool.exe")
         );
         assert_eq!(
@@ -424,16 +404,25 @@ mod tests {
             Some(r"\\server\share\app.exe")
         );
         assert_eq!(
-            normalize_physical_path(Path::new(r"shell:AppsFolder\Tencent.WeChat!App"), &mut cache),
+            normalize_physical_path(
+                Path::new(r"shell:AppsFolder\Tencent.WeChat!App"),
+                &mut cache
+            ),
             None
         );
     }
 
     #[test]
     fn canonical_stem_and_name_strip_arch_portable_and_reject_generics() {
-        assert_eq!(canonical_exe_stem("PotPlayerMini64").as_deref(), Some("potplayer"));
+        assert_eq!(
+            canonical_exe_stem("PotPlayerMini64").as_deref(),
+            Some("potplayer")
+        );
         assert_eq!(canonical_exe_stem("rufus-4.5p").as_deref(), Some("rufus"));
-        assert_eq!(canonical_exe_stem("WizTree_x64").as_deref(), Some("wiztree"));
+        assert_eq!(
+            canonical_exe_stem("WizTree_x64").as_deref(),
+            Some("wiztree")
+        );
         assert_eq!(canonical_exe_stem("launcher"), None);
         assert_eq!(canonical_exe_stem("app"), None);
 
@@ -464,7 +453,10 @@ mod tests {
 
         // Ensure standalone word boundaries prevent matching `dev` inside `DevToys`.
         assert_eq!(extract_qualifiers("DevToys", "DevToys").channel, None);
-        assert_eq!(extract_qualifiers("Microsoft Edge Dev", "msedge").channel, Some("dev"));
+        assert_eq!(
+            extract_qualifiers("Microsoft Edge Dev", "msedge").channel,
+            Some("dev")
+        );
     }
 
     #[test]
@@ -483,6 +475,9 @@ mod tests {
             canonical_synonym_id(None, Some("notepad")),
             canonical_synonym_id(None, Some("notepad++"))
         );
-        assert_eq!(canonical_synonym_id(Some("qrcodegen"), Some("qr code generator")), None);
+        assert_eq!(
+            canonical_synonym_id(Some("qrcodegen"), Some("qr code generator")),
+            None
+        );
     }
 }

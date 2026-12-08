@@ -414,9 +414,16 @@ mod tests {
 
         // Hanzi aliases (e.g. absorbed from a deduplicated Chinese Start Menu entry) also match Pinyin.
         let alias_docs = vec![doc("wechat", "WeChat", &["微信"], 0, None)];
-        assert_eq!(engine.search_docs(&alias_docs, "wx", None)[0].app_id.as_str(), "wechat");
         assert_eq!(
-            engine.search_docs(&alias_docs, "weixin", None)[0].app_id.as_str(),
+            engine.search_docs(&alias_docs, "wx", None)[0]
+                .app_id
+                .as_str(),
+            "wechat"
+        );
+        assert_eq!(
+            engine.search_docs(&alias_docs, "weixin", None)[0]
+                .app_id
+                .as_str(),
             "wechat"
         );
 

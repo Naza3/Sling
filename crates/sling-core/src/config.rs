@@ -208,7 +208,11 @@ pub enum DeduplicationPolicy {
 }
 
 impl DeduplicationPolicy {
-    pub const ALL: [Self; 3] = [Self::PortableFirst, Self::InstalledFirst, Self::ExactPathOnly];
+    pub const ALL: [Self; 3] = [
+        Self::PortableFirst,
+        Self::InstalledFirst,
+        Self::ExactPathOnly,
+    ];
 
     pub fn label_zh(self) -> &'static str {
         match self {

@@ -958,7 +958,11 @@ mod tests {
         let snap2 = engine
             .refresh_from(&[&CrossSourceDuplicateDiscoverer])
             .unwrap();
-        let winner2 = snap2.entries.iter().find(|e| e.entry.id == port_id).unwrap();
+        let winner2 = snap2
+            .entries
+            .iter()
+            .find(|e| e.entry.id == port_id)
+            .unwrap();
         assert_eq!(winner2.launch_count, 2);
 
         // Switching to `InstalledFirst` flips winner to Start Menu & migrates equity cleanly back.

@@ -1,4 +1,5 @@
 mod signals;
+mod synonyms;
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -23,10 +24,7 @@ pub struct DedupResult {
 ///    (skipped under `ExactPathOnly`, guarded by `distinct_instance`, edition channels,
 ///    and conflicting explicit versions)
 /// 4. Policy-driven winner election + bilingual alias/metadata fusion
-pub fn deduplicate_entries(
-    entries: Vec<AppEntry>,
-    policy: DeduplicationPolicy,
-) -> DedupResult {
+pub fn deduplicate_entries(entries: Vec<AppEntry>, policy: DeduplicationPolicy) -> DedupResult {
     // Stage 0: Preserve first occurrence on exact AppId collision.
     let mut seen_ids: HashSet<AppId> = HashSet::with_capacity(entries.len());
     let mut unique: Vec<AppEntry> = Vec::with_capacity(entries.len());
@@ -216,7 +214,11 @@ fn is_lnk_launch(entry: &AppEntry) -> bool {
 
 fn metadata_richness(entry: &AppEntry) -> i32 {
     let mut score = 0;
-    if entry.version.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+    if entry
+        .version
+        .as_deref()
+        .is_some_and(|v| !v.trim().is_empty())
+    {
         score += 20;
     }
     if !is_boilerplate_desc(&entry.description) {
@@ -535,7 +537,11 @@ mod tests {
         assert_eq!(res.entries.len(), 7);
         assert!(res.entries.iter().any(|e| e.name.contains("Canary")));
         assert!(res.entries.iter().any(|e| e.name == "YouTube"));
-        assert!(res.entries.iter().any(|e| e.name == "FastStone Image Viewer"));
+        assert!(
+            res.entries
+                .iter()
+                .any(|e| e.name == "FastStone Image Viewer")
+        );
         assert!(res.entries.iter().any(|e| e.name == "FastStone Capture"));
         assert!(
             res.entries

@@ -264,15 +264,7 @@ impl Store {
                         .map_err(db_err)?;
 
                     let (w_name, w_aliases_raw, w_cat, w_tags_raw, w_cwd, w_pinned, w_hidden) =
-                        winner_ov.unwrap_or((
-                            None,
-                            "[]".into(),
-                            None,
-                            "[]".into(),
-                            None,
-                            0,
-                            0,
-                        ));
+                        winner_ov.unwrap_or((None, "[]".into(), None, "[]".into(), None, 0, 0));
                     let mut merged_aliases: Vec<String> =
                         serde_json::from_str(&w_aliases_raw).unwrap_or_default();
                     for a in l_aliases {
@@ -321,8 +313,11 @@ impl Store {
                     .map_err(db_err)?;
 
                     if l_hidden == 0 {
-                        tx.execute("DELETE FROM user_overrides WHERE app_id = ?1", params![l_id])
-                            .map_err(db_err)?;
+                        tx.execute(
+                            "DELETE FROM user_overrides WHERE app_id = ?1",
+                            params![l_id],
+                        )
+                        .map_err(db_err)?;
                     } else {
                         tx.execute(
                             "UPDATE user_overrides

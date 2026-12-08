@@ -91,7 +91,8 @@ pub fn discover_start_menu() -> Vec<AppEntry> {
             if !is_launchable_target(&resolved.target_path) {
                 continue;
             }
-            let squirrel_target = extract_squirrel_target(&resolved.target_path, &resolved.arguments);
+            let squirrel_target =
+                extract_squirrel_target(&resolved.target_path, &resolved.arguments);
             let effective_target = squirrel_target.as_ref().unwrap_or(&resolved.target_path);
             let target_stem = effective_target
                 .file_stem()

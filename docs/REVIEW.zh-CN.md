@@ -121,10 +121,10 @@ Sling 定位为 AI 长期持续开发的 Windows 原生启动器。为在高频�
 
 ---
 
-## 12. 跨来源规范去重（`V2.5.2`）专项验收成果
+## 12. 跨来源规范去重（`V2.5.2`）专项验收与对抗审查成果
 
-针对开始菜单、便携包、Scoop、UWP 与注册表重复显示同一程序的问题完成端到端设计与验证，全面落定防误并守卫与用户数据无损迁移，自动化测试套件扩充至 **136 项全通过 / 0 失败**（`core` 17、`portable` 16、`search` 14、`win` 40、`engine` 26、`ui` 8 单元 + 15 无头 GPUI 集成测试）：
+针对开始菜单、便携包、Scoop、UWP 与注册表重复显示同一程序的问题完成端到端实现，并在二次对抗审查中闭环修复 **5 项 P1 与 4 项 P2 缺陷**，自动化测试套件扩充至 **137 项全通过 / 0 失败**（`core` 17、`portable` 16、`search` 14、`win` 40、`engine` 27、`ui` 8 单元 + 15 无头 GPUI 集成测试）：
 
-- **严格一应用一行同义词表（杜绝按分类桶误并）**：审查发现 `catalog/entries_*.rs` 按功能大类收纳多个软件（如 Chrome/Edge/Firefox、微信/QQ/Discord），因此在 `dedup/synonyms.rs` 建立独立的精确匹配同义词表 `CANONICAL_APP_SYNONYMS`，配合 `dedup/signals.rs` 中携带 `EditionQualifiers` 的并查集在通道（`Insiders`/`Canary`/`Beta`/`Dev`）或显式版本号（`Python 3.11` vs `3.12`）冲突时彻底拦截传递桥接合并。
-- **发现器信号增强与中文别名拼音索引**：移除 `WindowsPlatform::discover` 过早的原始路径截断，在 `start_menu.rs` 识别 PWA/多配置/脚本 `distinct_instance` 并按语义化版本解析 Squirrel `Update.exe --processStart` 的 `app-*` 目标，在 `scoop.rs` 解析 `.shim` 真实路径，并在 `sling-search` 补齐中文别名拼音预索引，确保便携版融合开始菜单中文名后仍支持 `wx`/`weixin` 首字母秒搜。
-- **幂等事务迁移与设置页实时策略切换**：在 `store/overrides.rs` 实现单事务幂等 `migrate_merged_user_data`（累加迁移启动次数/查询记忆与置顶/自定义别名分类/LLM 富化且重扫零重复计数，同时绝不将重复条目的 `hidden` 传递至胜出者），在设置页便携根目录下方接入三档切换（`便携优先 / 安装优先 / 仅同路径`）实时触发重扫，并由 `sling-engine` 单元测试与 `ui_flows.rs` 无头 GPUI 集成测试全链路锁死。
+- **严格一应用一行同义词表与多版本并存精确守卫（`P1-1`、`P2-1`）**：审查发现 `catalog/entries_*.rs` 按功能大类收纳多个软件，因此在 `dedup/synonyms.rs` 建立精确匹配同义词表 `CANONICAL_APP_SYNONYMS`（并对 `clash-verge`/`7-zip`/`cpu-z` 等连字符/下划线 stem 自动空格规范化）；`dedup/mod.rs` 按通道与显式版本分桶：当同通道并存 `>= 2` 个显式版本（如 `Python 3.11` 与 `3.12`）时，未带显式版本的条目仅在 `entry.version`（`metadata_version`）精确命中时归并，绝不任意吞并错误版本；同时补齐 Tier 1 `EditionQualifiers::merge_from` 的 `channel` 继承。
+- **发现器边界硬化、模板描述精确判定与中文别名拼音（`P1-2`、`P1-3`、`P1-5`、`P2-2`、`P2-3`）**：移除 `WindowsPlatform::discover` 过早的原始路径截断；强化 `start_menu.rs` 的 Squirrel `--processstart` 严格词边界解析（规避 `--processStartArgs` 误命中及路径穿越）并将 `--new-window` 移出 `is_distinct_shortcut`；升级 `scoop.rs` 为 `parse_scoop_shim_meta`，使带非空 `args` 的参数化 shim 自动标记 `distinct_instance = true`；在 `is_boilerplate_desc` 精准匹配 `registry.rs`/`uwp.rs` 实际生成的模板前缀；将 `config_ops.rs` 切换至 `effective_target_path()` 并消除 `fs::canonicalize` 前冗余的 `path.exists()` 系统调用；在 `sling-search` 补齐中文别名拼音预索引。
+- **幂等事务迁移、UI 状态同步与脱敏诊断一致化（`P1-4`、`P2-4`）**：在 `store/overrides.rs` 实现单事务幂等 `migrate_merged_user_data`（累加迁移启动次数/查询记忆与置顶/自定义别名分类，允许 loser 的 LLM `ai_enrichment` 升级 winner 的 `offline-catalog` 记录并清理旧行，绝不传递 `hidden`）；在设置页便携根目录下方接入三档切换（`便携优先 / 安装优先 / 仅同路径`），补齐 `open_settings_inner`/`apply_snapshot` 策略同步与 `sling-core::diagnostics` 脱敏策略字段输出，并由 `sling-engine` + `ui_flows.rs` 全链路锁死。

@@ -113,8 +113,8 @@ Sling 定位为 AI 长期持续开发的 Windows 原生启动器。为在高频�
 
 ## 11. 材质切换与全局键盘输入焦点硬化（`V2.5.1`）专项审计成果
 
-针对 `Win32 -> gpui-fast-windows -> gpui-fast -> gpui-component -> sling-ui` 全链路深度审查，根治了 **6 类主输入框打字无字符与弹窗快捷键失灵根因**，自动化测试套件扩充至 **121 项全通过 / 0 失败**（`core` 16、`portable` 16、`search` 14、`win` 38、`engine` 16、`ui` 7 单元 + 14 无头 GPUI 集成测试）：
+针对 `Win32 -> gpui-fast-windows -> gpui-fast -> gpui-component -> sling-ui` 全链路深度审查，根治了 **6 类主输入框打字无字符与弹窗快捷键失灵根因**，并通过二次对抗复审闭环修复 **1 项 P0 实机命中测试回归、2 项 P1 缺陷与 2 项 P2 细节项**，自动化测试套件扩充至 **122 项全通过 / 0 失败**（`core` 16、`portable` 16、`search` 14、`win` 38、`engine` 16、`ui` 8 单元 + 14 无头 GPUI 集成测试）：
 
 - **Win32 材质无震荡切换与 OS 键盘焦点守卫（`sling-win::window_ctrl/{backdrop,frame,focus}.rs`）**：Win11 22H2+ 下 `Acrylic`/`Mica`/`MicaAlt`/`Solid` 互切仅更新纯 DWM 属性，不再触发冗余 `SetWindowLongW` / `SWP_FRAMECHANGED` / `WM_SETICON` / WCA 调用，且显窗后跳过 Win11 冗余补刷；新增 `ensure_keyboard_focus`（针对 `gpui-fast-windows` 点击不调用 `SetFocus` 的特性，在材质/尺寸变更后强制守卫 `GetFocus() == hwnd`）与 `focus_if_visible`（含管理员前景进程 UIPI 兜底），并将全部材质/置顶/焦点回调脱离 `&mut App` 借用执行且按版本号合并（`backdrop_gen`/`topmost_gen`/`focus_gen`）。
 - **UI 单一焦点权威与三道自愈防线（`sling-ui::launcher/focus_ops.rs`）**：移除 `sling-root` 的 `.track_focus` 焦点黑洞，将 `modal_focus_handle` 收口至设置/元数据弹窗卡片（确保「关于」页与热键录制态 `Esc`/`Ctrl+,` 永不失效），顶栏升级为 Windows 原生 `WindowControlArea::Drag`，弹窗/遮罩/搜索栏统一用 `on_any_mouse_down` 拦截全鼠标按键，并通过 `cx.on_focus_lost`、`cx.on_blur(&search_input)`、`observe_window_activation` 以及卸载取消/外部拖入回调统一收敛至 `reconcile_focus`。
-- **端到端焦点回归矩阵**：在 `ui_flows.rs` 新增 3 组无头 GPUI 回归测试（5 材质连切合并 + 滑块禁用 + `About`/`AI` 快捷键；顶栏/计算器/插件卡/列表/检视器/网格/右键/中键/悬空与野焦点自愈；热键录制、元数据弹窗与取消卸载焦点回收）及 `sling-win` 材质帧转换单测。
+- **端到端焦点回归矩阵与二次复审收口**：将 `WindowControlArea::Drag` 严格限定在左侧独立 `drag-header-handle`（确保 `search-input` 与顶栏按钮保持原生 `HTCLIENT`、划词拖选与按钮捕获正常且右键不弹出系统菜单）并拆出 `launcher/footer.rs` 维持模块化余量；将全部半透明材质统一映射为 `MicaBackdrop` 且仅在 `next != prev` 时调用 `window.set_background_appearance` 消除玻璃材质互切的 1 帧 Mica 闪烁；修复 `OnDemand` 模式下外部卸载器启动后被抢焦/置顶覆盖的问题；为 UIPI `SendInput(VK_MENU)` 补充 `GetAsyncKeyState` 物理按键守卫并避免已聚焦时重复重启光标闪烁；配合 `ui_flows.rs` 3 组无头 GPUI 回归测试及 `sling-ui::theme` / `sling-win::window_ctrl` 单元测试全链路锁死。

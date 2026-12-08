@@ -22,7 +22,6 @@ impl SlingLauncher {
 
     fn open_storage_dir(&mut self, dir: PathBuf, is_data: bool, cx: &mut Context<Self>) {
         let executor = Arc::clone(&self.executor);
-        let lang = self.lang;
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -32,17 +31,26 @@ impl SlingLauncher {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
+                let lang = view.lang;
                 let t = strings(lang);
                 view.status_toast = Some(match res {
-                    Ok(()) => (
-                        if is_data {
-                            t.toast_data_dir_opened
-                        } else {
-                            t.toast_logs_dir_opened
+                    Ok(()) => {
+                        if view.always_on_top && view.native_dialog_count == 0 {
+                            // Let the newly launched Windows Explorer window surface above Sling
+                            // instead of hiding underneath our centered always-on-top modal.
+                            view.topmost_suspended_for_external = true;
+                            (view.callbacks.on_always_on_top_change)(false);
                         }
-                        .into(),
-                        true,
-                    ),
+                        (
+                            if is_data {
+                                t.toast_data_dir_opened
+                            } else {
+                                t.toast_logs_dir_opened
+                            }
+                            .into(),
+                            true,
+                        )
+                    }
                     Err(err) => (
                         match lang {
                             UiLanguage::ZhCn => format!("无法打开目录: {err}"),

@@ -28,6 +28,35 @@ impl SlingLauncher {
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_inner(false, window, cx);
+    }
+
+    /// Opens Settings scrolled directly to the Portable App Roots section (used by the
+    /// first-run onboarding banner and the filter bar portable summary shortcut).
+    pub fn open_settings_at_roots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_inner(true, window, cx);
+    }
+
+    pub(super) fn sync_ai_key_placeholder(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(modal) = &self.settings_modal {
+            let t = strings(self.lang);
+            let ph = if self.has_ai_key {
+                t.ai_key_saved_placeholder
+            } else {
+                t.ai_key_empty_placeholder
+            };
+            modal
+                .ai_api_key_input
+                .update(cx, |i, cx| i.set_placeholder(ph, window, cx));
+        }
+    }
+
+    fn open_settings_inner(
+        &mut self,
+        scroll_to_roots: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.show_actions = false;
         self.actions_anchor = None;
         self.metadata_editor = None;
@@ -100,10 +129,15 @@ impl SlingLauncher {
         );
         self.settings_subscriptions = vec![opacity_sub, font_sub];
 
+        let general_scroll_handle = ScrollHandle::new();
+        if scroll_to_roots {
+            // Child 2 in `settings-scroll-body` is `render_portable_roots_section`.
+            general_scroll_handle.scroll_to_item(2);
+        }
         root_path_input.update(cx, |i, cx| i.focus(window, cx));
         self.settings_modal = Some(SettingsModalState {
             active_tab: SettingsTab::General,
-            general_scroll_handle: ScrollHandle::new(),
+            general_scroll_handle,
             ai_scroll_handle: ScrollHandle::new(),
             about_scroll_handle: ScrollHandle::new(),
             recording_hotkey: false,
@@ -120,12 +154,12 @@ impl SlingLauncher {
 
         let check_autostart = Arc::clone(&self.callbacks.is_autostart_enabled);
         let check_ai_key = Arc::clone(&self.callbacks.has_ai_key);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let (enabled, has_key) = cx
                 .background_executor()
                 .spawn(async move { ((check_autostart)(), (check_ai_key)()) })
                 .await;
-            let _ = this.update(cx, |view, cx| {
+            let _ = this.update_in(cx, |view, window, cx| {
                 let mut changed = false;
                 if view.autostart_enabled != enabled {
                     view.autostart_enabled = enabled;
@@ -133,6 +167,7 @@ impl SlingLauncher {
                 }
                 if view.has_ai_key != has_key {
                     view.has_ai_key = has_key;
+                    view.sync_ai_key_placeholder(window, cx);
                     changed = true;
                 }
                 if changed {
@@ -148,6 +183,12 @@ impl SlingLauncher {
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_hotkey_recording(cx);
         self.flush_dirty_config_async(cx);
+        if self.topmost_suspended_for_external {
+            self.topmost_suspended_for_external = false;
+            if self.always_on_top && self.native_dialog_count == 0 {
+                (self.callbacks.on_always_on_top_change)(true);
+            }
+        }
         self.settings_modal = None;
         self.settings_subscriptions.clear();
         self.sync_window_size(window, cx);
@@ -177,37 +218,27 @@ impl SlingLauncher {
         let on_watch_dir = Arc::clone(&self.callbacks.on_watch_dir);
         let on_rescan = Arc::clone(&self.callbacks.on_rescan);
 
-        let lang = self.lang;
+        enum AddRootError {
+            NotAbsolute(String),
+            NotFound(String),
+            SaveFailed(String),
+        }
+
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
                     let path = PathBuf::from(&raw_path);
                     if !path.is_absolute() {
-                        return Err(match lang {
-                            UiLanguage::ZhCn => {
-                                format!("请输入本地盘绝对路径（例如 D:\\Portable）: {raw_path}")
-                            }
-                            UiLanguage::EnUs => {
-                                format!(
-                                    "Enter an absolute local path (e.g. D:\\Portable): {raw_path}"
-                                )
-                            }
-                        });
+                        return Err(AddRootError::NotAbsolute(raw_path));
                     }
                     if !path.is_dir() {
-                        return Err(match lang {
-                            UiLanguage::ZhCn => format!("目录不存在: {raw_path}"),
-                            UiLanguage::EnUs => format!("Folder not found: {raw_path}"),
-                        });
+                        return Err(AddRootError::NotFound(raw_path));
                     }
                     let serial = (resolve_serial)(&path);
                     let cfg = engine
                         .add_portable_root(label, path.clone(), serial)
-                        .map_err(|e| match lang {
-                            UiLanguage::ZhCn => format!("保存配置失败: {e}"),
-                            UiLanguage::EnUs => format!("Failed to save config: {e}"),
-                        })?;
+                        .map_err(|e| AddRootError::SaveFailed(e.to_string()))?;
                     (on_watch_dir)(&path);
                     (on_rescan)();
                     Ok((cfg, raw_path))
@@ -224,7 +255,27 @@ impl SlingLauncher {
                     view.status_toast = Some((msg.into(), true));
                     cx.notify();
                 }
-                Err(msg) => {
+                Err(err) => {
+                    let msg = match (view.lang, err) {
+                        (UiLanguage::ZhCn, AddRootError::NotAbsolute(p)) => {
+                            format!("请输入本地盘绝对路径（例如 D:\\Portable）: {p}")
+                        }
+                        (UiLanguage::EnUs, AddRootError::NotAbsolute(p)) => {
+                            format!("Enter an absolute local path (e.g. D:\\Portable): {p}")
+                        }
+                        (UiLanguage::ZhCn, AddRootError::NotFound(p)) => {
+                            format!("目录不存在: {p}")
+                        }
+                        (UiLanguage::EnUs, AddRootError::NotFound(p)) => {
+                            format!("Folder not found: {p}")
+                        }
+                        (UiLanguage::ZhCn, AddRootError::SaveFailed(e)) => {
+                            format!("保存配置失败: {e}")
+                        }
+                        (UiLanguage::EnUs, AddRootError::SaveFailed(e)) => {
+                            format!("Failed to save config: {e}")
+                        }
+                    };
                     view.status_toast = Some((msg.into(), false));
                     cx.notify();
                 }

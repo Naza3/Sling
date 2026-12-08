@@ -900,11 +900,16 @@ fn language_switching_about_diagnostics_and_portable_onboarding_flow(cx: &mut Te
     let executor = Arc::new(RecordingExecutor::default());
     let lang_events = Arc::new(Mutex::new(Vec::<sling_core::UiLanguage>::new()));
     let lang_events_w = Arc::clone(&lang_events);
+    let topmost_events = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let topmost_events_w = Arc::clone(&topmost_events);
 
     let callbacks = LauncherCallbacks {
         system_locale: "en-US".to_string(),
         on_language_change: Arc::new(move |lang| {
             lang_events_w.lock().unwrap().push(lang);
+        }),
+        on_always_on_top_change: Arc::new(move |enabled| {
+            topmost_events_w.lock().unwrap().push(enabled);
         }),
         ..LauncherCallbacks::default()
     };
@@ -935,16 +940,26 @@ fn language_switching_about_diagnostics_and_portable_onboarding_flow(cx: &mut Te
         window.press("escape", cx);
         assert!(window.try_find("portable-onboarding-banner").is_some());
 
-        // Clicking the onboarding banner opens Settings directly.
+        // Clicking the onboarding banner opens Settings scrolled straight to Portable App Roots
+        // so the root add button is immediately visible inside the viewport without manual scroll.
         window.click("portable-onboarding-banner", cx);
+        window.render_frame(cx);
         assert!(window.try_find("settings-modal-card").is_some());
-
-        // Scroll down to Language section, switch to ZhCn then EnUs, verify live updates.
-        window.scroll(
-            "settings-scroll-body",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-360.0))),
-            cx,
+        let scroll_bounds = window
+            .try_find("settings-scroll-body")
+            .expect("settings-scroll-body")
+            .bounds();
+        let add_root_bounds = window
+            .try_find("settings-add-root")
+            .expect("settings-add-root")
+            .bounds();
+        assert!(
+            add_root_bounds.bottom() <= scroll_bounds.bottom() + px(4.0)
+                && add_root_bounds.top() >= scroll_bounds.top() - px(4.0),
+            "onboarding banner must scroll Portable App Roots into view: add_root={add_root_bounds:?}, scroll={scroll_bounds:?}"
         );
+
+        // Language section sits immediately above Portable App Roots; verify switching ZhCn -> EnUs.
         window.click("lang-zh", cx);
         assert_eq!(
             launcher.read(cx).resolved_language(),
@@ -956,17 +971,50 @@ fn language_switching_about_diagnostics_and_portable_onboarding_flow(cx: &mut Te
             sling_core::UiLanguage::EnUs
         );
 
-        // Switch to About & Diagnostics tab and exercise Open Data, Open Logs, Copy Diagnostics.
+        // Switch to About & Diagnostics tab at default 16px: all 3 action buttons are immediately
+        // visible without scrolling.
         window.click("settings-tab-about", cx);
         assert!(window.try_find("settings-about-body").is_some());
         window.click("settings-open-data-dir", cx);
         window.click("settings-open-logs-dir", cx);
         window.click("settings-copy-diagnostics", cx);
+
+        // At max 22px font size, all 3 Settings tabs remain present and clickable without clipping.
+        launcher.update(cx, |l, cx| l.set_font_size_px(22, window, cx));
+        window.render_frame(cx);
+        let card_bounds = window
+            .try_find("settings-modal-card")
+            .expect("settings-modal-card")
+            .bounds();
+        for tab_id in ["settings-tab-general", "settings-tab-ai", "settings-tab-about"] {
+            let tab_bounds = window.try_find(tab_id).expect(tab_id).bounds();
+            assert!(
+                tab_bounds.right() <= card_bounds.right(),
+                "{tab_id} overflowed modal card at 22px: tab={tab_bounds:?}, card={card_bounds:?}"
+            );
+        }
+        window.click("settings-tab-general", cx);
         window.render_frame(cx);
     })
     .unwrap();
 
     cx.run_until_parked();
+
+    // Opening Explorer folders temporarily suspends always-on-top so Explorer surfaces in front;
+    // closing Settings restores always-on-top automatically.
+    assert!(
+        topmost_events.lock().unwrap().contains(&false),
+        "opening data/logs folder must temporarily lower always-on-top"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-close-btn", cx);
+    })
+    .unwrap();
+    assert_eq!(
+        topmost_events.lock().unwrap().last().copied(),
+        Some(true),
+        "closing Settings must restore always-on-top"
+    );
 
     assert_eq!(
         *lang_events.lock().unwrap(),

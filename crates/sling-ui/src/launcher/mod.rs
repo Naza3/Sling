@@ -122,6 +122,7 @@ pub struct SlingLauncher {
     callbacks: LauncherCallbacks,
     is_scanning: bool,
     native_dialog_count: usize,
+    topmost_suspended_for_external: bool,
     suppress_blur_until: Option<Instant>,
     config_dirty: bool,
     has_portable_roots: bool,
@@ -211,18 +212,21 @@ impl SlingLauncher {
         });
 
         let blur_sub = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
-                this.cancel_hotkey_recording(cx);
+            if window.is_window_active() {
+                if this.topmost_suspended_for_external {
+                    this.topmost_suspended_for_external = false;
+                    if this.always_on_top && this.native_dialog_count == 0 {
+                        (this.callbacks.on_always_on_top_change)(true);
+                    }
+                }
+                return;
             }
+            this.cancel_hotkey_recording(cx);
             let blur_suppressed = this.native_dialog_count > 0
                 || this
                     .suppress_blur_until
                     .is_some_and(|until| Instant::now() < until);
-            if !window.is_window_active()
-                && this.metadata_editor.is_none()
-                && this.settings_modal.is_none()
-                && !blur_suppressed
-            {
+            if this.metadata_editor.is_none() && this.settings_modal.is_none() && !blur_suppressed {
                 this.show_actions = false;
                 this.actions_anchor = None;
                 this.dismiss_or_quit(cx);
@@ -258,6 +262,7 @@ impl SlingLauncher {
             callbacks,
             is_scanning: true,
             native_dialog_count: 0,
+            topmost_suspended_for_external: false,
             suppress_blur_until: None,
             config_dirty: false,
             has_portable_roots,

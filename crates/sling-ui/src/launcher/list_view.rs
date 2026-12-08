@@ -256,7 +256,7 @@ impl SlingLauncher {
             .cursor_pointer()
             .hover(move |st| st.bg(hover_bg))
             .on_click(cx.listener(|this, _, window, cx| {
-                this.open_settings(window, cx);
+                this.open_settings_at_roots(window, cx);
             }))
             .child(
                 h_flex()

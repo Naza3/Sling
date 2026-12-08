@@ -79,14 +79,15 @@ impl SlingLauncher {
         };
 
         let save_key = Arc::clone(&self.callbacks.save_ai_key);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move { (save_key)(&raw_key) })
                 .await;
-            let _ = this.update(cx, |view, cx| match res {
+            let _ = this.update_in(cx, |view, window, cx| match res {
                 Ok(()) => {
                     view.has_ai_key = true;
+                    view.sync_ai_key_placeholder(window, cx);
                     view.status_toast =
                         Some((strings(view.lang).toast_ai_saved_with_key.into(), true));
                     cx.notify();
@@ -104,16 +105,17 @@ impl SlingLauncher {
         .detach();
     }
 
-    pub fn clear_ai_api_key(&mut self, cx: &mut Context<Self>) {
+    pub fn clear_ai_api_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let save_key = Arc::clone(&self.callbacks.save_ai_key);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move { (save_key)("") })
                 .await;
-            let _ = this.update(cx, |view, cx| match res {
+            let _ = this.update_in(cx, |view, window, cx| match res {
                 Ok(()) => {
                     view.has_ai_key = false;
+                    view.sync_ai_key_placeholder(window, cx);
                     view.status_toast =
                         Some((strings(view.lang).toast_ai_key_cleared.into(), true));
                     cx.notify();
@@ -152,7 +154,7 @@ impl SlingLauncher {
         let engine = Arc::clone(&self.engine);
         let save_key = Arc::clone(&self.callbacks.save_ai_key);
         let load_key = Arc::clone(&self.callbacks.load_ai_key);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
@@ -168,12 +170,13 @@ impl SlingLauncher {
                     Ok::<_, sling_core::SlingError>((saved_new_key, res))
                 })
                 .await;
-            let _ = this.update(cx, |view, cx| {
+            let _ = this.update_in(cx, |view, window, cx| {
                 view.ai_running = false;
                 match outcome {
                     Ok((saved_new_key, (report, snap))) => {
                         if saved_new_key {
                             view.has_ai_key = true;
+                            view.sync_ai_key_placeholder(window, cx);
                         }
                         view.apply_snapshot(snap, cx);
                         view.status_toast = Some(match report.partial_error {

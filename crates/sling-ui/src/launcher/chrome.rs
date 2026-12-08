@@ -248,7 +248,7 @@ impl SlingLauncher {
                     .gap(s(5.0))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings(window, cx);
+                        this.open_settings_at_roots(window, cx);
                     }))
                     .child(
                         div()

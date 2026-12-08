@@ -150,18 +150,26 @@ pub fn render_settings_modal(
                     h_flex()
                         .justify_between()
                         .items_center()
+                        .gap(s(8.0))
                         .flex_none()
                         .child(
                             h_flex()
+                                .flex_1()
+                                .min_w_0()
                                 .items_center()
                                 .gap(s(8.0))
                                 .child(
-                                    Icon::new(IconName::Settings)
-                                        .size(s(15.0))
-                                        .text_color(p.accent_text),
+                                    div().flex_none().child(
+                                        Icon::new(IconName::Settings)
+                                            .size(s(15.0))
+                                            .text_color(p.accent_text),
+                                    ),
                                 )
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_size(s(13.5))
                                         .font_semibold()
                                         .text_color(p.text_primary)
@@ -170,8 +178,9 @@ pub fn render_settings_modal(
                         )
                         .child(
                             h_flex()
+                                .flex_none()
                                 .items_center()
-                                .gap(s(6.0))
+                                .gap(s(4.0))
                                 .child(settings_tab_btn(
                                     "settings-tab-general",
                                     t.settings_tab_general,

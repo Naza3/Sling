@@ -1,6 +1,6 @@
 use gpui_kit::{
     Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled,
+    StatefulInteractiveElement, Styled, TestSupportExt as _,
     assets::IconName,
     component::{Icon, Sizable as _, StyledExt as _, h_flex, input::Input, v_flex},
     div,
@@ -178,6 +178,7 @@ pub(super) fn render_portable_roots_section(
                 .child(
                     h_flex()
                         .id("settings-add-root")
+                        .test_support()
                         .h(s(28.0))
                         .px(s(10.0))
                         .gap(s(4.0))

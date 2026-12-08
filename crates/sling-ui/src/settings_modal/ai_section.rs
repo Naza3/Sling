@@ -193,8 +193,8 @@ pub(super) fn render_ai_section(
                             .cursor_pointer()
                             .text_size(s(10.5))
                             .text_color(p.danger)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.clear_ai_api_key(cx);
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.clear_ai_api_key(window, cx);
                             }))
                             .child(t.ai_clear_key),
                     )

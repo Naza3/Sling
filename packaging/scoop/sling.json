@@ -1,0 +1,35 @@
+{
+    "version": "0.1.0",
+    "description": "Lightweight, high-performance Windows app & portable-package launcher built with Rust + GPUI",
+    "homepage": "https://github.com/Naza3/Sling",
+    "license": "MIT OR Apache-2.0",
+    "notes": [
+        "Sling runs in Self-Portable mode inside Scoop; config, database, icons, and logs live in persisted data/.",
+        "Default global hotkey: Alt+Space (press Ctrl+, inside Sling to customize)."
+    ],
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/Naza3/Sling/releases/download/v0.1.0/sling-v0.1.0-windows-x64-portable.zip",
+            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+    },
+    "bin": "sling.exe",
+    "shortcuts": [
+        [
+            "sling.exe",
+            "Sling"
+        ]
+    ],
+    "persist": "data",
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/Naza3/Sling/releases/download/v$version/sling-v$version-windows-x64-portable.zip"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS.txt"
+        }
+    }
+}

@@ -91,6 +91,17 @@ jobs:
           $sums | Set-Content -Path (Join-Path $dist "SHA256SUMS.txt") -Encoding ascii
           Get-Content (Join-Path $dist "SHA256SUMS.txt")
 
+          $ver = $tag.TrimStart("v")
+          $portHash = (Get-FileHash -Algorithm SHA256 $portZip).Hash.ToLowerInvariant()
+          $repo = "${{ github.repository }}"
+          $scoop = Get-Content "packaging/scoop/sling.json" -Raw | ConvertFrom-Json
+          $scoop.version = $ver
+          $scoop.homepage = "https://github.com/$repo"
+          $scoop.architecture.'64bit'.url = "https://github.com/$repo/releases/download/$tag/sling-$tag-windows-x64-portable.zip"
+          $scoop.architecture.'64bit'.hash = $portHash
+          $scoop.autoupdate.architecture.'64bit'.url = "https://github.com/$repo/releases/download/v`$version/sling-v`$version-windows-x64-portable.zip"
+          $scoop | ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path $dist "sling.json") -Encoding utf8
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -99,4 +110,5 @@ jobs:
           files: |
             dist/sling-*-windows-x64.zip
             dist/sling-*-windows-x64-portable.zip
+            dist/sling.json
             dist/SHA256SUMS.txt

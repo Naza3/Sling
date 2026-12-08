@@ -282,4 +282,34 @@ mod tests {
         assert!(names.contains(&"lazygit (Scoop)"));
         assert!(names.contains(&"rg (Scoop)"));
     }
+
+    #[test]
+    fn repo_scoop_manifest_is_valid_and_matches_crate_version() {
+        let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("packaging")
+            .join("scoop")
+            .join("sling.json");
+        let raw = fs::read_to_string(&manifest_path).expect("read packaging/scoop/sling.json");
+        let json: Value = serde_json::from_str(&raw).expect("valid Scoop JSON manifest");
+
+        assert_eq!(
+            json.get("version").and_then(Value::as_str),
+            Some(env!("CARGO_PKG_VERSION")),
+            "Scoop manifest version must match Cargo workspace version"
+        );
+        assert_eq!(json.get("bin").and_then(Value::as_str), Some("sling.exe"));
+        assert_eq!(json.get("persist").and_then(Value::as_str), Some("data"));
+        assert_eq!(
+            json.get("license").and_then(Value::as_str),
+            Some("MIT OR Apache-2.0")
+        );
+        assert!(
+            json.pointer("/architecture/64bit/url")
+                .and_then(Value::as_str)
+                .is_some_and(|u| u.ends_with("-windows-x64-portable.zip")),
+            "Scoop manifest must point to the self-portable Windows x64 archive"
+        );
+    }
 }

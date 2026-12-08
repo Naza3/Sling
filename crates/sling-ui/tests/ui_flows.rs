@@ -1093,3 +1093,81 @@ fn language_switching_about_diagnostics_and_portable_onboarding_flow(cx: &mut Te
     })
     .unwrap();
 }
+
+struct DemoWebProvider;
+impl sling_core::ResultProvider for DemoWebProvider {
+    fn name(&self) -> &'static str {
+        "demo-web"
+    }
+
+    fn query(&self, input: &str) -> Vec<sling_core::ProviderResult> {
+        let Some(term) = input.trim().strip_prefix("gh ").map(str::trim) else {
+            return Vec::new();
+        };
+        if term.is_empty() {
+            return Vec::new();
+        }
+        let url = format!("https://github.com/search?q={term}");
+        vec![sling_core::ProviderResult {
+            id: "web::github".into(),
+            title: format!("Search GitHub for \"{term}\""),
+            subtitle: url.clone(),
+            copy_text: Some(url),
+        }]
+    }
+}
+
+#[gpui_kit::test]
+fn registered_custom_result_provider_renders_live_card_and_copies_on_enter(
+    cx: &mut TestAppContext,
+) {
+    let (_tmp, engine) = setup_engine();
+    engine.register_provider(Arc::new(DemoWebProvider));
+
+    let executor = Arc::new(RecordingExecutor::default());
+    let callbacks = LauncherCallbacks {
+        system_locale: "en-US".to_string(),
+        ..LauncherCallbacks::default()
+    };
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        callbacks,
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.input("gh sling", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("provider-card-web::github").is_some(),
+            "custom ResultProvider card must render in live list"
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            launcher.read(cx).status_toast_text(),
+            Some("Copied provider result: https://github.com/search?q=sling")
+        );
+    })
+    .unwrap();
+
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("https://github.com/search?q=sling")
+    );
+    assert!(
+        executor.launched.lock().unwrap().is_empty(),
+        "confirming a provider card must not launch an underlying app"
+    );
+
+    // Unregistering immediately removes the live card on next frame.
+    assert!(engine.unregister_provider("demo-web"));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("provider-card-web::github").is_none());
+    })
+    .unwrap();
+}

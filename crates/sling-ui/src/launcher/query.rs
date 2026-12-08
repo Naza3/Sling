@@ -1,10 +1,14 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use gpui_kit::{App, Context};
-use sling_core::{AppId, SourceKind, ViewMode};
+use sling_core::{AppId, SourceKind, UiLanguage, ViewMode};
+use sling_engine::{IndexSnapshot, SlingEngine};
 
 use super::{ListRow, MAX_RENDERED_ITEMS, SlingLauncher};
 use crate::{
     grid_view::group_grid_items,
-    i18n::strings,
+    i18n::{format_root_summary, strings},
     model::{ActionEntry, FilterTab, UiItem, actions_for},
 };
 
@@ -206,4 +210,55 @@ impl SlingLauncher {
     pub fn status_toast_text(&self) -> Option<&str> {
         self.status_toast.as_ref().map(|(msg, _)| msg.as_ref())
     }
+
+    pub fn apply_snapshot(&mut self, snapshot: Arc<IndexSnapshot>, cx: &mut Context<Self>) {
+        let cfg = self.engine.config();
+        let (items, id_to_idx) = project_items(&snapshot, &self.engine, self.lang);
+        self.items = items;
+        self.id_to_idx = id_to_idx;
+        self.snapshot = snapshot;
+        self.has_portable_roots = !cfg.portable_roots.is_empty();
+        self.portable_root_label = format_root_summary(&cfg, self.lang);
+        self.is_scanning = false;
+        cx.notify();
+    }
+
+    pub fn refresh_icons(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for indexed in &self.snapshot.entries {
+            if let Some(&idx) = self.id_to_idx.get(&indexed.entry.id)
+                && self.items[idx].icon_path.is_none()
+                && let Some(path) = self.engine.memory_cached_icon_path(&indexed.entry)
+            {
+                self.items[idx].icon_path = Some(path);
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn set_scanning(&mut self, scanning: bool, cx: &mut Context<Self>) {
+        self.is_scanning = scanning;
+        cx.notify();
+    }
+}
+
+pub(super) fn project_items(
+    snapshot: &IndexSnapshot,
+    engine: &SlingEngine,
+    lang: UiLanguage,
+) -> (Vec<UiItem>, HashMap<AppId, usize>) {
+    let items: Vec<UiItem> = snapshot
+        .entries
+        .iter()
+        .map(|app| UiItem::from_indexed(app, engine, lang))
+        .collect();
+    let id_to_idx = items
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| (item.id.clone(), idx))
+        .collect();
+    (items, id_to_idx)
 }

@@ -350,6 +350,17 @@ impl SlingLauncher {
             cx.notify();
             return;
         }
+        if let Some(first) = self.engine.query_custom_providers(&q).into_iter().next() {
+            let payload = first.copy_text.unwrap_or(first.title);
+            cx.write_to_clipboard(ClipboardItem::new_string(payload.clone()));
+            let msg = match self.lang {
+                UiLanguage::ZhCn => format!("已复制扩展结果: {payload}"),
+                UiLanguage::EnUs => format!("Copied provider result: {payload}"),
+            };
+            self.status_toast = Some((msg.into(), true));
+            cx.notify();
+            return;
+        }
         self.run_action_kind(AppActionKind::Open, window, cx);
     }
 

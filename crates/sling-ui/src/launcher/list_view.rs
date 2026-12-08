@@ -1,20 +1,18 @@
 use gpui_kit::{
-    ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _,
+    Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _,
     assets::IconName,
     component::{Icon, StyledExt as _, h_flex, scroll::Scrollbar, v_flex},
     div,
     prelude::FluentBuilder as _,
 };
 
-use sling_core::UiLanguage;
-
 use super::{ListRow, SlingLauncher};
 use crate::{
     i18n::strings,
     model::{AppActionKind, FilterTab},
     theme::{Palette, s},
-    widgets::{app_icon_view, app_squircle, highlighted_label, kbd_cap, source_badge},
+    widgets::{app_icon_view, highlighted_label, kbd_cap, source_badge},
 };
 
 impl SlingLauncher {
@@ -29,6 +27,9 @@ impl SlingLauncher {
     ) -> impl IntoElement + use<> {
         let t = strings(self.lang);
         let lang = self.lang;
+        let provider_results = self.engine.query_custom_providers(query);
+        let has_top_card = calc_result.is_some() || !provider_results.is_empty();
+        let has_calc = calc_result.is_some();
         let show_onboarding = !self.has_portable_roots
             && !self.is_scanning
             && query.trim().is_empty()
@@ -62,7 +63,10 @@ impl SlingLauncher {
                             .when_some(calc_result.clone(), |this, ans| {
                                 this.child(self.render_calc_card(query, &ans, p, cx))
                             })
-                            .when(rows.is_empty() && calc_result.is_none(), |this| {
+                            .children(provider_results.into_iter().enumerate().map(|(ix, res)| {
+                                self.render_provider_card(res, ix == 0 && !has_calc, p, cx)
+                            }))
+                            .when(rows.is_empty() && !has_top_card, |this| {
                                 this.child(
                                     v_flex()
                                         .py(s(54.0))
@@ -109,8 +113,7 @@ impl SlingLauncher {
                                         matched_indices,
                                     } => {
                                         let item = &self.items[item_idx];
-                                        let selected =
-                                            selectable_idx == sel_idx && calc_result.is_none();
+                                        let selected = selectable_idx == sel_idx && !has_top_card;
                                         let hover_bg = p.row_hover_bg;
                                         let title_color = if selected {
                                             p.text_primary
@@ -293,71 +296,5 @@ impl SlingLauncher {
                     .text_color(p.accent_text)
                     .child(t.onboarding_banner_cta),
             )
-    }
-
-    pub(super) fn render_calc_card(
-        &self,
-        expr: &str,
-        ans: &str,
-        p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let t = strings(self.lang);
-        let ans_owned = ans.to_string();
-        h_flex()
-            .id("calc-card")
-            .test_support()
-            .w_full()
-            .mb(s(6.0))
-            .px(s(12.0))
-            .py(s(10.0))
-            .rounded(s(10.0))
-            .bg(p.accent_soft)
-            .border_1()
-            .border_color(p.accent_border)
-            .items_center()
-            .justify_between()
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(ans_owned.clone()));
-                this.status_toast = Some((
-                    match this.lang {
-                        UiLanguage::ZhCn => format!("已复制计算结果: {ans_owned}"),
-                        UiLanguage::EnUs => format!("Copied result: {ans_owned}"),
-                    }
-                    .into(),
-                    true,
-                ));
-                cx.notify();
-            }))
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(s(10.0))
-                    .child(app_squircle(
-                        IconName::Calculator,
-                        (0x6366F1FF, 0x8B5CF6FF),
-                        s(32.0),
-                        s(16.0),
-                        s(8.0),
-                    ))
-                    .child(
-                        v_flex()
-                            .child(
-                                div()
-                                    .text_size(s(10.5))
-                                    .text_color(p.accent_text)
-                                    .child(format!("{} · {expr}", t.calc_header_prefix)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(s(18.0))
-                                    .font_semibold()
-                                    .text_color(p.text_primary)
-                                    .child(format!("= {ans}")),
-                            ),
-                    ),
-            )
-            .child(kbd_cap(t.calc_copy_kbd, p))
     }
 }

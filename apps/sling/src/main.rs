@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod runtime;
+mod shell_loop;
 
 use std::sync::{Arc, Mutex};
 
@@ -11,15 +12,11 @@ use gpui_kit::{
 };
 use raw_window_handle::HasWindowHandle;
 use sling_core::{
-    AppExecutor, JsonHttpClient, LauncherLayoutMode, ResidencyMode, SecretStore as _, SlingConfig,
-    StorageMode, StoragePaths, ThemePreference, init_file_logger, install_panic_hook, log_error,
-    log_info, log_warn,
+    AppExecutor, JsonHttpClient, SecretStore as _, StorageMode, StoragePaths, ThemePreference,
+    init_file_logger, install_panic_hook, log_error, log_info, log_warn,
 };
 use sling_engine::{EngineVolumeMount, SlingEngine};
-use sling_ui::{
-    BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH, LauncherCallbacks, SlingAssets, SlingLauncher,
-    compact_bar_logical_height, gpui_backdrop,
-};
+use sling_ui::{LauncherCallbacks, SlingAssets, SlingLauncher, gpui_backdrop};
 use sling_win::{
     DpapiSecretStore, NativeWindowHandle, ShellCommand, SingleInstanceGuard, WinHttpClient,
     WinShellHost, WindowsPlatform, detect_system_locale, enumerate_drive_volumes,
@@ -27,21 +24,9 @@ use sling_win::{
 };
 
 use runtime::{AsyncFlag, AsyncSignalQueue, spawn_icon_warmup};
+use shell_loop::{initial_logical_size, spawn_shell_command_loop};
 
 const AI_API_KEY_SECRET_NAME: &str = "ai_api_key";
-
-fn initial_logical_size(cfg: &SlingConfig) -> (f32, f32, f32) {
-    let scale = cfg.ui_scale();
-    let w = BASE_WINDOW_WIDTH * scale;
-    let full_h = BASE_WINDOW_HEIGHT * scale;
-    let h = match cfg.layout_mode {
-        LauncherLayoutMode::Standard => full_h,
-        LauncherLayoutMode::Compact => {
-            compact_bar_logical_height(cfg.font_size_px, cfg.ui_scale_percent)
-        }
-    };
-    (w, h, full_h)
-}
 
 fn main() {
     // 1. Single-instance guard: if Sling is already running, wake it and exit immediately.
@@ -305,103 +290,15 @@ fn main() {
             .detach();
 
             // 4. Event-driven shell command loop (zero idle polling).
-            let shell_queue_rx = Arc::clone(&shell_queue);
-            let hwnd_for_shell = Arc::clone(&native_hwnd_slot);
-            let rescan_from_shell = Arc::clone(&rescan_for_app);
-            let engine_from_shell = Arc::clone(&engine_for_app);
-            let weak_view_shell = view.downgrade();
-
-            cx.spawn(async move |cx| {
-                loop {
-                    let cmd = shell_queue_rx.next().await;
-                    let native = hwnd_for_shell.lock().ok().and_then(|g| *g);
-                    match cmd {
-                        ShellCommand::ToggleWindow => {
-                            if let Some(hwnd) = native {
-                                if hwnd.is_visible() {
-                                    if engine_from_shell.config().residency_mode
-                                        == ResidencyMode::OnDemand
-                                    {
-                                        let _ = engine_from_shell.flush_config();
-                                        cx.update(|cx| cx.quit());
-                                        return;
-                                    }
-                                    hwnd.hide();
-                                } else {
-                                    let cfg = engine_from_shell.config();
-                                    show_launcher_window(
-                                        hwnd,
-                                        &cfg,
-                                        RevealIntent::Default,
-                                        window_handle,
-                                        &weak_view_shell,
-                                        cx,
-                                    );
-                                }
-                            }
-                        }
-                        ShellCommand::ShowWindow => {
-                            if let Some(hwnd) = native {
-                                let cfg = engine_from_shell.config();
-                                show_launcher_window(
-                                    hwnd,
-                                    &cfg,
-                                    RevealIntent::Default,
-                                    window_handle,
-                                    &weak_view_shell,
-                                    cx,
-                                );
-                            }
-                        }
-                        ShellCommand::ToggleGrid => {
-                            if let Some(hwnd) = native {
-                                let cfg = engine_from_shell.config();
-                                show_launcher_window(
-                                    hwnd,
-                                    &cfg,
-                                    RevealIntent::ToggleGrid,
-                                    window_handle,
-                                    &weak_view_shell,
-                                    cx,
-                                );
-                            }
-                        }
-                        ShellCommand::OpenSettings => {
-                            if let Some(hwnd) = native {
-                                let cfg = engine_from_shell.config();
-                                show_launcher_window(
-                                    hwnd,
-                                    &cfg,
-                                    RevealIntent::OpenSettings,
-                                    window_handle,
-                                    &weak_view_shell,
-                                    cx,
-                                );
-                            }
-                        }
-                        ShellCommand::Rescan => {
-                            rescan_from_shell.trigger();
-                        }
-                        ShellCommand::ToggleAutostart => {
-                            let eng = Arc::clone(&engine_from_shell);
-                            cx.background_executor()
-                                .spawn(async move {
-                                    let next = !is_autostart_enabled();
-                                    if set_autostart_enabled(next).is_ok() {
-                                        let _ = eng.update_config(|c| c.launch_at_startup = next);
-                                    }
-                                })
-                                .detach();
-                        }
-                        ShellCommand::Quit => {
-                            let _ = engine_from_shell.flush_config();
-                            cx.update(|cx| cx.quit());
-                            return;
-                        }
-                    }
-                }
-            })
-            .detach();
+            spawn_shell_command_loop(
+                Arc::clone(&shell_queue),
+                Arc::clone(&native_hwnd_slot),
+                Arc::clone(&rescan_for_app),
+                Arc::clone(&engine_for_app),
+                window_handle,
+                view.downgrade(),
+                cx,
+            );
 
             // 5. Event-driven background reconciliation + icon warm-up (zero idle polling).
             let engine_bg = Arc::clone(&engine_for_app);
@@ -452,61 +349,4 @@ fn main() {
             })
             .detach();
         });
-}
-
-#[derive(Clone, Copy)]
-enum RevealIntent {
-    Default,
-    ToggleGrid,
-    OpenSettings,
-}
-
-fn show_launcher_window(
-    hwnd: NativeWindowHandle,
-    cfg: &SlingConfig,
-    intent: RevealIntent,
-    window_handle: gpui_kit::AnyWindowHandle,
-    weak_view: &gpui_kit::WeakEntity<SlingLauncher>,
-    cx: &mut gpui_kit::AsyncApp,
-) {
-    let was_visible = hwnd.is_visible();
-    let mut target_geom = initial_logical_size(cfg);
-    // Step 1: Prepare UI state while still hidden so no stale query or 58px->548px jump flashes.
-    let _ = window_handle.update(cx, |_, window, cx| {
-        if let Some(view) = weak_view.upgrade() {
-            view.update(cx, |launcher, cx| {
-                if !was_visible || matches!(intent, RevealIntent::Default) {
-                    launcher.prepare_for_show(window, cx);
-                }
-                match intent {
-                    RevealIntent::Default => {}
-                    RevealIntent::ToggleGrid => {
-                        if was_visible {
-                            launcher.toggle_view_mode(window, cx);
-                        } else {
-                            launcher.enter_grid_mode(window, cx);
-                        }
-                    }
-                    RevealIntent::OpenSettings => {
-                        launcher.open_settings(window, cx);
-                    }
-                }
-                let geom = launcher.target_window_geometry(cx);
-                launcher.mark_window_size_synced(geom.0, geom.1);
-                target_geom = geom;
-            });
-        }
-    });
-
-    // Step 2: Position, size, and reveal OUTSIDE `&mut App` borrow so `WM_SIZE` / `WM_DPICHANGED`
-    // cleanly invoke `window.bounds_changed(cx)` before the first visible frame paints.
-    let (w, h, full_h) = target_geom;
-    let dark = cfg.theme != ThemePreference::Light;
-    let _ = hwnd.apply_backdrop(cfg.backdrop, dark);
-    hwnd.position_and_size_on_cursor_monitor(w, h, full_h, cfg.always_on_top);
-    hwnd.show_and_focus(cfg.always_on_top);
-    // Re-apply DWM/Win10 backdrop and app icon after ShowWindow so `--background` cold-start
-    // windows reliably get Win10 blur and crisp Task Manager / Taskbar icon handles on reveal.
-    let _ = hwnd.apply_backdrop(cfg.backdrop, dark);
-    hwnd.apply_app_icon();
 }

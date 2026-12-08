@@ -108,3 +108,13 @@ Sling 定位为 AI 长期持续开发的 Windows 原生启动器。为在高频�
 - **打通自定义 `ResultProvider` 端到端实机渲染链路（`P1-1`）**：将 `SlingEngine::query_custom_providers` 接入 `sling-ui`（`launcher/list_view.rs`、`launcher/provider_cards.rs`、`launcher/actions.rs`），使动态注册的自定义 Provider 在列表顶部即时呈现交互卡片（`provider-card-<id>`），支持点击与回车复制 `copy_text` 并弹出双语提示，同时在 `ui_flows.rs` 补齐注册/渲染/回车复制/卸载端到端无头测试。
 - **零分配不可变 Provider 快照与卸载接口（`P2-1`）**：将 `SlingEngine::providers` 由 `RwLock<Vec<...>>` 升级为 `RwLock<Arc<[Arc<dyn ResultProvider>]>>`（击键查询仅单次 `Arc::clone` 零堆分配），并补齐 `unregister_provider(&self, name: &str) -> bool`。
 - **关键文件模块化安全余量（`P2-2`）**：将 `apply_snapshot` / `refresh_icons` / `set_scanning` / `project_items` 迁入 `launcher/query.rs`，将 `render_calc_card` / `render_provider_card` 抽入 `launcher/provider_cards.rs`，将 `launcher/mod.rs` 从 449 行压降至 `400` 行，全工作区所有生产文件均稳居 `<= 450` 行。
+
+---
+
+## 11. 材质切换与全局键盘输入焦点硬化（`V2.5.1`）专项审计成果
+
+针对 `Win32 -> gpui-fast-windows -> gpui-fast -> gpui-component -> sling-ui` 全链路深度审查，根治了 **6 类主输入框打字无字符与弹窗快捷键失灵根因**，自动化测试套件扩充至 **121 项全通过 / 0 失败**（`core` 16、`portable` 16、`search` 14、`win` 38、`engine` 16、`ui` 7 单元 + 14 无头 GPUI 集成测试）：
+
+- **Win32 材质无震荡切换与 OS 键盘焦点守卫（`sling-win::window_ctrl/{backdrop,frame,focus}.rs`）**：Win11 22H2+ 下 `Acrylic`/`Mica`/`MicaAlt`/`Solid` 互切仅更新纯 DWM 属性，不再触发冗余 `SetWindowLongW` / `SWP_FRAMECHANGED` / `WM_SETICON` / WCA 调用，且显窗后跳过 Win11 冗余补刷；新增 `ensure_keyboard_focus`（针对 `gpui-fast-windows` 点击不调用 `SetFocus` 的特性，在材质/尺寸变更后强制守卫 `GetFocus() == hwnd`）与 `focus_if_visible`（含管理员前景进程 UIPI 兜底），并将全部材质/置顶/焦点回调脱离 `&mut App` 借用执行且按版本号合并（`backdrop_gen`/`topmost_gen`/`focus_gen`）。
+- **UI 单一焦点权威与三道自愈防线（`sling-ui::launcher/focus_ops.rs`）**：移除 `sling-root` 的 `.track_focus` 焦点黑洞，将 `modal_focus_handle` 收口至设置/元数据弹窗卡片（确保「关于」页与热键录制态 `Esc`/`Ctrl+,` 永不失效），顶栏升级为 Windows 原生 `WindowControlArea::Drag`，弹窗/遮罩/搜索栏统一用 `on_any_mouse_down` 拦截全鼠标按键，并通过 `cx.on_focus_lost`、`cx.on_blur(&search_input)`、`observe_window_activation` 以及卸载取消/外部拖入回调统一收敛至 `reconcile_focus`。
+- **端到端焦点回归矩阵**：在 `ui_flows.rs` 新增 3 组无头 GPUI 回归测试（5 材质连切合并 + 滑块禁用 + `About`/`AI` 快捷键；顶栏/计算器/插件卡/列表/检视器/网格/右键/中键/悬空与野焦点自愈；热键录制、元数据弹窗与取消卸载焦点回收）及 `sling-win` 材质帧转换单测。

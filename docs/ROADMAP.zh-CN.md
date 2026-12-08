@@ -75,7 +75,10 @@
 - [x] **M5.8 — 全工作区零模块化告警与实时可插拔 `ResultProvider` 注册表（`V2.5`）**：
   - 彻底消化全工作区剩余全部 `> 450` 行生产文件模块化软告警，按职责拆分 `sling-portable/src/pe/{mod,rsrc}.rs`、`sling-win/src/uninstall/registry.rs`、`sling-engine/src/store/{mod,overrides}.rs`、`sling-engine/src/config_ops.rs`、`sling-ui/src/launcher/{keybindings,window_ops,hotkey_ops,provider_cards}.rs` 与 `apps/sling/src/shell_loop.rs`，实现 **0 告警**。
   - 在 `SlingEngine` 中实现零分配不可变快照 `Arc<[Arc<dyn ResultProvider>]>` 注册表（`register_provider` / `unregister_provider` / `provider_names` / `query_providers` / `query_custom_providers`），并端到端打通至 `sling-ui` 顶部交互卡片（点击/回车复制 `copy_text` 与双语提示），与 `docs/EXTENDING.zh-CN.md` 完全对齐且通过无头 GPUI 集成测试验证。
+- [x] **M5.9 — 单一焦点权威架构与 Win32 材质/键盘焦点硬化（`V2.5.1`）**：
+  - 根治在设置中切换材质后概率触发主输入框无法输入字符以及点击顶栏/卡片/空白/右键/切 Tab 引起的全量焦点失效问题：移除 `sling-root` 的 `.track_focus` 焦点黑洞，建立集中式 `FocusDomain` 状态机（`sling-ui/src/launcher/focus_ops.rs`）与 `cx.on_focus_lost` / `cx.on_blur` / `observe_window_activation` 三道自愈防线，将顶栏升级为 Windows 原生 `WindowControlArea::Drag`，并在弹窗/遮罩/搜索包装层用 `on_any_mouse_down` 拦截全部鼠标按键。
+  - 硬化 `sling-win::window_ctrl`（`backdrop.rs`、`frame.rs`、`focus.rs`）：Win11 22H2+ 下在 `Acrylic`/`Mica`/`MicaAlt`/`Solid` 间切换零 `SetWindowLongW` / `SWP_FRAMECHANGED` / `WM_SETICON` / WCA 震荡；材质、置顶与焦点回调统一脱离 `&mut App` 借用并按版本号合并；通过 `ensure_keyboard_focus` 与 `focus_if_visible`（含管理员前景窗口 UIPI 兜底）强制守卫 `GetFocus() == hwnd`。
 
 ### Milestone 5 自动化验收汇总
 - `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（**0 条模块化软告警**、Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、`cargo fmt`、`clippy -D warnings` 全绿）。
-- `cargo test --workspace`：**117 项全通过 / 0 失败**（`core` 16、`portable` 16、`search` 14、`win` 37、`engine` 16、`ui` 7 单元 + 11 无头 GPUI 集成测试）。
+- `cargo test --workspace`：**121 项全通过 / 0 失败**（`core` 16、`portable` 16、`search` 14、`win` 38、`engine` 16、`ui` 7 单元 + 14 无头 GPUI 集成测试）。

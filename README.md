@@ -82,13 +82,17 @@ Sling automatically detects its storage mode at startup:
 
 Pass `--background` to launch pre-warmed and hidden in the system tray (used automatically by the optional Launch-at-Startup setting).
 
-### Installing via Scoop
+### Installing via Scoop or WinGet
 
-Each GitHub Release publishes a ready-to-install Scoop manifest (`sling.json`, templated from [`packaging/scoop/sling.json`](./packaging/scoop/sling.json)) that installs the self-portable build and persists `data/` across upgrades:
+Each GitHub Release publishes ready-to-use manifests stamped with real version numbers and SHA256 checksums:
 
-```powershell
-scoop install https://github.com/<owner>/Sling/releases/latest/download/sling.json
-```
+- **Scoop (Self-Portable + `persist: "data"`)** — templated from [`packaging/scoop/sling.json`](./packaging/scoop/sling.json):
+  ```powershell
+  scoop install https://github.com/<owner>/Sling/releases/latest/download/sling.json
+  ```
+- **WinGet (Portable ZIP -> `%LOCALAPPDATA%\Sling`)** — multi-file v1.10 manifests templated from [`packaging/winget/`](./packaging/winget/) targeting the standard archive so `winget upgrade` always preserves your settings and SQLite index.
+
+> **SmartScreen Notice**: Open-source release binaries are currently unsigned. On first launch Windows SmartScreen may show *"Windows protected your PC"*—verify the SHA256 against `SHA256SUMS.txt` on the Release page and choose **More info → Run anyway** (or build from source below).
 
 ---
 
@@ -97,6 +101,7 @@ scoop install https://github.com/<owner>/Sling/releases/latest/download/sling.js
 - **Zero Telemetry**: Sling sends zero analytics or background network requests.
 - **Offline-First AI Enrichment**: Common apps are categorized via a built-in zero-network catalog. Optional OpenAI-compatible HTTP enrichment (works with local Ollama / LM Studio or cloud endpoints) enforces a loopback-only lock by default, transmits only redacted `(idx, name, exe, pe_desc)` tuples (never local paths or aliases), and encrypts API keys using Windows DPAPI (`CryptProtectData`).
 - **Safe Uninstall / Recycle Bin**: Portable deletion (`SHFileOperationW(FO_DELETE, FOF_ALLOWUNDO)`) is strictly guarded to a single top-level app subfolder inside a configured portable root, resolves reparse points/junctions, and always displays the native Windows confirmation dialog.
+- **Automated Supply-Chain Auditing**: [`deny.toml`](./deny.toml) and [`.github/workflows/security.yml`](./.github/workflows/security.yml) continuously enforce RustSec advisories (`cargo-audit` + `cargo-deny`), SPDX license compliance (`MIT OR Apache-2.0` compatible), no wildcard deps, and crates.io-only sources across Windows `x64` and `ARM64` targets.
 
 ---
 
@@ -139,6 +144,7 @@ cargo test --workspace
 - [Requirements & Product Direction](./docs/REQUIREMENTS.md) ([中文](./docs/REQUIREMENTS.zh-CN.md))
 - [Development Roadmap](./docs/ROADMAP.md) ([中文](./docs/ROADMAP.zh-CN.md))
 - [Code Review Protocol & Audit Log](./docs/REVIEW.md) ([中文](./docs/REVIEW.zh-CN.md))
+- [Extending Sling (`ResultProvider` Guide)](./docs/EXTENDING.md) ([中文](./docs/EXTENDING.zh-CN.md))
 - [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security Policy](./SECURITY.md)
 
 ---

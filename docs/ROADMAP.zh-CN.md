@@ -63,10 +63,15 @@
   - 主启动器窗口切换为标准浮窗形态 **`WS_EX_TOOLWINDOW`**（首次显示前在隐藏态经 `NativeWindowHandle::apply_tool_window_style` 清除 `WS_EX_APPWINDOW` 并启用 `WS_EX_TOOLWINDOW`），呼出/启动均不再出现在任务栏且不污染 `Alt+Tab`，与 PowerToys Run / Flow Launcher / Listary / uTools 保持一致体验。
 - [x] **M5.6 — 面向真实用户的开源就绪：滚动日志诊断、双语界面、关于页与 Scoop 分发（`V2.3`）**：
   - 新增纯 Rust 有界滚动文件日志（`<data>/logs/sling.log`，单文件上限 `512 KiB` + `.1` 备份）、全局 `std::panic::set_hook` 崩溃记录与脱敏诊断摘要格式化（`sling-core::diagnostics`），替换 Release GUI 无控制台场景下静默丢失的 `eprintln!`。
-  - 新增实时热切换中英双语界面（`跟随系统 / 简体中文 / English`）：在 `SlingConfig` 新增 `LanguagePreference`，通过 `sling-win::locale`（`GetUserDefaultLocaleName`）自动探测 Windows 系统语言，配合零外部依赖编译期强类型 `sling-ui::i18n` 词表实时同步主界面、设置弹窗及原生系统托盘菜单（`WinShellHost::set_language`）。
+  - 新增实时热切换中英双语界面（`跟随系统 / 简体中文 / English`）：在 `SlingConfig` 新增 `LanguagePreference`，通过 `sling-win::locale`（优先 `GetUserPreferredUILanguages`，回退 `GetUserDefaultLocaleName`）自动探测 Windows 系统显示语言，配合零外部依赖编译期强类型 `sling-ui::i18n` 词表实时同步主界面、设置弹窗及原生系统托盘菜单（`WinShellHost::set_language`）。
   - 在设置页新增「关于与诊断」（`SettingsTab::About`），展示版本、`gpui-fast` 后端、协议、存储模式与路径，并提供后台线程「打开数据目录 / 打开日志目录」及一键「复制脱敏诊断信息」；空便携根目录首次运行时在列表顶部展示可点击的便携目录引导条（`portable-onboarding-banner`）。
   - 新增标准 Scoop 分发清单 `packaging/scoop/sling.json`（`persist: "data"` 升级无损保留配置与索引），并在 `.github/workflows/release.yml` 自动生成填充真实版本与 SHA256 的 `dist/sling.json`。
+- [x] **M5.7 — 供应链合规审计、WinGet 分发、完整双语收口与社区扩展指南（`V2.4`）**：
+  - 新增 `deny.toml`（覆盖 Windows `x64`/`ARM64` 依赖树的 RustSec 漏洞、兼容 `MIT OR Apache-2.0` 的 SPDX 协议白名单、`wildcards = "deny"` 与仅限 crates.io 源策略）及 `.github/workflows/security.yml`（PR、Push 与每周定时执行 `cargo-deny` + `cargo-audit`）。
+  - 新增 WinGet v1.10 便携多文件清单（`packaging/winget/Sling.Sling*.yaml`，指向标准版 ZIP 以确保 `winget upgrade` 保留 `%LOCALAPPDATA%\Sling`），并在 `.github/workflows/release.yml` 自动填装版本、发布日期与 SHA256 随 Release 发布，配套版本一致性单测。
+  - 升级 `UninstallOutcome` 为结构化 `UninstallKind`，将 Scoop 卸载确认终端提示改为跨代码页纯 ASCII，并在 `sling-ui::i18n::commands` 补齐全部内置系统命令与卸载 Toast 的中英双语映射（英文模式零中文残留）。
+  - 将接近 600 行红线的 `crates/sling-win/src/shell_host/`（`mod.rs` + `tray.rs`）与 `crates/sling-ui/src/settings_modal/`（`mod.rs` + `footer.rs`）拆解至 450 行软目标以内，并发布双语 `ResultProvider` 扩展开发指南（`docs/EXTENDING.md` / `docs/EXTENDING.zh-CN.md`）。
 
 ### Milestone 5 自动化验收汇总
 - `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、文件模块化红线、`cargo fmt`、`clippy -D warnings` 全绿）。
-- `cargo test --workspace`：**113 项全通过 / 0 失败**（`core` 15、`portable` 16、`search` 14、`win` 37、`engine` 15、`ui` 6 单元 + 10 无头 GPUI 集成测试）。
+- `cargo test --workspace`：**115 项全通过 / 0 失败**（`core` 16、`portable` 16、`search` 14、`win` 37、`engine` 15、`ui` 7 单元 + 10 无头 GPUI 集成测试）。

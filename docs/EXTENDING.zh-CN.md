@@ -1,0 +1,91 @@
+# 使用自定义 `ResultProvider` 扩展 Sling
+
+> English version: [EXTENDING.md](./EXTENDING.md)
+
+Sling 坚持轻量克制的核心定位，同时通过 [`ResultProvider`](../crates/sling-core/src/traits.rs) 提供清晰的纯 Rust 扩展边界，方便社区在不阻塞 UI 线程、不破坏单向架构 DAG 的前提下扩展微工具（例如网页快捷搜索前缀、书签、剪贴板历史或 Everything 文件搜索）。
+
+---
+
+## 1. 扩展接口契约
+
+接口定义位于 `crates/sling-core/src/traits.rs`：
+
+```rust
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderResult {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub copy_text: Option<String>,
+}
+
+pub trait ResultProvider: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn query(&self, input: &str) -> Vec<ProviderResult>;
+}
+```
+
+### 必须遵守的架构护栏
+1. **核心层保持纯 Rust**：位于 `crates/sling-engine/src/providers.rs`（或 `providers/` 子模块）的 Provider 严禁引入 `gpui*`、`windows*` 或 `winreg` 依赖。
+2. **击键 `< 2 ms` 延迟红线**：`ResultProvider::query(&self, input)` 会在每次击键时同步评估，内部**严禁**执行磁盘 I/O、SQLite 查询或网络请求；若需外部数据，请在后台预加载为不可变 `Arc<...>` 快照供内存只读检索。
+3. **Win32 能力严格隔离**：若执行动作涉及系统 API（如打开浏览器链接、查询 Everything IPC、读取系统剪贴板），请通过自定义 URI 协议（参考 `sling://cmd/*`）下沉至 `crates/sling-win` 的 `AppExecutor` 或平台 Trait 实现。
+4. **原生支持中英双语**：保持 Provider 的 `id` 稳定（如 `web::github`），并在 `crates/sling-ui/src/i18n/` 中统一提供中英文展示文案，避免底层 crate 向界面泄露单语硬编码文本。
+
+---
+
+## 2. 最小示例：网页快捷搜索前缀 Provider
+
+例如让输入 `gh rust gpui` 时即时返回 GitHub 搜索条目：
+
+```rust
+use sling_core::{ProviderResult, ResultProvider};
+
+#[derive(Clone, Debug, Default)]
+pub struct WebSearchProvider;
+
+impl ResultProvider for WebSearchProvider {
+    fn name(&self) -> &'static str {
+        "web-search"
+    }
+
+    fn query(&self, input: &str) -> Vec<ProviderResult> {
+        let trimmed = input.trim();
+        let Some(term) = trimmed.strip_prefix("gh ").map(str::trim) else {
+            return Vec::new();
+        };
+        if term.is_empty() {
+            return Vec::new();
+        }
+        let encoded = term.replace(' ', "+");
+        let url = format!("https://github.com/search?q={encoded}");
+        vec![ProviderResult {
+            id: "web::github".into(),
+            title: format!("Search GitHub for \"{term}\""),
+            subtitle: url.clone(),
+            copy_text: Some(url),
+        }]
+    }
+}
+```
+
+### 两种推荐集成模式
+
+| 模式 | 适用场景 | 仓库内参考实现 |
+| :--- | :--- | :--- |
+| **动态 `ResultProvider::query`** | 根据实时输入即时计算的结果（算式、前缀直达、单位换算） | `CalculatorProvider`（`crates/sling-engine/src/providers.rs`） |
+| **索引化 `SourceKind::Command` 目录** | 需要享受模糊/拼音搜索、Frecency 排序与右侧详情栏展示的命令 | `SystemCommandProvider::catalog_entries()`（`crates/sling-engine/src/providers.rs`） |
+
+---
+
+## 3. 接入与验收清单
+
+1. **实现 Provider**：在 `crates/sling-engine/src/providers.rs` 添加实现（若文件接近 450 行模块化软目标，请拆分为 `providers/` 子模块）。
+2. **补齐双语词条**：在 `crates/sling-ui/src/i18n/`（`mod.rs`、`zh.rs`、`en.rs` 或 `commands.rs`）中同步补充中文与英文文案。
+3. **补充纯核心单测**：在 `crates/sling-engine` 覆盖前缀边界、空输入与异常输入。
+4. **补充无头 UI 集成测试**：在 `crates/sling-ui/tests/ui_flows.rs` 验证键盘唤起、`Esc` 返回及中英双语切换表现。
+5. **通过完整护栏门禁**：提 PR 前在本地确认以下两条命令均以退出码 `0` 通过：
+
+```powershell
+pwsh -File scripts/check-guardrails.ps1
+cargo test --workspace
+```

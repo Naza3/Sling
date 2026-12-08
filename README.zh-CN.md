@@ -82,13 +82,17 @@ Sling 启动时自动探测存储位置：
 
 使用 `--background` 参数可无窗口静默预热到系统托盘（开启“开机自动启动”时默认使用此参数）。
 
-### 通过 Scoop 安装
+### 通过 Scoop 或 WinGet 安装
 
-每次 GitHub Release 都会基于 [`packaging/scoop/sling.json`](./packaging/scoop/sling.json) 自动生成带 SHA256 校验的 `sling.json`，以自身便携模式安装并在更新时持久化保留 `data/` 目录：
+每次 GitHub Release 都会自动生成填充真实版本与 SHA256 校验和的包管理器清单：
 
-```powershell
-scoop install https://github.com/<owner>/Sling/releases/latest/download/sling.json
-```
+- **Scoop（自身便携版 + `persist: "data"`）**：基于 [`packaging/scoop/sling.json`](./packaging/scoop/sling.json) 生成，升级时无损保留 `data/` 目录：
+  ```powershell
+  scoop install https://github.com/<owner>/Sling/releases/latest/download/sling.json
+  ```
+- **WinGet（便携 ZIP -> `%LOCALAPPDATA%\Sling`）**：基于 [`packaging/winget/`](./packaging/winget/) 多文件 v1.10 清单生成，指向标准版压缩包以确保 `winget upgrade` 升级时不覆盖配置与 SQLite 索引。
+
+> **SmartScreen 提示**：开源发版二进制暂未购买商业代码签名，首次运行可能弹出 Windows SmartScreen 提示。可先核对 Release 页面附带的 `SHA256SUMS.txt` 哈希值，再点击「更多信息 → 仍要运行」，或按下方步骤从源码本地编译。
 
 ---
 
@@ -97,6 +101,7 @@ scoop install https://github.com/<owner>/Sling/releases/latest/download/sling.js
 - **零遥测**：绝不上报任何使用数据，默认零后台联网。
 - **隐私优先 AI 富化**：内置离线常见软件功能词库（零联网生效）；可选 OpenAI 兼容 HTTP 富化（兼容本地 Ollama / LM Studio 与云端接口）默认启用本机回环地址强锁，仅发送脱敏四元组 `(idx, name, exe, pe_desc)`（绝不上传本地路径与别名），API 密钥通过 Windows DPAPI（`CryptProtectData`）加密落盘。
 - **安全卸载与回收站护栏**：便携软件删除通过 `SHFileOperationW(FO_DELETE, FOF_ALLOWUNDO)` 严格限定在已配置便携根目录下的单层应用子目录，校验符号链接/联接点边界并强制弹出 Windows 原生确认对话框。
+- **供应链安全与合规审计**：通过 [`deny.toml`](./deny.toml) 与 [`.github/workflows/security.yml`](./.github/workflows/security.yml) 持续运行 `cargo-deny` 与 `cargo-audit`，覆盖 Windows `x64`/`ARM64` 依赖树的 RustSec 漏洞、SPDX 开源协议白名单、通配符依赖禁令与 crates.io 源校验。
 
 ---
 
@@ -139,6 +144,7 @@ cargo test --workspace
 - [需求规格与产品定位](./docs/REQUIREMENTS.zh-CN.md)（[English](./docs/REQUIREMENTS.md)）
 - [分阶段研发路线图](./docs/ROADMAP.zh-CN.md)（[English](./docs/ROADMAP.md)）
 - [代码审查规范与审计日志](./docs/REVIEW.zh-CN.md)（[English](./docs/REVIEW.md)）
+- [扩展指南（自定义 `ResultProvider`）](./docs/EXTENDING.zh-CN.md)（[English](./docs/EXTENDING.md)）
 - [更新日志](./CHANGELOG.md) · [贡献指南](./CONTRIBUTING.md) · [安全政策](./SECURITY.md)
 
 ---

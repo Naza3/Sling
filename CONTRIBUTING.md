@@ -44,9 +44,14 @@ pwsh -File scripts/check-guardrails.ps1
 
 # 2. Runs all unit tests + headless gpui-fast UI integration tests
 cargo test --workspace
+
+# 3. Optional: Verify RustSec advisories, SPDX licenses, bans, and sources locally (enforced in CI)
+cargo deny check --locked
 ```
 
 For significant architectural or milestone changes, update both English and Chinese docs under `docs/` (`ARCHITECTURE`, `ROADMAP`, `REVIEW`).
+
+Want to add a new built-in command or micro-tool (e.g. web search prefix, bookmarks, Everything)? See the [Provider Extension Guide](./docs/EXTENDING.md) ([中文](./docs/EXTENDING.zh-CN.md)).
 
 ---
 

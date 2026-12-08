@@ -98,3 +98,13 @@ Sling 定位为 AI 长期持续开发的 Windows 原生启动器。为在高频�
 - **`deny.toml` 传递依赖未维护作用域校准（`P0-2`）**：在 `[advisories]` 显式配置 `unmaintained = "workspace"`（并在 `sling-core` 补充单测锁定），避免上游 `gpui-kit` 传递引入的 `instant 0.1.13` / `paste 1.0.15` 导致 `security.yml` 首跑误红，同时继续对全部漏洞、unsound 与工作区直接依赖严格阻断。
 - **`cargo-deny` 命令语法、Win32 卸载报错与无头 UI 真实双语断言（`P1-1`、`P1-2`、`P1-3`）**：修正 `CONTRIBUTING.md` 全局参数顺序（`cargo deny --locked check`）；将 `crates/sling-win/src/uninstall/{mod,portable}.rs` 剩余 8 处硬编码中文 `SlingError::Platform` 统一为英文诊断并补充单测；在 `ui_flows.rs` 新增英文模式下 `CMD_LOCK_ID` 元数据零汉字泄露及便携卸载英文 Toast 真实端到端断言。
 - **22px 设置底栏防挤压与扩展指南安全 URL 编码（`P2-1`、`P2-2`）**：为 `settings_modal/footer.rs` 右侧开关胶囊与完成按钮补齐 `.flex_none()` + `.whitespace_nowrap()`（并在 22px 无头测试中校验边界），并将 `docs/EXTENDING*.md` 示例升级为完整 RFC 3986 percent-encoding。
+
+---
+
+## 10. P3 零告警模块化与动态 `ResultProvider`（`V2.5`）专项审查成果
+
+针对 P3 批次提交（`7a824df..e11b2e2`）执行五层审查，确认全工作区 8 处模块化拆分行为 100% 等价（**0 条模块化告警**），并检出闭环修复 **1 项 P1 端到端断层与 2 项 P2 性能/余量项**，自动化测试套件扩充至 **117 项全通过 / 0 失败**（`core` 16、`portable` 16、`search` 14、`win` 37、`engine` 16、`ui` 7 单元 + 11 无头 GPUI 集成测试）：
+
+- **打通自定义 `ResultProvider` 端到端实机渲染链路（`P1-1`）**：将 `SlingEngine::query_custom_providers` 接入 `sling-ui`（`launcher/list_view.rs`、`launcher/provider_cards.rs`、`launcher/actions.rs`），使动态注册的自定义 Provider 在列表顶部即时呈现交互卡片（`provider-card-<id>`），支持点击与回车复制 `copy_text` 并弹出双语提示，同时在 `ui_flows.rs` 补齐注册/渲染/回车复制/卸载端到端无头测试。
+- **零分配不可变 Provider 快照与卸载接口（`P2-1`）**：将 `SlingEngine::providers` 由 `RwLock<Vec<...>>` 升级为 `RwLock<Arc<[Arc<dyn ResultProvider>]>>`（击键查询仅单次 `Arc::clone` 零堆分配），并补齐 `unregister_provider(&self, name: &str) -> bool`。
+- **关键文件模块化安全余量（`P2-2`）**：将 `apply_snapshot` / `refresh_icons` / `set_scanning` / `project_items` 迁入 `launcher/query.rs`，将 `render_calc_card` / `render_provider_card` 抽入 `launcher/provider_cards.rs`，将 `launcher/mod.rs` 从 449 行压降至 `400` 行，全工作区所有生产文件均稳居 `<= 450` 行。

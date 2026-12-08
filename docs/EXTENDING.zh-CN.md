@@ -98,7 +98,8 @@ fn percent_encode_query(raw: &str) -> String {
 
 1. **实现并注册 Provider**：
    - 将纯 Rust Provider 实现放在 `crates/sling-engine/src/providers.rs`（或拆分为 `providers/` 子模块，保持所有生产文件 `<= 450` 行）。
-   - 启动时通过 `engine.register_provider(Arc::new(WebSearchProvider))` 注册（按 `ResultProvider::name()` 幂等去重/替换；可通过 `engine.provider_names()` 查看已注册列表，经 `engine.query_providers(query)` 统一调度）。
+   - 启动时通过 `engine.register_provider(Arc::new(WebSearchProvider))` 注册（按 `ResultProvider::name()` 幂等替换，支持 `engine.unregister_provider(name)` 动态卸载，读路径采用零堆分配 `Arc<[Arc<dyn ResultProvider>]>` 不可变切片快照）。
+   - 注册后的自定义 Provider 会自动经 `engine.query_custom_providers(query)` 渲染为列表顶部交互卡片（`provider-card-<id>`），点击或回车即可复制 `copy_text` 并弹出双语反馈提示。
 2. **补齐双语词条**：在 `crates/sling-ui/src/i18n/`（`mod.rs`、`zh.rs`、`en.rs` 或 `commands.rs`）中同步补充中文与英文文案。
 3. **补充纯核心单测**：在 `crates/sling-engine` 覆盖前缀边界、空输入与异常输入。
 4. **补充无头 UI 集成测试**：在 `crates/sling-ui/tests/ui_flows.rs` 验证键盘唤起、`Esc` 返回及中英双语切换表现。

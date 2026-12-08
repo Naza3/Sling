@@ -98,7 +98,8 @@ fn percent_encode_query(raw: &str) -> String {
 
 1. **Add & register the provider**:
    - Place pure-Rust provider logic in `crates/sling-engine/src/providers.rs` (or a submodule under `providers/` to keep every production file `<= 450` lines).
-   - Register it at startup via `engine.register_provider(Arc::new(WebSearchProvider))` (idempotent by `ResultProvider::name()`; inspect registered providers with `engine.provider_names()` and evaluate via `engine.query_providers(query)`).
+   - Register it at startup via `engine.register_provider(Arc::new(WebSearchProvider))` (idempotent by `ResultProvider::name()`, removable via `engine.unregister_provider(name)`, backed by a zero-allocation `Arc<[Arc<dyn ResultProvider>]>` snapshot).
+   - Custom providers automatically render as top-of-list interactive cards in `sling-ui` (`provider-card-<id>`) via `engine.query_custom_providers(query)`, where clicking or pressing `Enter` copies `copy_text` with a bilingual status toast.
 2. **Expose localized UI strings** in `crates/sling-ui/src/i18n/` (`mod.rs`, `zh.rs`, `en.rs`, or `commands.rs`)—never leak hardcoded single-language copy from lower crates into English/Chinese UI modes.
 3. **Add unit tests** inside `crates/sling-engine` covering prefix boundaries, empty input, and adversarial/malformed inputs.
 4. **Add a headless GPUI flow test** in `crates/sling-ui/tests/ui_flows.rs` verifying keyboard invocation, `Esc` dismissal, and both `ZhCn` / `EnUs` modes.

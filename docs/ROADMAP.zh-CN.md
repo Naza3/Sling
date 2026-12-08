@@ -72,10 +72,10 @@
   - 升级 `UninstallOutcome` 为结构化 `UninstallKind`，将 Scoop 卸载确认终端提示改为跨代码页纯 ASCII，并在 `sling-ui::i18n::commands` 补齐全部内置系统命令与卸载 Toast 的中英双语映射（英文模式零中文残留）。
   - 将接近 600 行红线的 `crates/sling-win/src/shell_host/`（`mod.rs` + `tray.rs`）与 `crates/sling-ui/src/settings_modal/`（`mod.rs` + `footer.rs`）拆解至 450 行软目标以内，并发布双语 `ResultProvider` 扩展开发指南（`docs/EXTENDING.md` / `docs/EXTENDING.zh-CN.md`）。
 
-- [x] **M5.8 — 全工作区零模块化告警与可插拔 `ResultProvider` 注册表（`V2.5`）**：
-  - 彻底消化全工作区剩余全部 `> 450` 行生产文件模块化软告警，按职责拆分 `sling-portable/src/pe/{mod,rsrc}.rs`、`sling-win/src/uninstall/registry.rs`、`sling-engine/src/store/{mod,overrides}.rs`、`sling-engine/src/config_ops.rs`、`sling-ui/src/launcher/{keybindings,window_ops,hotkey_ops}.rs` 与 `apps/sling/src/shell_loop.rs`，实现 **0 告警**。
-  - 在 `SlingEngine` 中将内置 Provider 升级为线程安全可插拔注册表（`register_provider(Arc<dyn ResultProvider>)`、`provider_names()` 与动态 `query_providers()` 调度），支持按名幂等替换并补充单测，与 `docs/EXTENDING.zh-CN.md` 完全对齐。
+- [x] **M5.8 — 全工作区零模块化告警与实时可插拔 `ResultProvider` 注册表（`V2.5`）**：
+  - 彻底消化全工作区剩余全部 `> 450` 行生产文件模块化软告警，按职责拆分 `sling-portable/src/pe/{mod,rsrc}.rs`、`sling-win/src/uninstall/registry.rs`、`sling-engine/src/store/{mod,overrides}.rs`、`sling-engine/src/config_ops.rs`、`sling-ui/src/launcher/{keybindings,window_ops,hotkey_ops,provider_cards}.rs` 与 `apps/sling/src/shell_loop.rs`，实现 **0 告警**。
+  - 在 `SlingEngine` 中实现零分配不可变快照 `Arc<[Arc<dyn ResultProvider>]>` 注册表（`register_provider` / `unregister_provider` / `provider_names` / `query_providers` / `query_custom_providers`），并端到端打通至 `sling-ui` 顶部交互卡片（点击/回车复制 `copy_text` 与双语提示），与 `docs/EXTENDING.zh-CN.md` 完全对齐且通过无头 GPUI 集成测试验证。
 
 ### Milestone 5 自动化验收汇总
 - `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（**0 条模块化软告警**、Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、`cargo fmt`、`clippy -D warnings` 全绿）。
-- `cargo test --workspace`：**116 项全通过 / 0 失败**（`core` 16、`portable` 16、`search` 14、`win` 37、`engine` 16、`ui` 7 单元 + 10 无头 GPUI 集成测试）。
+- `cargo test --workspace`：**117 项全通过 / 0 失败**（`core` 16、`portable` 16、`search` 14、`win` 37、`engine` 16、`ui` 7 单元 + 11 无头 GPUI 集成测试）。

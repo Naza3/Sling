@@ -72,10 +72,10 @@ Each milestone is independently buildable, testable (`cargo test --workspace`), 
   - Upgraded `UninstallOutcome` with structured `UninstallKind`, switched Scoop's `cmd.exe` confirmation prompt to locale-safe pure ASCII, and localized all built-in system command metadata and uninstall toasts (`sling-ui::i18n::commands`) with zero Chinese leakage in English mode.
   - Refactored `crates/sling-win/src/shell_host/` (`mod.rs` + `tray.rs`) and `crates/sling-ui/src/settings_modal/` (`mod.rs` + `footer.rs`) well below the 450-line modularity target, and published the bilingual `ResultProvider` contributor guide (`docs/EXTENDING.md` / `docs/EXTENDING.zh-CN.md`).
 
-- [x] **M5.8 — Zero-Warning Workspace Modularity & Pluggable `ResultProvider` Registry (`V2.5`)**:
-  - Eliminated **all** remaining production modularity warnings (`> 450` lines) across the entire 7-crate workspace by extracting cohesive submodules: `sling-portable/src/pe/{mod,rsrc}.rs`, `sling-win/src/uninstall/registry.rs`, `sling-engine/src/store/{mod,overrides}.rs`, `sling-engine/src/config_ops.rs`, `sling-ui/src/launcher/{keybindings,window_ops,hotkey_ops}.rs`, and `apps/sling/src/shell_loop.rs`.
-  - Upgraded `SlingEngine` with a thread-safe `ResultProvider` registry (`register_provider(Arc<dyn ResultProvider>)`, `provider_names()`, and dynamic `query_providers` dispatch) with idempotent name replacement and unit tests, aligned with `docs/EXTENDING.md`.
+- [x] **M5.8 — Zero-Warning Workspace Modularity & Live Pluggable `ResultProvider` Registry (`V2.5`)**:
+  - Eliminated **all** remaining production modularity warnings (`> 450` lines) across the entire 7-crate workspace by extracting cohesive submodules: `sling-portable/src/pe/{mod,rsrc}.rs`, `sling-win/src/uninstall/registry.rs`, `sling-engine/src/store/{mod,overrides}.rs`, `sling-engine/src/config_ops.rs`, `sling-ui/src/launcher/{keybindings,window_ops,hotkey_ops,provider_cards}.rs`, and `apps/sling/src/shell_loop.rs`.
+  - Upgraded `SlingEngine` with a zero-allocation COW `Arc<[Arc<dyn ResultProvider>]>` registry (`register_provider`, `unregister_provider`, `provider_names`, `query_providers`, `query_custom_providers`) wired end-to-end into live `sling-ui` top cards with click/Enter clipboard copy, aligned with `docs/EXTENDING.md` and verified via headless GPUI integration tests.
 
 ### Milestone 5 Automated Verification Summary
 - `pwsh -File scripts/check-guardrails.ps1`: **ALL SLING GUARDRAILS PASSED** (**0 modularity warnings**, Workspace DAG, `unsafe` isolated to `sling-win` with `undocumented_unsafe_blocks = "deny"`, `cargo fmt`, `clippy -D warnings`).
-- `cargo test --workspace`: **116 passed / 0 failed** (`core` 16, `portable` 16, `search` 14, `win` 37, `engine` 16, `ui` 7 unit + 10 headless GPUI integration tests).
+- `cargo test --workspace`: **117 passed / 0 failed** (`core` 16, `portable` 16, `search` 14, `win` 37, `engine` 16, `ui` 7 unit + 11 headless GPUI integration tests).

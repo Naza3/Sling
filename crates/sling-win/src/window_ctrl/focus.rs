@@ -3,8 +3,8 @@ use std::mem::size_of;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-    SendInput, SetActiveWindow, SetFocus, VK_MENU,
+    GetAsyncKeyState, GetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_KEYUP, SendInput, SetActiveWindow, SetFocus, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId,
@@ -73,33 +73,40 @@ pub(super) fn focus_visible_window(hwnd: HWND) -> bool {
             }
 
             // Fallback when the previous foreground window is elevated (UIPI rejects thread attach):
-            // unlock the foreground lock with a balanced Alt press around `SetForegroundWindow` so
-            // the key-up lands on our frameless launcher rather than opening the prior app's menu.
+            // unlock the foreground lock with a balanced Alt press around `SetForegroundWindow`,
+            // skipping synthetic key injection if the user is already physically holding Alt
+            // (e.g. during an `Alt+Space` global hotkey summon).
             if GetForegroundWindow() != hwnd {
-                let alt_down = [INPUT {
-                    r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 {
-                        ki: KEYBDINPUT {
-                            wVk: VK_MENU,
-                            dwFlags: KEYBD_EVENT_FLAGS(0),
-                            ..Default::default()
+                let alt_physically_held = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
+                if alt_physically_held {
+                    let _ = BringWindowToTop(hwnd);
+                    let _ = SetForegroundWindow(hwnd);
+                } else {
+                    let alt_down = [INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: VK_MENU,
+                                dwFlags: KEYBD_EVENT_FLAGS(0),
+                                ..Default::default()
+                            },
                         },
-                    },
-                }];
-                let alt_up = [INPUT {
-                    r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 {
-                        ki: KEYBDINPUT {
-                            wVk: VK_MENU,
-                            dwFlags: KEYEVENTF_KEYUP,
-                            ..Default::default()
+                    }];
+                    let alt_up = [INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: VK_MENU,
+                                dwFlags: KEYEVENTF_KEYUP,
+                                ..Default::default()
+                            },
                         },
-                    },
-                }];
-                let _ = SendInput(&alt_down, size_of::<INPUT>() as i32);
-                let _ = BringWindowToTop(hwnd);
-                let _ = SetForegroundWindow(hwnd);
-                let _ = SendInput(&alt_up, size_of::<INPUT>() as i32);
+                    }];
+                    let _ = SendInput(&alt_down, size_of::<INPUT>() as i32);
+                    let _ = BringWindowToTop(hwnd);
+                    let _ = SetForegroundWindow(hwnd);
+                    let _ = SendInput(&alt_up, size_of::<INPUT>() as i32);
+                }
             }
         }
 

@@ -439,6 +439,8 @@ mod tests {
                     icon_key: None,
                     score: None,
                     usb_relative: true,
+                    resolved_target: None,
+                    distinct_instance: false,
                 },
                 AppEntry {
                     id: AppId::portable("root1", "Everything/Everything64.exe"),
@@ -455,6 +457,8 @@ mod tests {
                     icon_key: None,
                     score: None,
                     usb_relative: true,
+                    resolved_target: None,
+                    distinct_instance: false,
                 },
             ])
         }
@@ -567,6 +571,8 @@ mod tests {
                     icon_key: None,
                     score: None,
                     usb_relative: true,
+                    resolved_target: None,
+                    distinct_instance: false,
                 },
                 AppEntry {
                     id: AppId::portable("root1", "CustomApp/hexpad64.exe"),
@@ -583,6 +589,8 @@ mod tests {
                     icon_key: None,
                     score: None,
                     usb_relative: true,
+                    resolved_target: None,
+                    distinct_instance: false,
                 },
             ])
         }
@@ -701,6 +709,8 @@ mod tests {
                     icon_key: None,
                     score: None,
                     usb_relative: true,
+                    resolved_target: None,
+                    distinct_instance: false,
                 })
                 .collect())
         }

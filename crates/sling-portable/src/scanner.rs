@@ -106,6 +106,8 @@ pub fn scan_portable_root(
                 icon_key: None,
                 score: Some(score.clone()),
                 usb_relative: root.volume_serial.is_some(),
+                resolved_target: None,
+                distinct_instance: false,
             };
             by_app_group.entry(group_key).or_default().push(Candidate {
                 entry,
@@ -294,6 +296,8 @@ fn build_entry(
         icon_key: None,
         score: Some(score),
         usb_relative: root.volume_serial.is_some(),
+        resolved_target: None,
+        distinct_instance: false,
     }
 }
 

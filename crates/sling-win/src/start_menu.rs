@@ -91,8 +91,9 @@ pub fn discover_start_menu() -> Vec<AppEntry> {
             if !is_launchable_target(&resolved.target_path) {
                 continue;
             }
-            let target_stem = resolved
-                .target_path
+            let squirrel_target = extract_squirrel_target(&resolved.target_path, &resolved.arguments);
+            let effective_target = squirrel_target.as_ref().unwrap_or(&resolved.target_path);
+            let target_stem = effective_target
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("");
@@ -117,19 +118,24 @@ pub fn discover_start_menu() -> Vec<AppEntry> {
                 aliases.push(target_stem.to_ascii_lowercase());
             }
 
-            // When a shortcut specifies launch arguments (e.g. Chrome PWAs, Electron profiles),
-            // launch the `.lnk` directly so Windows preserves its arguments and custom shortcut icon.
-            let launch_target = if resolved.has_arguments {
-                lnk_path.to_path_buf()
+            let has_arguments = !resolved.arguments.is_empty();
+            let distinct_instance = squirrel_target.is_none()
+                && is_distinct_shortcut(&resolved.target_path, &resolved.arguments);
+
+            // When a shortcut specifies launch arguments (e.g. Chrome PWAs, Electron/Squirrel
+            // launchers, custom profiles), launch the `.lnk` directly so Windows preserves its
+            // arguments and custom shortcut icon, while exposing `resolved_target` for dedup.
+            let (launch_target, resolved_target) = if has_arguments {
+                (lnk_path.to_path_buf(), Some(effective_target.clone()))
             } else {
-                resolved.target_path.clone()
+                (resolved.target_path.clone(), None)
             };
 
             entries.push(AppEntry {
                 id,
                 source: SourceKind::Installed,
                 name: name.to_string(),
-                subtitle: format!("Start Menu · {}", resolved.target_path.display()),
+                subtitle: format!("Start Menu · {}", effective_target.display()),
                 description,
                 target_path: launch_target,
                 working_dir,
@@ -140,6 +146,8 @@ pub fn discover_start_menu() -> Vec<AppEntry> {
                 icon_key: None,
                 score: None,
                 usb_relative: false,
+                resolved_target,
+                distinct_instance,
             });
         }
     }
@@ -176,7 +184,127 @@ struct ResolvedLink {
     target_path: PathBuf,
     working_dir: Option<PathBuf>,
     description: String,
-    has_arguments: bool,
+    arguments: String,
+}
+
+/// Identifies parameterized shortcuts that represent standalone apps/profiles/scripts (e.g.
+/// Chrome/Edge PWAs `--app-id=...`, custom browser profiles, `cmd /c`, `javaw -jar`) and must
+/// never be merged into their host executable.
+pub(crate) fn is_distinct_shortcut(target: &Path, args: &str) -> bool {
+    let stem = target
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(
+        stem.as_str(),
+        "chrome_proxy" | "msedge_proxy" | "brave_proxy"
+    ) {
+        return true;
+    }
+    let trimmed = args.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if matches!(
+        stem.as_str(),
+        "cmd"
+            | "powershell"
+            | "pwsh"
+            | "wscript"
+            | "cscript"
+            | "python"
+            | "pythonw"
+            | "java"
+            | "javaw"
+            | "node"
+            | "wt"
+            | "mshta"
+            | "rundll32"
+            | "mmc"
+            | "control"
+            | "explorer"
+    ) {
+        return true;
+    }
+    let lower = format!(" {} ", trimmed.to_ascii_lowercase());
+    [
+        "--app-id=",
+        "--app-id ",
+        "--app=",
+        "--app ",
+        "--profile-directory=",
+        "--profile-directory ",
+        "--user-data-dir=",
+        "--user-data-dir ",
+        " -profile ",
+        " --profile ",
+        " -p ",
+        "--new-window",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+/// Extracts the true application executable from Squirrel/Electron `Update.exe --processStart
+/// <App.exe>` shortcuts, resolving an existing `app-*` sibling when present on disk.
+pub(crate) fn extract_squirrel_target(target: &Path, args: &str) -> Option<PathBuf> {
+    let stem = target.file_stem().and_then(|s| s.to_str())?;
+    if !stem.eq_ignore_ascii_case("update") {
+        return None;
+    }
+    let lower = args.to_ascii_lowercase();
+    let idx = lower.find("--processstart")?;
+    let mut rest = args[idx + "--processstart".len()..].trim_start();
+    if let Some(after_eq) = rest.strip_prefix('=') {
+        rest = after_eq.trim_start();
+    }
+    let exe_token = if let Some(quoted) = rest.strip_prefix('"') {
+        quoted.split('"').next().unwrap_or("").trim()
+    } else {
+        rest.split_whitespace().next().unwrap_or("").trim()
+    };
+    if exe_token.is_empty() {
+        return None;
+    }
+    let exe_name = if exe_token.to_ascii_lowercase().ends_with(".exe") {
+        exe_token.to_string()
+    } else {
+        format!("{exe_token}.exe")
+    };
+    let parent = target.parent()?;
+    // Prefer the highest semantic `app-*` directory containing `<exe_name>` when Squirrel installed locally.
+    if let Ok(read_dir) = std::fs::read_dir(parent) {
+        let mut best: Option<(Vec<u64>, String, PathBuf)> = None;
+        for dir in read_dir.flatten() {
+            let dir_name = dir.file_name().to_string_lossy().into_owned();
+            if dir_name.to_ascii_lowercase().starts_with("app-") && dir.path().is_dir() {
+                let candidate = dir.path().join(&exe_name);
+                if candidate.is_file() {
+                    let ver = parse_squirrel_version(&dir_name);
+                    let is_newer = best.as_ref().is_none_or(|(prev_ver, prev_name, _)| {
+                        (&ver, dir_name.as_str()) > (prev_ver, prev_name.as_str())
+                    });
+                    if is_newer {
+                        best = Some((ver, dir_name, candidate));
+                    }
+                }
+            }
+        }
+        if let Some((_, _, found)) = best {
+            return Some(found);
+        }
+    }
+    Some(parent.join(exe_name))
+}
+
+fn parse_squirrel_version(dir_name: &str) -> Vec<u64> {
+    dir_name
+        .get(4..)
+        .unwrap_or("")
+        .split('.')
+        .map(|seg| seg.parse::<u64>().unwrap_or(0))
+        .collect()
 }
 
 fn resolve_lnk(lnk_path: &Path) -> Option<ResolvedLink> {
@@ -211,16 +339,17 @@ fn resolve_lnk(lnk_path: &Path) -> Option<ResolvedLink> {
             .unwrap_or_default();
 
         let mut args_buf = [0u16; 1024];
-        let has_arguments = link
+        let arguments = link
             .GetArguments(&mut args_buf)
             .ok()
-            .is_some_and(|_| !wide_to_string(&args_buf).is_empty());
+            .map(|_| wide_to_string(&args_buf))
+            .unwrap_or_default();
 
         Some(ResolvedLink {
             target_path: PathBuf::from(target_str),
             working_dir,
             description,
-            has_arguments,
+            arguments,
         })
     }
 }
@@ -265,5 +394,53 @@ mod tests {
         assert!(is_noise_shortcut("卸载软件"));
         assert!(is_noise_shortcut("App Documentation"));
         assert!(!is_noise_shortcut("Visual Studio Code"));
+    }
+
+    #[test]
+    fn detects_distinct_pwas_profiles_and_script_wrappers() {
+        assert!(is_distinct_shortcut(
+            Path::new(r"C:\Program Files\Google\Chrome\Application\chrome_proxy.exe"),
+            ""
+        ));
+        assert!(is_distinct_shortcut(
+            Path::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            r#"--profile-directory="Profile 2" --app-id=abc123"#
+        ));
+        assert!(is_distinct_shortcut(
+            Path::new(r"C:\Windows\System32\cmd.exe"),
+            "/k call vcvars64.bat"
+        ));
+        assert!(is_distinct_shortcut(
+            Path::new(r"C:\Program Files\Java\bin\javaw.exe"),
+            "-jar app.jar"
+        ));
+        // Plain browser or benign app flags are NOT distinct standalone instances.
+        assert!(!is_distinct_shortcut(
+            Path::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            ""
+        ));
+        assert!(!is_distinct_shortcut(
+            Path::new(r"C:\Program Files\Microsoft VS Code\Code.exe"),
+            "--disable-gpu"
+        ));
+    }
+
+    #[test]
+    fn extracts_squirrel_target_preferring_highest_semver_app_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let update_exe = tmp.path().join("Update.exe");
+        std::fs::write(&update_exe, b"").unwrap();
+        let old_dir = tmp.path().join("app-1.0.9");
+        let new_dir = tmp.path().join("app-1.0.10");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::create_dir_all(&new_dir).unwrap();
+        std::fs::write(old_dir.join("Discord.exe"), b"").unwrap();
+        let expected = new_dir.join("Discord.exe");
+        std::fs::write(&expected, b"").unwrap();
+
+        let extracted =
+            extract_squirrel_target(&update_exe, r#"--processStart "Discord.exe""#).unwrap();
+        assert_eq!(extracted, expected);
+        assert!(extract_squirrel_target(Path::new(r"C:\Apps\Code.exe"), "--foo").is_none());
     }
 }

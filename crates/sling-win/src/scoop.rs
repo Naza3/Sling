@@ -122,6 +122,8 @@ pub fn discover_scoop_in_root(scoop_root: &Path) -> Vec<AppEntry> {
                         icon_key: None,
                         score: None,
                         usb_relative: false,
+                        resolved_target: None,
+                        distinct_instance: false,
                     });
                     added_for_app = true;
                 }
@@ -167,6 +169,8 @@ pub fn discover_scoop_in_root(scoop_root: &Path) -> Vec<AppEntry> {
                         icon_key: None,
                         score: None,
                         usb_relative: false,
+                        resolved_target: None,
+                        distinct_instance: false,
                     });
                 }
             }
@@ -196,6 +200,7 @@ pub fn discover_scoop_in_root(scoop_root: &Path) -> Vec<AppEntry> {
                 continue;
             }
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(&lower);
+            let resolved_target = parse_scoop_shim_target(&path);
             entries.push(AppEntry {
                 id: AppId::new(format!("scoop::shim::{}", stem.to_ascii_lowercase())),
                 source: SourceKind::Scoop,
@@ -211,11 +216,40 @@ pub fn discover_scoop_in_root(scoop_root: &Path) -> Vec<AppEntry> {
                 icon_key: None,
                 score: None,
                 usb_relative: false,
+                resolved_target,
+                distinct_instance: false,
             });
         }
     }
 
     entries
+}
+
+/// Parses a sibling `<name>.shim` file (`path = "..."`) next to a Scoop shim `.exe` so engine
+/// deduplication can collapse shims against their real underlying executable.
+pub(crate) fn parse_scoop_shim_target(shim_exe_path: &Path) -> Option<PathBuf> {
+    let shim_file = shim_exe_path.with_extension("shim");
+    let raw = fs::read_to_string(&shim_file).ok()?;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let Some((key, val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("path") {
+            continue;
+        }
+        let cleaned = val.trim().trim_matches('"').trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        let candidate = PathBuf::from(cleaned);
+        return if candidate.is_absolute() {
+            Some(candidate)
+        } else {
+            shim_exe_path.parent().map(|p| p.join(candidate))
+        };
+    }
+    None
 }
 
 fn extract_bin_targets(val: &Value) -> Vec<String> {
@@ -273,7 +307,13 @@ mod tests {
         let shims = root.join("shims");
         fs::create_dir_all(&shims).unwrap();
         fs::write(shims.join("lazygit.exe"), b"").unwrap(); // duplicate of bin -> skipped
-        fs::write(shims.join("rg.exe"), b"").unwrap(); // unique shim -> discovered
+        let rg_shim_exe = shims.join("rg.exe");
+        fs::write(&rg_shim_exe, b"").unwrap(); // unique shim -> discovered
+        fs::write(
+            shims.join("rg.shim"),
+            "path = \"D:\\Tools\\ripgrep\\rg.exe\"\nargs = \n",
+        )
+        .unwrap();
 
         let found = discover_scoop_in_root(root);
         let names: Vec<&str> = found.iter().map(|e| e.name.as_str()).collect();
@@ -281,6 +321,11 @@ mod tests {
         assert!(names.contains(&"Everything"));
         assert!(names.contains(&"lazygit (Scoop)"));
         assert!(names.contains(&"rg (Scoop)"));
+        let rg = found.iter().find(|e| e.name == "rg (Scoop)").unwrap();
+        assert_eq!(
+            rg.resolved_target.as_deref(),
+            Some(Path::new(r"D:\Tools\ripgrep\rg.exe"))
+        );
     }
 
     #[test]

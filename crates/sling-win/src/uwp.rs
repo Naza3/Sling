@@ -63,6 +63,8 @@ pub fn discover_uwp_apps() -> Vec<AppEntry> {
                         icon_key: None,
                         score: None,
                         usb_relative: false,
+                        resolved_target: None,
+                        distinct_instance: false,
                     });
                 }
             }

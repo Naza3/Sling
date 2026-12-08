@@ -342,6 +342,8 @@ impl Store {
                         .as_deref()
                         .and_then(|raw| serde_json::from_str::<ScoreBreakdown>(raw).ok()),
                     usb_relative: usb_rel != 0,
+                    resolved_target: None,
+                    distinct_instance: false,
                 };
 
                 Ok(IndexedApp {
@@ -433,6 +435,8 @@ mod tests {
                 ..Default::default()
             }),
             usb_relative: true,
+            resolved_target: None,
+            distinct_instance: false,
         }
     }
 

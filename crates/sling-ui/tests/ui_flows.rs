@@ -40,6 +40,8 @@ impl AppDiscoverer for FixtureDiscoverer {
                 icon_key: None,
                 usb_relative: true,
                 score: None,
+                resolved_target: None,
+                distinct_instance: false,
             },
             AppEntry {
                 id: AppId::new("lnk::cloudmusic"),
@@ -56,6 +58,8 @@ impl AppDiscoverer for FixtureDiscoverer {
                 icon_key: None,
                 usb_relative: false,
                 score: None,
+                resolved_target: None,
+                distinct_instance: false,
             },
             AppEntry {
                 id: AppId::new("portable::usb::7-zip/7zfm.exe"),
@@ -72,6 +76,8 @@ impl AppDiscoverer for FixtureDiscoverer {
                 icon_key: None,
                 usb_relative: true,
                 score: None,
+                resolved_target: None,
+                distinct_instance: false,
             },
             AppEntry {
                 id: AppId::new("portable::usb::hexpad/hexpad64.exe"),
@@ -88,6 +94,8 @@ impl AppDiscoverer for FixtureDiscoverer {
                 icon_key: None,
                 usb_relative: true,
                 score: None,
+                resolved_target: None,
+                distinct_instance: false,
             },
         ])
     }

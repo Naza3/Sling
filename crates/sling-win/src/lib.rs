@@ -67,9 +67,10 @@ impl AppDiscoverer for WindowsPlatform {
 
     fn discover(&self) -> SlingResult<Vec<AppEntry>> {
         let mut entries = Vec::new();
-        let mut seen_targets: HashSet<String> = HashSet::new();
+        let mut seen_ids = HashSet::new();
 
-        // Priority order: Start Menu (.lnk) -> UWP/MSIX -> Scoop -> Registry App Paths
+        // Emit all platform sources without premature raw-path dropping so `sling-engine::dedup`
+        // can run policy-driven cross-source canonical deduplication & metadata fusion.
         let sources = [
             start_menu::discover_start_menu(),
             uwp::discover_uwp_apps(),
@@ -79,8 +80,7 @@ impl AppDiscoverer for WindowsPlatform {
 
         for batch in sources {
             for entry in batch {
-                let dedup_key = entry.target_path.to_string_lossy().to_ascii_lowercase();
-                if seen_targets.insert(dedup_key) {
+                if seen_ids.insert(entry.id.clone()) {
                     entries.push(entry);
                 }
             }

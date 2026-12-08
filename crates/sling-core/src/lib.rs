@@ -8,8 +8,8 @@ mod storage;
 mod traits;
 
 pub use config::{
-    AiConfig, BackdropStyle, LanguagePreference, LauncherLayoutMode, ResidencyMode, SlingConfig,
-    ThemePreference, UiLanguage,
+    AiConfig, BackdropStyle, DeduplicationPolicy, LanguagePreference, LauncherLayoutMode,
+    ResidencyMode, SlingConfig, ThemePreference, UiLanguage,
 };
 pub use diagnostics::{
     DiagnosticSummaryInput, MAX_LOG_BYTES, RollingFileLogger, format_diagnostic_summary,

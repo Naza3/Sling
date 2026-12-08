@@ -189,6 +189,47 @@ impl LauncherLayoutMode {
     }
 }
 
+/// Cross-source duplicate application collapsing policy.
+///
+/// Physical duplicates pointing to the same canonical executable are always merged; this policy
+/// controls how distinct copies of the same logical app (e.g. Start Menu installed vs. Portable
+/// package) are collapsed and which source wins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeduplicationPolicy {
+    /// Smart cross-source dedup preferring `Portable > Scoop > StartMenu > UWP > Registry`.
+    #[default]
+    PortableFirst,
+    /// Smart cross-source dedup preferring `StartMenu > UWP > Scoop > Portable > Registry`.
+    InstalledFirst,
+    /// Only merge entries targeting the exact same canonical executable file; keep separate
+    /// installed and portable copies side by side.
+    ExactPathOnly,
+}
+
+impl DeduplicationPolicy {
+    pub const ALL: [Self; 3] = [Self::PortableFirst, Self::InstalledFirst, Self::ExactPathOnly];
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::PortableFirst => "便携优先（推荐）",
+            Self::InstalledFirst => "安装版优先",
+            Self::ExactPathOnly => "仅同路径去重",
+        }
+    }
+
+    pub fn label(self, lang: UiLanguage) -> &'static str {
+        match lang {
+            UiLanguage::ZhCn => self.label_zh(),
+            UiLanguage::EnUs => match self {
+                Self::PortableFirst => "Portable First",
+                Self::InstalledFirst => "Installed First",
+                Self::ExactPathOnly => "Same Path Only",
+            },
+        }
+    }
+}
+
 /// Privacy-first AI enrichment configuration (API key is NEVER stored in plaintext config.toml).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -227,6 +268,7 @@ pub struct SlingConfig {
     pub always_on_top: bool,
     pub residency_mode: ResidencyMode,
     pub layout_mode: LauncherLayoutMode,
+    pub deduplication_policy: DeduplicationPolicy,
     pub default_view: ViewMode,
     pub show_inspector: bool,
     pub launch_at_startup: bool,
@@ -250,6 +292,7 @@ impl Default for SlingConfig {
             always_on_top: true,
             residency_mode: ResidencyMode::Tray,
             layout_mode: LauncherLayoutMode::Standard,
+            deduplication_policy: DeduplicationPolicy::PortableFirst,
             default_view: ViewMode::SearchList,
             show_inspector: true,
             launch_at_startup: false,
@@ -431,5 +474,27 @@ mod tests {
         assert_eq!(LanguagePreference::Auto.resolve(""), UiLanguage::EnUs);
         assert_eq!(LanguagePreference::ZhCn.resolve("en-US"), UiLanguage::ZhCn);
         assert_eq!(LanguagePreference::EnUs.resolve("zh-CN"), UiLanguage::EnUs);
+    }
+
+    #[test]
+    fn deduplication_policy_defaults_and_roundtrips_toml() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("legacy.toml");
+        fs::write(&cfg_path, "hotkey = \"Alt+Space\"\n").unwrap();
+        let legacy = SlingConfig::load_or_default(&cfg_path).unwrap();
+        assert_eq!(
+            legacy.deduplication_policy,
+            DeduplicationPolicy::PortableFirst
+        );
+
+        let mut cfg = legacy;
+        cfg.deduplication_policy = DeduplicationPolicy::InstalledFirst;
+        cfg.save(&cfg_path).unwrap();
+        assert_eq!(
+            SlingConfig::load_or_default(&cfg_path)
+                .unwrap()
+                .deduplication_policy,
+            DeduplicationPolicy::InstalledFirst
+        );
     }
 }

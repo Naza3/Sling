@@ -1,5 +1,5 @@
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -145,6 +145,21 @@ pub struct AppEntry {
     pub icon_key: Option<IconKey>,
     pub score: Option<ScoreBreakdown>,
     pub usb_relative: bool,
+    /// Optional resolved executable path used for cross-source deduplication when `target_path`
+    /// is a launcher wrapper (e.g. a parameterized `.lnk` or Scoop `.shim`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_target: Option<PathBuf>,
+    /// Marks a parameterized shortcut as a standalone instance (e.g. Chrome/Edge PWA
+    /// `--app-id=...`, custom browser profile, or script launcher) exempt from cross-entry merge.
+    #[serde(default)]
+    pub distinct_instance: bool,
+}
+
+impl AppEntry {
+    /// Returns the resolved underlying executable path when known, otherwise `target_path`.
+    pub fn effective_target_path(&self) -> &Path {
+        self.resolved_target.as_deref().unwrap_or(&self.target_path)
+    }
 }
 
 /// User-authored persistent overrides separated from automatic rescans.

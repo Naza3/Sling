@@ -439,6 +439,8 @@ mod tests {
                 icon_key: None,
                 score: None,
                 usb_relative: true,
+                resolved_target: None,
+                distinct_instance: false,
             },
             custom_name: None,
             custom_aliases: vec!["private-personal-alias".into()],

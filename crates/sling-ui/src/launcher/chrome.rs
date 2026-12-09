@@ -2,7 +2,7 @@ use gpui_kit::{
     App, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
     StatefulInteractiveElement, Styled, TestSupportExt as _, Window, WindowControlArea,
     assets::IconName,
-    component::{Icon, Sizable as _, h_flex, input::Input},
+    component::{Icon, Sizable as _, StyledExt as _, h_flex, input::Input},
     div,
     prelude::FluentBuilder as _,
 };
@@ -10,6 +10,7 @@ use sling_core::ViewMode;
 
 use super::SlingLauncher;
 use crate::{
+    i18n::strings,
     model::FilterTab,
     theme::{Palette, s},
 };
@@ -250,7 +251,7 @@ impl SlingLauncher {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.filter = tab;
                             this.selected_idx = 0;
-                            this.scroll_handle.scroll_to_item(0);
+                            this.reset_list_scroll();
                             this.reset_inspector_scroll();
                             this.sync_window_size(window, cx);
                             this.focus_search_input(window, cx);
@@ -326,5 +327,69 @@ impl SlingLauncher {
             } else {
                 p.text_muted
             }))
+    }
+
+    pub(super) fn render_portable_onboarding_banner(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = strings(self.lang);
+        let hover_bg = p.accent_border;
+        h_flex()
+            .id("portable-onboarding-banner")
+            .test_support()
+            .flex_none()
+            .mx(s(8.0))
+            .mt(s(7.0))
+            .px(s(10.0))
+            .py(s(6.0))
+            .gap(s(8.0))
+            .rounded(s(8.0))
+            .bg(p.accent_soft)
+            .border_1()
+            .border_color(p.accent_border)
+            .items_center()
+            .justify_between()
+            .cursor_pointer()
+            .hover(move |st| st.bg(hover_bg))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_settings_at_roots(window, cx);
+            }))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(s(7.0))
+                    .child(
+                        Icon::new(IconName::FolderPlus)
+                            .size(s(13.5))
+                            .text_color(p.accent_text),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(s(11.0))
+                            .text_color(p.text_secondary)
+                            .child(t.onboarding_banner_text),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(s(7.5))
+                    .py(s(2.0))
+                    .rounded(s(5.0))
+                    .bg(p.card_bg)
+                    .border_1()
+                    .border_color(p.accent_border)
+                    .text_size(s(10.0))
+                    .font_medium()
+                    .text_color(p.accent_text)
+                    .child(t.onboarding_banner_cta),
+            )
     }
 }

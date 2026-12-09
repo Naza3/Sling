@@ -94,7 +94,7 @@ impl SlingLauncher {
                             .test_support()
                             .size_full()
                             .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
+                            .track_scroll(&self.file_scroll_handle)
                             .px(s(8.0))
                             .py(s(8.0))
                             .gap(s(2.0))
@@ -150,7 +150,7 @@ impl SlingLauncher {
                                 )
                             })),
                     )
-                    .child(Scrollbar::vertical(&self.scroll_handle)),
+                    .child(Scrollbar::vertical(&self.file_scroll_handle)),
             )
     }
 }

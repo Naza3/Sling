@@ -46,6 +46,18 @@ pub use updater::{
 pub use volume::{enumerate_drive_volumes, volume_serial_for_path};
 pub use window_ctrl::NativeWindowHandle;
 
+/// Asks Windows to trim cold pages from the current process working set after sustained idle
+/// background residency, keeping private physical RAM lean without unloading active code.
+pub fn trim_process_working_set() {
+    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+
+    // SAFETY: Passing `usize::MAX` for both min and max is the documented Win32 idiom to request
+    // a one-shot working set trim on the current process handle.
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
 /// Isolated Windows platform backend implementing `sling-core` traits.
 #[derive(Clone, Debug, Default)]
 pub struct WindowsPlatform;
@@ -77,14 +89,20 @@ impl AppDiscoverer for WindowsPlatform {
         let mut entries = Vec::new();
         let mut seen_ids = HashSet::new();
 
-        // Emit all platform sources without premature raw-path dropping so `sling-engine::dedup`
-        // can run policy-driven cross-source canonical deduplication & metadata fusion.
-        let sources = [
-            start_menu::discover_start_menu(),
-            uwp::discover_uwp_apps(),
-            scoop::discover_scoop_apps(),
-            registry::discover_app_paths(),
-        ];
+        // Discover all 4 Windows sources concurrently via scoped OS threads (each COM-backed
+        // discoverer initializes its own STA apartment) while preserving deterministic merge order.
+        let sources = std::thread::scope(|scope| {
+            let sm = scope.spawn(start_menu::discover_start_menu);
+            let uwp = scope.spawn(uwp::discover_uwp_apps);
+            let scoop = scope.spawn(scoop::discover_scoop_apps);
+            let reg = registry::discover_app_paths();
+            [
+                sm.join().unwrap_or_default(),
+                uwp.join().unwrap_or_default(),
+                scoop.join().unwrap_or_default(),
+                reg,
+            ]
+        });
 
         for batch in sources {
             for entry in batch {

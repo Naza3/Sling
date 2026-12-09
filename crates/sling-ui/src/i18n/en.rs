@@ -113,8 +113,6 @@ pub const EN: Strings = Strings {
     app_residency_tray_hint: "Recommended: stays in System Tray for <15ms wake and tray menu access.",
     app_residency_silent_hint: "No tray icon; stays resident silently and wakes via global hotkey.",
     app_residency_ondemand_hint: "Zero background residency: exits immediately after launch or Esc.",
-    app_double_tap_heading: "Double-Tap Modifier Wake (Async Raw Input, zero overhead when Off)",
-    app_double_tap_hint: "Complements your global hotkey: double-tap Ctrl / Alt / Shift to toggle Sling; ignores Ctrl+C, long holds, and Ctrl+Click.",
     app_language_heading: "Interface Language (Live, including System Tray menu)",
     app_language_hint: "Auto detects your Windows display locale; or pin Simplified Chinese / English.",
     app_dedup_heading: "Duplicate App Deduplication (merges duplicates & keeps pins/history)",

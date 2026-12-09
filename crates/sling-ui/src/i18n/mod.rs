@@ -121,8 +121,6 @@ pub struct Strings {
     pub app_residency_tray_hint: &'static str,
     pub app_residency_silent_hint: &'static str,
     pub app_residency_ondemand_hint: &'static str,
-    pub app_double_tap_heading: &'static str,
-    pub app_double_tap_hint: &'static str,
     pub app_language_heading: &'static str,
     pub app_language_hint: &'static str,
     pub app_dedup_heading: &'static str,

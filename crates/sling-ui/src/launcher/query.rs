@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui_kit::{App, Context};
+use gpui_kit::{App, Context, ScrollStrategy};
 use sling_core::{AppId, SourceKind, UiLanguage, ViewMode};
 use sling_engine::{IndexSnapshot, SlingEngine, eval_quick_calc};
 
@@ -186,7 +186,7 @@ impl SlingLauncher {
             let cur = self.selected_idx.min(len - 1);
             let next = (cur as isize + delta).rem_euclid(len as isize) as usize;
             self.selected_idx = next;
-            self.scroll_handle.scroll_to_item(next + 1);
+            self.file_scroll_handle.scroll_to_item(next + 1);
             cx.notify();
             return;
         }
@@ -203,10 +203,16 @@ impl SlingLauncher {
                 let next = (cur as isize + delta).rem_euclid(len as isize) as usize;
                 self.selected_idx = next;
                 self.reset_inspector_scroll();
-                if next < p_len {
-                    self.scroll_handle.scroll_to_item(next);
+                let calc_offset = usize::from(eval_quick_calc(&q).is_some());
+                if next == 0 {
+                    self.list_scroll_handle
+                        .scroll_to_item(0, ScrollStrategy::Top);
+                } else if next < p_len {
+                    self.list_scroll_handle
+                        .scroll_to_item(calc_offset + next, ScrollStrategy::Nearest);
                 } else if let Some(&row_ix) = row_positions.get(next - p_len) {
-                    self.scroll_handle.scroll_to_item(p_len + row_ix);
+                    self.list_scroll_handle
+                        .scroll_to_item(calc_offset + p_len + row_ix, ScrollStrategy::Nearest);
                 }
             }
             ViewMode::CategoryGrid => {
@@ -236,10 +242,10 @@ impl SlingLauncher {
         let &idx = self.id_to_idx.get(id)?;
         let item = &self.items[idx];
         Some((
-            item.name.as_str(),
-            item.subtitle.as_str(),
-            item.description.as_str(),
-            item.category.as_str(),
+            item.name.as_ref(),
+            item.subtitle.as_ref(),
+            item.description.as_ref(),
+            item.category.as_ref(),
         ))
     }
 
@@ -253,11 +259,11 @@ impl SlingLauncher {
         let (items, id_to_idx) = project_items(&snapshot, &self.engine, self.lang);
         self.items = items;
         self.id_to_idx = id_to_idx;
+        self.requested_icons.clear();
         self.snapshot = snapshot;
         self.has_portable_roots = !cfg.portable_roots.is_empty();
         self.portable_root_label = format_root_summary(&cfg, self.lang);
         self.deduplication_policy = cfg.deduplication_policy;
-        self.double_tap_modifier = cfg.double_tap_modifier;
         self.is_scanning = false;
         cx.notify();
     }

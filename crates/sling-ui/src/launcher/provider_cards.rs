@@ -51,7 +51,6 @@ impl SlingLauncher {
                     return;
                 }
                 let executor = Arc::clone(&self.executor);
-                let title = res.title;
                 let spec = LaunchSpec {
                     target_path: PathBuf::from(&trimmed),
                     working_dir: None,
@@ -65,11 +64,6 @@ impl SlingLauncher {
                         .await;
                     let _ = this.update(cx, |view, cx| match outcome {
                         Ok(()) => {
-                            let msg = match view.lang {
-                                UiLanguage::ZhCn => format!("已在浏览器打开: {title}"),
-                                UiLanguage::EnUs => format!("Opened in browser: {title}"),
-                            };
-                            view.status_toast = Some((msg.into(), true));
                             view.dismiss_or_quit(cx);
                         }
                         Err(err) => {
@@ -95,7 +89,6 @@ impl SlingLauncher {
                     return;
                 }
                 let executor = Arc::clone(&self.executor);
-                let title = res.title;
                 let spec = LaunchSpec {
                     working_dir: path.parent().map(std::path::Path::to_path_buf),
                     target_path: path,
@@ -109,11 +102,6 @@ impl SlingLauncher {
                         .await;
                     let _ = this.update(cx, |view, cx| match outcome {
                         Ok(()) => {
-                            let msg = match view.lang {
-                                UiLanguage::ZhCn => format!("已打开: {title}"),
-                                UiLanguage::EnUs => format!("Opened: {title}"),
-                            };
-                            view.status_toast = Some((msg.into(), true));
                             view.dismiss_or_quit(cx);
                         }
                         Err(err) => {
@@ -162,9 +150,10 @@ impl SlingLauncher {
             .id("calc-card")
             .test_support()
             .w_full()
-            .mb(s(6.0))
+            .h(s(58.0))
+            .overflow_hidden()
             .px(s(12.0))
-            .py(s(10.0))
+            .py(s(8.0))
             .rounded(s(10.0))
             .bg(p.accent_soft)
             .border_1()
@@ -256,9 +245,10 @@ impl SlingLauncher {
             .id(card_id)
             .test_support()
             .w_full()
-            .mb(s(5.0))
+            .h(s(52.0))
+            .overflow_hidden()
             .px(s(12.0))
-            .py(s(9.0))
+            .py(s(8.0))
             .gap(s(10.0))
             .rounded(s(10.0))
             .bg(if is_selected {

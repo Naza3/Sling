@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{Context, Window};
-use sling_core::{AppId, DoubleTapModifier, UiLanguage, WebShortcutError, validate_web_shortcut};
+use sling_core::{AppId, UiLanguage, WebShortcutError, validate_web_shortcut};
 
 use super::SlingLauncher;
 use crate::{
@@ -24,7 +24,7 @@ impl SlingLauncher {
             .items
             .iter()
             .filter(|i| i.hidden)
-            .map(|i| (i.id.clone(), i.name.clone()))
+            .map(|i| (i.id.clone(), i.name.to_string()))
             .collect();
         let props = SettingsModalProps {
             config: &cfg,
@@ -43,7 +43,6 @@ impl SlingLauncher {
             backdrop: self.backdrop,
             window_opacity_percent: self.window_opacity_percent,
             residency_mode: self.residency_mode,
-            double_tap_modifier: self.double_tap_modifier,
             layout_mode: self.layout_mode,
             deduplication_policy: self.deduplication_policy,
             language_pref: self.language_pref,
@@ -55,31 +54,6 @@ impl SlingLauncher {
             has_update_badge: self.update_state.resolved_available(&cfg.update).is_some(),
         };
         render_settings_modal(modal, &self.modal_focus_handle, &props, p, cx)
-    }
-
-    pub fn double_tap_modifier(&self) -> DoubleTapModifier {
-        self.double_tap_modifier
-    }
-
-    /// Live-switches the optional double-tap modifier shortcut (`Off / Ctrl / Alt / Shift`),
-    /// persists to `config.toml`, and updates Win32 Raw Input registration immediately.
-    pub fn set_double_tap_modifier(&mut self, modifier: DoubleTapModifier, cx: &mut Context<Self>) {
-        if self.double_tap_modifier == modifier {
-            return;
-        }
-        self.double_tap_modifier = modifier;
-        (self.callbacks.on_double_tap_change)(modifier);
-        self.persist_config_change(|cfg| cfg.double_tap_modifier = modifier, cx);
-        let msg = match self.lang {
-            UiLanguage::ZhCn => {
-                format!("双击修饰键唤起已设为: {}", modifier.label(self.lang))
-            }
-            UiLanguage::EnUs => {
-                format!("Double-tap wake set to: {}", modifier.label(self.lang))
-            }
-        };
-        self.status_toast = Some((msg.into(), true));
-        cx.notify();
     }
 
     pub fn toggle_everything_enabled(&mut self, cx: &mut Context<Self>) {

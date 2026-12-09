@@ -18,8 +18,8 @@ use gpui_kit::{
     div, point, px, rgba,
 };
 use sling_core::{
-    AppId, BackdropStyle, DeduplicationPolicy, DoubleTapModifier, LanguagePreference,
-    LauncherLayoutMode, ResidencyMode, SlingConfig, StorageMode, UiLanguage,
+    AppId, BackdropStyle, DeduplicationPolicy, LanguagePreference, LauncherLayoutMode,
+    ResidencyMode, SlingConfig, StorageMode, UiLanguage,
 };
 use sling_engine::DedupMergeRecord;
 
@@ -87,7 +87,6 @@ pub struct SettingsModalProps<'a> {
     pub backdrop: BackdropStyle,
     pub window_opacity_percent: u8,
     pub residency_mode: ResidencyMode,
-    pub double_tap_modifier: DoubleTapModifier,
     pub layout_mode: LauncherLayoutMode,
     pub deduplication_policy: DeduplicationPolicy,
     pub language_pref: LanguagePreference,
@@ -278,7 +277,6 @@ pub fn render_settings_modal(
                                     props.backdrop,
                                     props.window_opacity_percent,
                                     props.residency_mode,
-                                    props.double_tap_modifier,
                                     props.language_pref,
                                     lang,
                                     p,

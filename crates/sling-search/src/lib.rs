@@ -61,13 +61,17 @@ impl SearchDocument {
         }
 
         let pinyin = compute_pinyin(&display_name);
-        let alias_pinyin: Vec<PinyinForms> = aliases
+        let mut alias_pinyin: Vec<PinyinForms> = aliases
             .iter()
             .filter_map(|a| {
                 let form = compute_pinyin(a);
                 form.has_hanzi.then_some(form)
             })
             .collect();
+        let mut tags = entry.tags.clone();
+        aliases.shrink_to_fit();
+        alias_pinyin.shrink_to_fit();
+        tags.shrink_to_fit();
         Self {
             app_id: entry.id.clone(),
             display_name,
@@ -75,7 +79,7 @@ impl SearchDocument {
             subtitle: entry.subtitle.clone(),
             aliases,
             alias_pinyin,
-            tags: entry.tags.clone(),
+            tags,
             pinyin,
             functional_summary: String::new(),
             functional_keywords: Vec::new(),
@@ -106,6 +110,8 @@ impl SearchDocument {
                 py.push(form);
             }
         }
+        self.functional_keywords.shrink_to_fit();
+        py.shrink_to_fit();
         self.functional_pinyin = py;
         self
     }

@@ -1,4 +1,5 @@
 mod overrides;
+mod schema;
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -81,82 +82,18 @@ impl Store {
             })?;
         }
         let conn = Connection::open(db_path).map_err(db_err)?;
-        conn.execute_batch(
-            "
-            PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = NORMAL;
-            PRAGMA busy_timeout = 5000;
-            PRAGMA foreign_keys = ON;
-            PRAGMA user_version = 2;
-
-            CREATE TABLE IF NOT EXISTS portable_roots (
-                root_id TEXT PRIMARY KEY,
-                label TEXT NOT NULL,
-                path TEXT NOT NULL,
-                volume_serial TEXT,
-                max_depth INTEGER NOT NULL DEFAULT 3,
-                enabled INTEGER NOT NULL DEFAULT 1
-            );
-
-            CREATE TABLE IF NOT EXISTS discovered_apps (
-                app_id TEXT PRIMARY KEY,
-                source_kind TEXT NOT NULL,
-                name TEXT NOT NULL,
-                subtitle TEXT NOT NULL,
-                description TEXT NOT NULL,
-                target_path TEXT NOT NULL,
-                working_dir TEXT NOT NULL,
-                version TEXT,
-                aliases_json TEXT NOT NULL,
-                category TEXT,
-                tags_json TEXT NOT NULL,
-                icon_key TEXT,
-                pe_score_json TEXT,
-                usb_relative INTEGER NOT NULL DEFAULT 0,
-                last_seen_at INTEGER NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS user_overrides (
-                app_id TEXT PRIMARY KEY,
-                custom_name TEXT,
-                aliases_json TEXT NOT NULL DEFAULT '[]',
-                category TEXT,
-                tags_json TEXT NOT NULL DEFAULT '[]',
-                custom_args_json TEXT,
-                custom_cwd TEXT,
-                pinned INTEGER NOT NULL DEFAULT 0,
-                hidden INTEGER NOT NULL DEFAULT 0,
-                sort_order INTEGER NOT NULL DEFAULT 0
-            );
-
-            CREATE TABLE IF NOT EXISTS usage_stats (
-                app_id TEXT PRIMARY KEY,
-                launch_count INTEGER NOT NULL DEFAULT 0,
-                last_launched_at INTEGER,
-                frecency_score REAL NOT NULL DEFAULT 0.0
-            );
-
-            CREATE TABLE IF NOT EXISTS query_memory (
-                normalized_query TEXT NOT NULL,
-                app_id TEXT NOT NULL,
-                hit_count INTEGER NOT NULL DEFAULT 1,
-                last_used_at INTEGER NOT NULL,
-                PRIMARY KEY (normalized_query, app_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS ai_enrichment (
-                app_id TEXT PRIMARY KEY,
-                category TEXT,
-                summary TEXT NOT NULL,
-                keywords_json TEXT NOT NULL DEFAULT '[]',
-                source_model TEXT NOT NULL,
-                updated_at INTEGER NOT NULL
-            );
-            ",
-        )
-        .map_err(db_err)?;
-
+        schema::configure_and_ensure_schema(&conn)?;
         Ok(Self { conn })
+    }
+
+    /// Asks SQLite to release as much cached page memory as possible back to the allocator.
+    pub fn shrink_memory(&self) {
+        let _ = self.conn.execute_batch("PRAGMA shrink_memory;");
+    }
+
+    /// Performs a non-blocking passive WAL checkpoint to keep the WAL file bounded.
+    pub fn checkpoint_passive(&self) {
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
     }
 
     /// Atomically replaces discovered app metadata while leaving `user_overrides`,
@@ -543,5 +480,35 @@ mod tests {
             .find(|a| a.entry.id == removed_match.id)
             .unwrap();
         assert!(rem.ai_summary.is_none());
+    }
+
+    #[test]
+    fn reopen_fast_path_heals_missing_table_preserves_future_version_and_shrinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("sling.db");
+        {
+            let mut store = Store::open(&db).unwrap();
+            let e1 = sample_entry("portable::r1::demo/demo.exe", "Demo");
+            store.replace_discovered(&[e1]).unwrap();
+            store.checkpoint_passive();
+            store.shrink_memory();
+        }
+        // Reopening existing DB hits fast path and retains data.
+        {
+            let store = Store::open(&db).unwrap();
+            assert_eq!(store.load_indexed_apps().unwrap().len(), 1);
+            // Simulate a corrupted legacy DB with user_version=3 and a missing table.
+            store
+                .conn
+                .execute_batch("DROP TABLE ai_enrichment; PRAGMA user_version = 3;")
+                .unwrap();
+        }
+        let healed = Store::open(&db).unwrap();
+        assert_eq!(healed.load_indexed_apps().unwrap().len(), 1);
+        let ver: i64 = healed
+            .conn
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, 3, "schema self-heal must not downgrade user_version");
     }
 }

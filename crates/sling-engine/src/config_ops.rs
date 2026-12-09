@@ -1,12 +1,77 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use sling_core::{
-    AppEntry, PortableRoot, SlingConfig, SlingResult, WebShortcut, default_web_shortcuts,
+    AppEntry, PortableRoot, ProviderResult, ResultProvider, SlingConfig, SlingResult, WebShortcut,
+    default_web_shortcuts,
 };
 
 use crate::{AiEnrichmentRecord, SlingEngine, lookup_offline_catalog};
 
 impl SlingEngine {
+    /// Registers a pluggable [`ResultProvider`] extension (replacing any existing provider with
+    /// the same [`ResultProvider::name`] so repeated registration stays idempotent).
+    pub fn register_provider(&self, provider: Arc<dyn ResultProvider>) {
+        let mut guard = self.providers.write();
+        let mut next: Vec<Arc<dyn ResultProvider>> = guard.iter().cloned().collect();
+        if let Some(existing) = next.iter_mut().find(|p| p.name() == provider.name()) {
+            *existing = provider;
+        } else {
+            next.push(provider);
+        }
+        *guard = Arc::from(next);
+    }
+
+    /// Unregisters a previously registered [`ResultProvider`] by its [`ResultProvider::name`].
+    pub fn unregister_provider(&self, name: &str) -> bool {
+        let mut guard = self.providers.write();
+        let prev_len = guard.len();
+        let next: Vec<Arc<dyn ResultProvider>> =
+            guard.iter().filter(|p| p.name() != name).cloned().collect();
+        if next.len() == prev_len {
+            return false;
+        }
+        *guard = Arc::from(next);
+        true
+    }
+
+    /// Lists the names of all registered [`ResultProvider`] extensions in evaluation order.
+    pub fn provider_names(&self) -> Vec<&'static str> {
+        self.providers.read().iter().map(|p| p.name()).collect()
+    }
+
+    /// Queries all registered [`ResultProvider`] extensions via a zero-allocation `Arc` slice
+    /// snapshot (built-in Calculator, System Commands, and custom registered providers).
+    pub fn query_providers(&self, query: &str) -> Vec<ProviderResult> {
+        let providers = Arc::clone(&self.providers.read());
+        let mut out = Vec::new();
+        for provider in providers.iter() {
+            out.extend(provider.query(query));
+        }
+        out
+    }
+
+    /// Queries custom dynamic [`ResultProvider`] extensions (skipping built-in `"calculator"` and
+    /// `"system-commands"`, which already have dedicated UI surfaces) for live UI card display.
+    pub fn query_custom_providers(&self, query: &str) -> Vec<ProviderResult> {
+        if query.trim().is_empty() {
+            return Vec::new();
+        }
+        let providers = Arc::clone(&self.providers.read());
+        let mut out = Vec::new();
+        for provider in providers.iter() {
+            if matches!(provider.name(), "calculator" | "system-commands") {
+                continue;
+            }
+            out.extend(provider.query(query));
+            if out.len() >= 6 {
+                out.truncate(6);
+                break;
+            }
+        }
+        out
+    }
+
     pub fn config(&self) -> SlingConfig {
         self.config.read().clone()
     }

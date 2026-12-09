@@ -17,7 +17,7 @@ use windows::core::HSTRING;
 
 use crate::start_menu::ComApartmentGuard;
 
-const DEFAULT_ICON_SIZE: i32 = 96;
+const DEFAULT_ICON_SIZE: i32 = 64;
 const MAX_ICON_DIMENSION: u32 = 1024;
 
 pub(crate) fn checked_rgba_buffer_len(width: u32, height: u32) -> Option<usize> {
@@ -65,7 +65,7 @@ impl Drop for HIconGuard {
     }
 }
 
-/// Extracts a crisp 96x96 RGBA PNG original software icon for any Windows `.exe`, `.lnk`,
+/// Extracts a crisp 64x64 RGBA PNG original software icon for any Windows `.exe`, `.lnk`,
 /// `.ico`, or UWP (`shell:AppsFolder\<AUMID>`), with sidecar `.ico` and `ExtractIconExW` fallback.
 pub fn extract_icon_png(target: &Path) -> SlingResult<Option<Vec<u8>>> {
     let raw = target.to_string_lossy();

@@ -1962,22 +1962,19 @@ fn everything_async_file_search_navigation_actions_and_unavailable_state(cx: &mu
 }
 
 #[gpui_kit::test]
-fn double_tap_modifier_and_dedup_merge_audit_persist_in_settings(cx: &mut TestAppContext) {
+fn dedup_merge_audit_renders_in_settings(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let paths = StoragePaths::from_root(StorageMode::Portable, tmp.path().join("data"));
-    let engine = Arc::new(SlingEngine::bootstrap(paths.clone()).unwrap());
+    let engine = Arc::new(SlingEngine::bootstrap(paths).unwrap());
     engine.refresh_from(&[&DuplicateWeChatDiscoverer]).unwrap();
 
     let executor = Arc::new(RecordingExecutor::default());
-    let dt_calls = Arc::new(Mutex::new(Vec::<sling_core::DoubleTapModifier>::new()));
-    let dt_w = Arc::clone(&dt_calls);
     let (handle, launcher) = open_launcher(
         cx,
         Arc::clone(&engine),
         executor as Arc<dyn AppExecutor>,
         LauncherCallbacks {
             system_locale: "en-US".to_string(),
-            on_double_tap_change: Arc::new(move |m| dt_w.lock().unwrap().push(m)),
             ..LauncherCallbacks::default()
         },
     );
@@ -1985,24 +1982,10 @@ fn double_tap_modifier_and_dedup_merge_audit_persist_in_settings(cx: &mut TestAp
     cx.update_window(handle, |_, window, cx| {
         launcher.update(cx, |l, cx| l.open_settings(window, cx));
         window.render_frame(cx);
-        // Scroll to Double-Tap section and toggle Double Ctrl.
+        // Scroll down to verify the deduplication merge audit list is rendered.
         window.scroll(
             "settings-scroll-body",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-360.0))),
-            cx,
-        );
-        window.render_frame(cx);
-        window.click("double-tap-ctrl", cx);
-        window.render_frame(cx);
-        assert_eq!(
-            launcher.read(cx).double_tap_modifier(),
-            sling_core::DoubleTapModifier::Ctrl
-        );
-
-        // Scroll further down to verify the deduplication merge audit list is rendered.
-        window.scroll(
-            "settings-scroll-body",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-420.0))),
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-720.0))),
             cx,
         );
         window.render_frame(cx);
@@ -2013,17 +1996,6 @@ fn double_tap_modifier_and_dedup_merge_audit_persist_in_settings(cx: &mut TestAp
     })
     .unwrap();
     cx.run_until_parked();
-
-    assert_eq!(
-        dt_calls.lock().unwrap().as_slice(),
-        &[sling_core::DoubleTapModifier::Ctrl]
-    );
-    assert_eq!(
-        sling_core::SlingConfig::load_or_default(&paths.config_file)
-            .unwrap()
-            .double_tap_modifier,
-        sling_core::DoubleTapModifier::Ctrl
-    );
 }
 
 struct MockUpdateHttpClient {
@@ -2744,4 +2716,236 @@ fn self_update_edge_cases_apply_failure_recovery_skip_hides_footer_and_auto_off_
         );
     })
     .unwrap();
+}
+
+struct ManyAppsDiscoverer(usize);
+
+impl AppDiscoverer for ManyAppsDiscoverer {
+    fn source_name(&self) -> &'static str {
+        "many-apps"
+    }
+
+    fn discover(&self) -> SlingResult<Vec<AppEntry>> {
+        Ok((0..self.0)
+            .map(|i| AppEntry {
+                id: AppId::portable("bulk", &format!("app-{i:03}/app-{i:03}.exe")),
+                source: SourceKind::Portable,
+                name: format!("Bulk App {i:03}"),
+                subtitle: format!(r"D:\Portable\app-{i:03}\app-{i:03}.exe"),
+                description: format!("Bulk virtualized entry {i:03}"),
+                target_path: PathBuf::from(format!(r"D:\Portable\app-{i:03}\app-{i:03}.exe")),
+                working_dir: PathBuf::from(format!(r"D:\Portable\app-{i:03}")),
+                version: Some("1.0".into()),
+                aliases: vec![format!("bulk{i:03}")],
+                category: Some("Tools".into()),
+                tags: vec!["portable".into()],
+                icon_key: None,
+                score: None,
+                usb_relative: false,
+                resolved_target: None,
+                distinct_instance: false,
+            })
+            .collect())
+    }
+}
+
+#[gpui_kit::test]
+fn virtual_list_only_requests_icons_for_visible_rows_and_skips_offscreen_items(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = StoragePaths::from_root(StorageMode::Portable, tmp.path().join("data"));
+    let engine = Arc::new(SlingEngine::bootstrap(paths).unwrap());
+    engine.refresh_from(&[&ManyAppsDiscoverer(60)]).unwrap();
+    engine.shrink_memory();
+
+    let requested = Arc::new(Mutex::new(Vec::<AppId>::new()));
+    let req_w = Arc::clone(&requested);
+    let executor = Arc::new(RecordingExecutor::default());
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        executor as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            on_request_icons: Arc::new(move |ids| {
+                req_w.lock().unwrap().extend(ids);
+            }),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("results-scroll").is_some());
+        // First visible row must be present while deep off-screen row 55 is NOT instantiated.
+        assert!(
+            window
+                .try_find("portable::bulk::app-000/app-000.exe")
+                .is_some(),
+            "first visible row must render in virtual list"
+        );
+        assert!(
+            window
+                .try_find("portable::bulk::app-055/app-055.exe")
+                .is_none(),
+            "off-screen row 55 must stay virtualized and unmounted"
+        );
+    })
+    .unwrap();
+
+    let count = requested.lock().unwrap().len();
+    assert!(
+        count > 0 && count < 25,
+        "virtual list should request lazy icons strictly for the visible viewport (< 25), got {count}"
+    );
+
+    // Keyboard wrap to bottom (ArrowUp from index 0) must scroll virtual list to offscreen tail
+    // and request lazy icons for the newly visible rows; ArrowDown wraps cleanly back to top.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("up", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("portable::bulk::app-059/app-059.exe")
+                .is_some(),
+            "wrapping to bottom must mount tail row inside virtual list"
+        );
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("portable::bulk::app-000/app-000.exe")
+                .is_some(),
+            "wrapping back to top must mount first row cleanly"
+        );
+        // Empty-state roundtrip: zero matches -> clear query -> virtual list restores cleanly.
+        window.input("zzz_no_such_app_999", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("portable::bulk::app-000/app-000.exe")
+                .is_none()
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("portable::bulk::app-000/app-000.exe")
+                .is_some(),
+            "clearing empty query must restore virtualized rows"
+        );
+    })
+    .unwrap();
+    let after_scroll_count = requested.lock().unwrap().len();
+    assert!(
+        after_scroll_count > count,
+        "scrolling to off-screen tail must request lazy icons for newly visible rows ({after_scroll_count} <= {count})"
+    );
+
+    // Switching to Category Grid (Ctrl+G) must trigger lazy icon requests for uncached grid items.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.enter_grid_mode(window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let after_grid_count = requested.lock().unwrap().len();
+    assert!(
+        after_grid_count > after_scroll_count,
+        "CategoryGrid must request lazy icons beyond scrolled SearchList viewport ({after_grid_count} <= {after_scroll_count})"
+    );
+    let _ = launcher;
+}
+
+struct MultiProviderCards;
+
+impl sling_core::ResultProvider for MultiProviderCards {
+    fn name(&self) -> &'static str {
+        "multi-cards"
+    }
+
+    fn query(&self, input: &str) -> Vec<sling_core::ProviderResult> {
+        if !input.starts_with("multi ") {
+            return Vec::new();
+        }
+        (0..6)
+            .map(|i| {
+                sling_core::ProviderResult::copy(
+                    format!("mc::{i}"),
+                    format!("Provider Result {i}"),
+                    format!("Subtitle {i}"),
+                    format!("payload-{i}"),
+                )
+            })
+            .collect()
+    }
+}
+
+#[gpui_kit::test]
+fn six_provider_cards_at_22px_scroll_inside_virtual_list_and_prepare_for_hide_cleans_state(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = StoragePaths::from_root(StorageMode::Portable, tmp.path().join("data"));
+    let engine = Arc::new(SlingEngine::bootstrap(paths.clone()).unwrap());
+    engine.refresh_from(&[&ManyAppsDiscoverer(12)]).unwrap();
+    engine.register_provider(Arc::new(MultiProviderCards));
+
+    let suspended = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let susp_w = Arc::clone(&suspended);
+    let executor = Arc::new(RecordingExecutor::default());
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        executor as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            on_hotkey_suspend: Arc::new(move |s| susp_w.lock().unwrap().push(s)),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    // 1. At 22px font size, 6 provider cards live inside the unified virtual list so the list
+    //    viewport stays non-zero and keyboard navigation reaches app rows smoothly.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.set_font_size_px(22, window, cx));
+        window.input("multi ", cx);
+        window.render_frame(cx);
+        let bounds = window.find("results-scroll").bounds();
+        assert!(
+            f32::from(bounds.size.height) > 200.0,
+            "virtual list must not be squashed by 6 provider cards at 22px (got {:?})",
+            bounds.size.height
+        );
+        assert!(window.try_find("provider-card-mc::0").is_some());
+    })
+    .unwrap();
+
+    // 2. Opening Settings, arming hotkey recorder, then invoking `prepare_for_hide` must close
+    //    modals, resume global hotkey, and persist config cleanly.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.open_settings(window, cx));
+        window.render_frame(cx);
+        assert!(window.try_find("settings-modal-card").is_some());
+        window.click("settings-hotkey-recorder", cx);
+        window.render_frame(cx);
+        launcher.update(cx, |l, cx| l.prepare_for_hide(cx));
+        window.render_frame(cx);
+        assert!(
+            window.try_find("settings-modal-card").is_none(),
+            "prepare_for_hide must drop settings modal so hidden residency stays lean"
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(
+        suspended.lock().unwrap().last().copied(),
+        Some(false),
+        "prepare_for_hide must restore suspended global hotkey"
+    );
+    assert_eq!(
+        sling_core::SlingConfig::load_or_default(&paths.config_file)
+            .unwrap()
+            .font_size_px,
+        22
+    );
 }

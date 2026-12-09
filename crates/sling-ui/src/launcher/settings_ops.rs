@@ -93,7 +93,6 @@ impl SlingLauncher {
         let cfg = self.engine.config();
         self.current_hotkey = cfg.hotkey;
         self.deduplication_policy = cfg.deduplication_policy;
-        self.double_tap_modifier = cfg.double_tap_modifier;
         let ev_prefix = cfg.everything.prefix;
         let ai_base_url = cfg.ai.base_url;
         let ai_model = cfg.ai.model;

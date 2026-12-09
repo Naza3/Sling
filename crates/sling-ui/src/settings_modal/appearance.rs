@@ -6,8 +6,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 use sling_core::{
-    BackdropStyle, DoubleTapModifier, LanguagePreference, LauncherLayoutMode, ResidencyMode,
-    SlingConfig, UiLanguage,
+    BackdropStyle, LanguagePreference, LauncherLayoutMode, ResidencyMode, SlingConfig, UiLanguage,
 };
 
 use super::SettingsModalState;
@@ -27,7 +26,6 @@ pub fn render_appearance_section(
     backdrop: BackdropStyle,
     window_opacity_percent: u8,
     residency_mode: ResidencyMode,
-    double_tap_modifier: DoubleTapModifier,
     language_pref: LanguagePreference,
     lang: UiLanguage,
     p: &Palette,
@@ -280,31 +278,6 @@ pub fn render_appearance_section(
         .child(
             v_flex()
                 .gap(s(5.0))
-                .child(section_heading(t.app_double_tap_heading, p))
-                .child(h_flex().flex_wrap().gap(s(5.0)).children(
-                    DoubleTapModifier::ALL.into_iter().map(|opt| {
-                        let active = double_tap_modifier == opt;
-                        option_chip(
-                            SharedString::from(double_tap_dom_id(opt)),
-                            opt.label(lang),
-                            active,
-                            p,
-                            cx.listener(move |this, _, _, cx| {
-                                this.set_double_tap_modifier(opt, cx);
-                            }),
-                        )
-                    }),
-                ))
-                .child(
-                    div()
-                        .text_size(s(10.0))
-                        .text_color(p.text_muted)
-                        .child(t.app_double_tap_hint),
-                ),
-        )
-        .child(
-            v_flex()
-                .gap(s(5.0))
                 .child(section_heading(t.app_language_heading, p))
                 .child(h_flex().flex_wrap().gap(s(5.0)).children(
                     LanguagePreference::ALL.into_iter().map(|pref| {
@@ -393,14 +366,5 @@ fn language_dom_id(pref: LanguagePreference) -> &'static str {
         LanguagePreference::Auto => "lang-auto",
         LanguagePreference::ZhCn => "lang-zh",
         LanguagePreference::EnUs => "lang-en",
-    }
-}
-
-fn double_tap_dom_id(modifier: DoubleTapModifier) -> &'static str {
-    match modifier {
-        DoubleTapModifier::Disabled => "double-tap-off",
-        DoubleTapModifier::Ctrl => "double-tap-ctrl",
-        DoubleTapModifier::Alt => "double-tap-alt",
-        DoubleTapModifier::Shift => "double-tap-shift",
     }
 }

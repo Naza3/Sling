@@ -99,8 +99,6 @@ impl SlingLauncher {
                 let engine = Arc::clone(&self.engine);
                 let id = item.id.clone();
                 let q = self.query(cx);
-                let name = item.name.clone();
-                let wd = item.working_dir.clone();
 
                 cx.spawn(async move |this, cx| {
                     let outcome = cx
@@ -112,27 +110,6 @@ impl SlingLauncher {
                         .await;
                     let _ = this.update(cx, |view, cx| match outcome {
                         Ok(snap) => {
-                            let msg = match view.lang {
-                                UiLanguage::ZhCn => {
-                                    if run_as_admin {
-                                        format!("已以管理员启动 {name}")
-                                    } else if wd != "—" {
-                                        format!("已启动 {name} · CWD: {wd}")
-                                    } else {
-                                        format!("已执行 {name}")
-                                    }
-                                }
-                                UiLanguage::EnUs => {
-                                    if run_as_admin {
-                                        format!("Launched {name} as Admin")
-                                    } else if wd != "—" {
-                                        format!("Launched {name} · CWD: {wd}")
-                                    } else {
-                                        format!("Ran {name}")
-                                    }
-                                }
-                            };
-                            view.status_toast = Some((msg.into(), true));
                             view.apply_snapshot(snap, cx);
                             view.dismiss_or_quit(cx);
                         }
@@ -319,6 +296,7 @@ impl SlingLauncher {
                         if view.native_dialog_count == 0 {
                             if launched_external {
                                 if view.residency_mode != ResidencyMode::OnDemand {
+                                    view.prepare_for_hide(cx);
                                     let on_hide = Arc::clone(&view.callbacks.on_hide);
                                     cx.foreground_executor()
                                         .spawn(async move {

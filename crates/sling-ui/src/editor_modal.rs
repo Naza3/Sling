@@ -1,6 +1,7 @@
 use gpui_kit::{
     BoxShadow, Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, StatefulInteractiveElement, Styled, TestSupportExt as _,
+    MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    TestSupportExt as _,
     assets::IconName,
     component::{
         Icon, Sizable as _, StyledExt as _, h_flex,
@@ -20,7 +21,7 @@ use crate::{
 
 pub struct MetadataEditorState {
     pub app_id: AppId,
-    pub app_name: String,
+    pub app_name: SharedString,
     pub aliases_input: Entity<InputState>,
     pub category_input: Entity<InputState>,
 }

@@ -47,7 +47,7 @@ fn format_tray_tip(hotkey_label: &str) -> [u16; 128] {
     tip
 }
 
-pub(super) unsafe fn add_tray_icon(hwnd: HWND, hotkey_label: &str) {
+pub(super) unsafe fn add_tray_icon(hwnd: HWND, hotkey_label: &str) -> bool {
     // SAFETY: Valid HWND and standard NOTIFYICONDATAW struct with shared HICON.
     unsafe {
         let icon: HICON = crate::app_icon::load_tray_icon();
@@ -61,7 +61,7 @@ pub(super) unsafe fn add_tray_icon(hwnd: HWND, hotkey_label: &str) {
             szTip: format_tray_tip(hotkey_label),
             ..Default::default()
         };
-        let _ = Shell_NotifyIconW(NIM_ADD, &data);
+        Shell_NotifyIconW(NIM_ADD, &data).as_bool()
     }
 }
 

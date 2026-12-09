@@ -1,11 +1,14 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use sling_core::{LauncherLayoutMode, ResidencyMode, SlingConfig, ThemePreference};
 use sling_engine::SlingEngine;
 use sling_ui::{BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH, SlingLauncher, compact_bar_logical_height};
 use sling_win::{NativeWindowHandle, ShellCommand, is_autostart_enabled, set_autostart_enabled};
 
-use crate::runtime::{AsyncFlag, AsyncSignalQueue};
+use crate::runtime::{AsyncFlag, AsyncSignalQueue, IDLE_TRIM_AFTER_HIDE, IdleMemoryCompactor};
 
 pub(crate) fn initial_logical_size(cfg: &SlingConfig) -> (f32, f32, f32) {
     let scale = cfg.ui_scale();
@@ -29,11 +32,14 @@ pub(crate) enum RevealIntent {
 
 /// Spawns the event-driven Win32 shell command dispatcher (hotkey, tray menu, single-instance wake)
 /// with zero idle polling.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_shell_command_loop(
     shell_queue: Arc<AsyncSignalQueue<ShellCommand>>,
     hwnd_slot: Arc<Mutex<Option<NativeWindowHandle>>>,
     rescan_signal: Arc<AsyncFlag>,
+    manual_rescan: Arc<AtomicBool>,
     engine: Arc<SlingEngine>,
+    idle_trim: IdleMemoryCompactor,
     window_handle: gpui_kit::AnyWindowHandle,
     weak_view: gpui_kit::WeakEntity<SlingLauncher>,
     cx: &gpui_kit::App,
@@ -51,8 +57,11 @@ pub(crate) fn spawn_shell_command_loop(
                                 cx.update(|cx| cx.quit());
                                 return;
                             }
+                            let _ = weak_view.update(cx, |view, cx| view.prepare_for_hide(cx));
                             hwnd.hide();
+                            idle_trim.schedule(IDLE_TRIM_AFTER_HIDE);
                         } else {
+                            idle_trim.cancel();
                             let cfg = engine.config();
                             show_launcher_window(
                                 hwnd,
@@ -67,6 +76,7 @@ pub(crate) fn spawn_shell_command_loop(
                 }
                 ShellCommand::ShowWindow => {
                     if let Some(hwnd) = native {
+                        idle_trim.cancel();
                         let cfg = engine.config();
                         show_launcher_window(
                             hwnd,
@@ -80,6 +90,7 @@ pub(crate) fn spawn_shell_command_loop(
                 }
                 ShellCommand::ToggleGrid => {
                     if let Some(hwnd) = native {
+                        idle_trim.cancel();
                         let cfg = engine.config();
                         show_launcher_window(
                             hwnd,
@@ -93,6 +104,7 @@ pub(crate) fn spawn_shell_command_loop(
                 }
                 ShellCommand::OpenSettings => {
                     if let Some(hwnd) = native {
+                        idle_trim.cancel();
                         let cfg = engine.config();
                         show_launcher_window(
                             hwnd,
@@ -105,6 +117,7 @@ pub(crate) fn spawn_shell_command_loop(
                     }
                 }
                 ShellCommand::Rescan => {
+                    manual_rescan.store(true, Ordering::SeqCst);
                     rescan_signal.trigger();
                 }
                 ShellCommand::ToggleAutostart => {

@@ -1,4 +1,3 @@
-mod raw_input;
 mod tray;
 
 use std::ffi::c_void;
@@ -9,22 +8,21 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use sling_core::{DoubleTapDetector, DoubleTapModifier, SlingError, SlingResult, UiLanguage};
+use sling_core::{SlingError, SlingResult, UiLanguage};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW,
-    GetWindowLongPtrW, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PostMessageW,
-    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetWindowLongPtrW, TranslateMessage,
-    WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_INPUT, WM_LBUTTONUP, WM_POWERBROADCAST,
-    WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    GetWindowLongPtrW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SetWindowLongPtrW, TranslateMessage, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+    WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR};
 
-use self::raw_input::{
-    apply_raw_keyboard_registration, decode_double_tap, decode_lang, encode_double_tap,
-    encode_lang, handle_raw_input, register_hotkey_raw, unregister_hotkey_raw,
-};
 use self::tray::{
     WM_TRAY_CALLBACK, add_tray_icon, menu_command_from_id, remove_tray_icon, show_tray_menu,
     update_tray_tooltip,
@@ -36,7 +34,6 @@ const HOTKEY_ID: i32 = 0x534C;
 const WM_REBIND_HOTKEY: u32 = WM_APP + 2;
 const WM_SET_TRAY_VISIBLE: u32 = WM_APP + 3;
 const WM_SUSPEND_HOTKEY: u32 = WM_APP + 4;
-const WM_SET_DOUBLE_TAP: u32 = WM_APP + 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellCommand {
@@ -62,8 +59,6 @@ struct ShellThreadState {
     tray_added: AtomicBool,
     hotkey_suspended: AtomicBool,
     language: AtomicU8,
-    double_tap_target: AtomicU8,
-    double_tap_detector: parking_lot::Mutex<DoubleTapDetector>,
     on_command: Arc<dyn Fn(ShellCommand) + Send + Sync>,
     active_hotkey: parking_lot::Mutex<Option<(ParsedHotkey, String)>>,
     rebind_request: parking_lot::Mutex<Option<HotkeyRebindRequest>>,
@@ -80,7 +75,6 @@ pub struct WinShellHost {
 impl WinShellHost {
     pub fn start(
         hotkey_spec: &str,
-        double_tap: DoubleTapModifier,
         show_tray: bool,
         language: UiLanguage,
         on_command: impl Fn(ShellCommand) + Send + Sync + 'static,
@@ -99,8 +93,6 @@ impl WinShellHost {
             tray_added: AtomicBool::new(false),
             hotkey_suspended: AtomicBool::new(false),
             language: AtomicU8::new(encode_lang(language)),
-            double_tap_target: AtomicU8::new(encode_double_tap(double_tap)),
-            double_tap_detector: parking_lot::Mutex::new(DoubleTapDetector::new(double_tap)),
             on_command: Arc::new(on_command),
             active_hotkey: parking_lot::Mutex::new(
                 initial_hotkey.map(|hk| (hk, initial_label.clone())),
@@ -168,14 +160,6 @@ impl WinShellHost {
             .hotkey_suspended
             .store(suspended, Ordering::SeqCst);
         self.post_msg(WM_SUSPEND_HOTKEY, usize::from(suspended));
-    }
-
-    /// Live-updates the optional double-tap modifier shortcut (registers or removes Raw Input).
-    pub fn update_double_tap(&self, modifier: DoubleTapModifier) {
-        self.state
-            .double_tap_target
-            .store(encode_double_tap(modifier), Ordering::SeqCst);
-        self.post_msg(WM_SET_DOUBLE_TAP, 0);
     }
 
     /// Dynamically updates the language used by the native Windows system tray menu.
@@ -251,28 +235,22 @@ fn run_shell_loop(state: Arc<ShellThreadState>, ready_tx: mpsc::Sender<Result<is
         let state_ptr = Arc::into_raw(Arc::clone(&state));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
 
-        let initial_label = {
+        {
             let active = state.active_hotkey.lock();
-            if let Some((hk, ref label)) = *active {
-                if !register_hotkey_raw(hwnd, HOTKEY_ID, hk) {
-                    sling_core::log_warn(&format!(
-                        "failed to register initial global hotkey '{label}' (possibly in use)"
-                    ));
-                }
-                label.clone()
-            } else {
-                "Alt+Space".to_string()
+            if let Some((hk, ref label)) = *active
+                && !register_hotkey_raw(hwnd, HOTKEY_ID, hk)
+            {
+                sling_core::log_warn(&format!(
+                    "failed to register initial global hotkey '{label}' (possibly in use)"
+                ));
             }
-        };
+        }
+        // Queue initial tray icon registration into the window message loop BEFORE signaling
+        // readiness so `Shell_NotifyIconW` IPC never blocks startup and all tray mutations stay
+        // strictly serialized inside `shell_wnd_proc`.
         if state.tray_visible.load(Ordering::SeqCst) {
-            add_tray_icon(hwnd, &initial_label);
-            state.tray_added.store(true, Ordering::SeqCst);
+            let _ = PostMessageW(Some(hwnd), WM_SET_TRAY_VISIBLE, WPARAM(1), LPARAM(0));
         }
-        let init_dt = decode_double_tap(state.double_tap_target.load(Ordering::SeqCst));
-        if init_dt != DoubleTapModifier::Disabled {
-            apply_raw_keyboard_registration(hwnd, init_dt);
-        }
-
         let _ = ready_tx.send(Ok(hwnd.0 as isize));
 
         let mut msg = MSG::default();
@@ -308,13 +286,8 @@ unsafe extern "system" fn shell_wnd_proc(
             }
             if state.taskbar_created_msg != 0 && msg == state.taskbar_created_msg {
                 if state.tray_visible.load(Ordering::SeqCst) {
-                    let label = state
-                        .active_hotkey
-                        .lock()
-                        .as_ref()
-                        .map_or_else(|| "Alt+Space".to_string(), |(_, l)| l.clone());
-                    add_tray_icon(hwnd, &label);
-                    state.tray_added.store(true, Ordering::SeqCst);
+                    let added = add_tray_icon(hwnd, &current_hotkey_label(state));
+                    state.tray_added.store(added, Ordering::SeqCst);
                 } else {
                     state.tray_added.store(false, Ordering::SeqCst);
                 }
@@ -324,8 +297,8 @@ unsafe extern "system" fn shell_wnd_proc(
                 WM_SET_TRAY_VISIBLE => {
                     let want = state.tray_visible.load(Ordering::SeqCst);
                     if want && !state.tray_added.load(Ordering::SeqCst) {
-                        add_tray_icon(hwnd, &current_hotkey_label(state));
-                        state.tray_added.store(true, Ordering::SeqCst);
+                        let added = add_tray_icon(hwnd, &current_hotkey_label(state));
+                        state.tray_added.store(added, Ordering::SeqCst);
                     } else if !want && state.tray_added.load(Ordering::SeqCst) {
                         remove_tray_icon(hwnd);
                         state.tray_added.store(false, Ordering::SeqCst);
@@ -336,28 +309,7 @@ unsafe extern "system" fn shell_wnd_proc(
                     (state.on_command)(ShellCommand::ToggleWindow);
                     return LRESULT(0);
                 }
-                WM_INPUT => {
-                    let suspended = state.hotkey_suspended.load(Ordering::SeqCst);
-                    if handle_raw_input(lparam, &mut state.double_tap_detector.lock(), suspended) {
-                        (state.on_command)(ShellCommand::ToggleWindow);
-                    }
-                    // MSDN requires passing `WM_INPUT` to `DefWindowProcW` for Raw Input cleanup.
-                    return DefWindowProcW(hwnd, msg, wparam, lparam);
-                }
-                WM_POWERBROADCAST
-                    if wparam.0 as u32 == PBT_APMRESUMEAUTOMATIC
-                        || wparam.0 as u32 == PBT_APMRESUMESUSPEND =>
-                {
-                    state.double_tap_detector.lock().reset();
-                }
-                WM_SET_DOUBLE_TAP => {
-                    let target = decode_double_tap(state.double_tap_target.load(Ordering::SeqCst));
-                    state.double_tap_detector.lock().set_target(target);
-                    apply_raw_keyboard_registration(hwnd, target);
-                    return LRESULT(0);
-                }
                 WM_SUSPEND_HOTKEY => {
-                    state.double_tap_detector.lock().reset();
                     unregister_hotkey_raw(hwnd, HOTKEY_ID);
                     if !state.hotkey_suspended.load(Ordering::SeqCst)
                         && let Some((hk, _)) = *state.active_hotkey.lock()
@@ -403,7 +355,6 @@ unsafe extern "system" fn shell_wnd_proc(
                 }
                 WM_DESTROY => {
                     unregister_hotkey_raw(hwnd, HOTKEY_ID);
-                    apply_raw_keyboard_registration(hwnd, DoubleTapModifier::Disabled);
                     remove_tray_icon(hwnd);
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                     PostQuitMessage(0);
@@ -422,4 +373,31 @@ fn current_hotkey_label(state: &ShellThreadState) -> String {
         .lock()
         .as_ref()
         .map_or_else(|| "Alt+Space".to_string(), |(_, l)| l.clone())
+}
+
+fn encode_lang(lang: UiLanguage) -> u8 {
+    match lang {
+        UiLanguage::ZhCn => 0,
+        UiLanguage::EnUs => 1,
+    }
+}
+
+fn decode_lang(raw: u8) -> UiLanguage {
+    if raw == 0 {
+        UiLanguage::ZhCn
+    } else {
+        UiLanguage::EnUs
+    }
+}
+
+unsafe fn register_hotkey_raw(hwnd: HWND, id: i32, hk: ParsedHotkey) -> bool {
+    // SAFETY: Caller runs on shell message-loop thread with live `hwnd`.
+    unsafe { RegisterHotKey(Some(hwnd), id, HOT_KEY_MODIFIERS(hk.modifiers), hk.vk).is_ok() }
+}
+
+unsafe fn unregister_hotkey_raw(hwnd: HWND, id: i32) {
+    // SAFETY: Caller runs on shell message-loop thread with live `hwnd`.
+    unsafe {
+        let _ = UnregisterHotKey(Some(hwnd), id);
+    }
 }

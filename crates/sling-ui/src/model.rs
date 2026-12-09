@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use gpui_kit::assets::IconName;
+use gpui_kit::{SharedString, assets::IconName};
 use sling_core::{AppId, ScoreBreakdown, SourceKind, UiLanguage};
 use sling_engine::{
     CMD_EMPTY_RECYCLE_ID, CMD_GRID_ID, CMD_LOCK_ID, CMD_RESCAN_ID, CMD_SETTINGS_ID, CMD_SLEEP_ID,
@@ -61,28 +61,28 @@ impl FilterTab {
 #[derive(Clone, Debug)]
 pub struct UiItem {
     pub id: AppId,
-    pub name: String,
-    pub subtitle: String,
-    pub description: String,
+    pub name: SharedString,
+    pub subtitle: SharedString,
+    pub description: SharedString,
     pub source: SourceKind,
-    pub executable: String,
+    pub executable: SharedString,
     pub target_path: PathBuf,
-    pub working_dir: String,
+    pub working_dir: SharedString,
     pub working_dir_path: PathBuf,
-    pub version: String,
-    pub category: String,
+    pub version: SharedString,
+    pub category: SharedString,
     pub arch_badge: Option<&'static str>,
     pub ai_keywords: Vec<String>,
     pub ai_source_label: Option<&'static str>,
     pub custom_aliases: Vec<String>,
-    pub aliases_display: String,
+    pub aliases_display: SharedString,
     pub icon: IconName,
     pub icon_path: Option<PathBuf>,
     pub gradient: (u32, u32),
     pub pinned: bool,
     pub launches: u32,
     pub last_launched_at: Option<i64>,
-    pub last_used: String,
+    pub last_used: SharedString,
     pub usb_relative: bool,
     pub score: Option<ScoreBreakdown>,
     pub hidden: bool,
@@ -171,30 +171,45 @@ impl UiItem {
             }
         };
 
+        let version: SharedString = app
+            .entry
+            .version
+            .as_deref()
+            .map(|v| SharedString::from(v.to_string()))
+            .unwrap_or_else(|| SharedString::new_static("—"));
+
         Self {
             id: app.entry.id.clone(),
-            name,
-            subtitle,
-            description,
+            name: name.into(),
+            subtitle: subtitle.into(),
+            description: description.into(),
             source: app.entry.source,
-            executable,
+            executable: executable.into(),
             target_path: app.entry.target_path.clone(),
-            working_dir,
+            working_dir: if working_dir == "—" {
+                SharedString::new_static("—")
+            } else {
+                working_dir.into()
+            },
             working_dir_path,
-            version: app.entry.version.clone().unwrap_or_else(|| "—".to_string()),
-            category,
+            version,
+            category: category.into(),
             arch_badge,
             ai_keywords: app.ai_keywords.clone(),
             ai_source_label,
             custom_aliases: app.custom_aliases.clone(),
-            aliases_display,
+            aliases_display: if aliases_display == "—" {
+                SharedString::new_static("—")
+            } else {
+                aliases_display.into()
+            },
             icon,
             icon_path,
             gradient,
             pinned: app.pinned,
             launches: app.launch_count,
             last_launched_at: app.last_launched_at,
-            last_used,
+            last_used: last_used.into(),
             usb_relative: app.entry.usb_relative,
             score: app.entry.score.clone(),
             hidden: app.hidden,

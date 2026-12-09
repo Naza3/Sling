@@ -113,8 +113,6 @@ pub const ZH: Strings = Strings {
     app_residency_tray_hint: "推荐：隐藏窗口后驻留系统托盘，热键秒开（<15ms）且支持托盘菜单。",
     app_residency_silent_hint: "无托盘图标极简常驻后台，仅通过全局热键瞬时唤起与隐藏。",
     app_residency_ondemand_hint: "零后台驻留：启动程序或按 Esc 失焦后自动退出进程。",
-    app_double_tap_heading: "双击修饰键快捷唤起（异步 Raw Input，关闭时零消息唤醒）",
-    app_double_tap_hint: "与主全局热键并存：支持双击 Ctrl / Alt / Shift 瞬时呼出，自动防误触 Ctrl+C、长按与 Ctrl+点击。",
     app_language_heading: "界面语言（实时生效，含系统托盘菜单）",
     app_language_hint: "跟随系统将自动检测 Windows 区域设置，也可手动固定中/英文界面。",
     app_dedup_heading: "重复程序去重策略（自动合并并无损保留置顶与使用记录）",

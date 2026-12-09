@@ -58,7 +58,6 @@ windows = { version = "0.62", features = [
     "Win32_System_Registry",
     "Win32_System_Shutdown",
     "Win32_System_Threading",
-    "Win32_UI_Input",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
@@ -71,7 +70,14 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 undocumented_unsafe_blocks = "deny"
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 1
+panic = "abort"
 strip = "symbols"
+opt-level = "z"
+
+[profile.release.package.sling-search]
+opt-level = 3
+
+[profile.release.package.sling-portable]
 opt-level = 3

@@ -134,7 +134,6 @@ impl SlingLauncher {
             args: Vec::new(),
             run_as_admin: false,
         };
-        let name = item.name;
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -142,11 +141,6 @@ impl SlingLauncher {
                 .await;
             let _ = this.update(cx, |view, cx| match res {
                 Ok(()) => {
-                    let msg = match view.lang {
-                        UiLanguage::ZhCn => format!("已打开 {name}"),
-                        UiLanguage::EnUs => format!("Opened {name}"),
-                    };
-                    view.status_toast = Some((msg.into(), true));
                     view.dismiss_or_quit(cx);
                 }
                 Err(err) => {

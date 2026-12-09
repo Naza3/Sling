@@ -2,8 +2,12 @@
 
 mod runtime;
 mod shell_loop;
+mod startup;
 
-use std::sync::{Arc, Mutex, atomic::AtomicBool};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Instant;
 
 use gpui_kit::{
@@ -13,21 +17,25 @@ use gpui_kit::{
 };
 use raw_window_handle::HasWindowHandle;
 use sling_core::{
-    AppExecutor, FileSearchBackend, JsonHttpClient, SecretStore as _, StorageMode, StoragePaths,
-    ThemePreference, UpdateInstaller, init_file_logger, install_panic_hook, log_error, log_info,
-    log_warn,
+    AppExecutor, AppId, FileSearchBackend, JsonHttpClient, SecretStore as _, StorageMode,
+    StoragePaths, ThemePreference, UpdateInstaller, init_file_logger, install_panic_hook,
+    log_error, log_info,
 };
-use sling_engine::{EngineVolumeMount, SlingEngine};
+use sling_engine::SlingEngine;
 use sling_ui::{LauncherCallbacks, SlingAssets, SlingLauncher, gpui_backdrop};
 use sling_win::{
     DpapiSecretStore, EverythingClient, NativeWindowHandle, POST_UPDATE_FLAG, ShellCommand,
     SingleInstanceGuard, WinHttpClient, WinShellHost, WinUpdateInstaller, WindowsPlatform,
-    cleanup_post_update_artifacts, detect_system_locale, enumerate_drive_volumes,
-    init_process_app_identity, is_autostart_enabled, set_autostart_enabled, volume_serial_for_path,
+    detect_system_locale, init_process_app_identity, is_autostart_enabled, set_autostart_enabled,
+    volume_serial_for_path,
 };
 
-use runtime::{AsyncFlag, AsyncSignalQueue, maybe_run_apply_update_helper, spawn_icon_warmup};
+use runtime::{
+    AsyncFlag, AsyncSignalQueue, IDLE_TRIM_AFTER_HIDE, IdleMemoryCompactor,
+    maybe_run_apply_update_helper, spawn_lazy_icon_loader,
+};
 use shell_loop::{initial_logical_size, spawn_shell_command_loop};
+use startup::{WatcherState, spawn_background_rescan_loop, spawn_deferred_watcher_and_cleanup};
 
 const AI_API_KEY_SECRET_NAME: &str = "ai_api_key";
 
@@ -54,9 +62,6 @@ fn main() {
     let paths = StoragePaths::detect()
         .unwrap_or_else(|_| StoragePaths::from_root(StorageMode::Portable, "data".into()));
     let cleanup_updates_dir = paths.updates_dir();
-    std::thread::spawn(move || {
-        cleanup_post_update_artifacts(&cleanup_updates_dir, env!("CARGO_PKG_VERSION"));
-    });
     init_file_logger(paths.log_file());
     install_panic_hook();
     log_info(&format!(
@@ -66,65 +71,79 @@ fn main() {
         gpui_kit::GPUI_FAST
     ));
 
-    let engine = match SlingEngine::bootstrap(paths) {
-        Ok(engine) => Arc::new(engine),
-        Err(err) => {
-            log_error(&format!("failed to bootstrap SlingEngine: {err}"));
-            return;
-        }
-    };
-    let bootstrap_ms = boot_started.elapsed().as_millis();
-    let cached_entries = engine.snapshot().entries.len();
-    let platform = Arc::new(WindowsPlatform::new());
-    let rescan_signal = Arc::new(AsyncFlag::new(true));
-
-    // 2. Trailing-edge debounced watcher across Start Menu, Scoop, and Portable roots.
-    let watcher_signal = Arc::clone(&rescan_signal);
-    let watcher = engine
-        .start_watcher(platform.watched_system_dirs(), move || {
-            watcher_signal.trigger();
+    // 2. Window-First Parallel Bootstrap: run SQLite/config/icon-index load & locale detection
+    // on a dedicated thread while the main thread immediately initializes GPUI + DirectWrite + D3D11.
+    let bootstrap_thread = std::thread::Builder::new()
+        .name("sling-bootstrap".into())
+        .spawn(move || {
+            let engine = SlingEngine::bootstrap(paths).map(Arc::new);
+            let locale = detect_system_locale();
+            let done_ms = boot_started.elapsed().as_millis();
+            (engine, locale, done_ms)
         })
-        .inspect_err(|err| log_warn(&format!("failed to start directory watcher: {err}")))
-        .ok()
-        .map(Arc::new);
-
-    // 3. Global hotkey + system tray + wake-broadcast receiver on dedicated Win32 thread.
-    let shell_queue = Arc::new(AsyncSignalQueue::<ShellCommand>::new());
-    let shell_queue_tx = Arc::clone(&shell_queue);
-    let initial_cfg = engine.config();
-    let system_locale = detect_system_locale();
-    let initial_lang = initial_cfg.language.resolve(&system_locale);
-    let shell_host = WinShellHost::start(
-        &initial_cfg.hotkey,
-        initial_cfg.double_tap_modifier,
-        initial_cfg.residency_mode.shows_tray(),
-        initial_lang,
-        move |cmd| {
-            shell_queue_tx.push(cmd);
-        },
-    )
-    .inspect_err(|err| {
-        log_error(&format!(
-            "failed to start WinShellHost (global hotkey/tray): {err}"
-        ));
-    })
-    .ok()
-    .map(Arc::new);
-    let shell_ms = boot_started.elapsed().as_millis();
-
-    let engine_for_app = Arc::clone(&engine);
-    let platform_for_app = Arc::clone(&platform);
-    let rescan_for_app = Arc::clone(&rescan_signal);
-    let shell_host_for_app = shell_host.clone();
-    let watcher_for_app = watcher.clone();
+        .ok();
 
     gpui_kit::application()
         .with_assets(SlingAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             sling_ui::bind_keys(cx);
+            let gpui_init_ms = boot_started.elapsed().as_millis();
 
+            let (engine_res, system_locale, bootstrap_ms) = match bootstrap_thread
+                .and_then(|h| h.join().ok())
+            {
+                Some(res) => res,
+                None => {
+                    let fallback = StoragePaths::detect().unwrap_or_else(|_| {
+                        StoragePaths::from_root(StorageMode::Portable, "data".into())
+                    });
+                    (
+                        SlingEngine::bootstrap(fallback).map(Arc::new),
+                        detect_system_locale(),
+                        boot_started.elapsed().as_millis(),
+                    )
+                }
+            };
+            let engine_for_app = match engine_res {
+                Ok(engine) => engine,
+                Err(err) => {
+                    log_error(&format!("failed to bootstrap SlingEngine: {err}"));
+                    cx.quit();
+                    return;
+                }
+            };
+            let cached_entries = engine_for_app.snapshot().entries.len();
+            let platform_for_app = Arc::new(WindowsPlatform::new());
+            let rescan_for_app = Arc::new(AsyncFlag::new(cached_entries == 0));
+            let manual_rescan_for_app = Arc::new(AtomicBool::new(false));
+
+            // 3. Global hotkey + system tray + wake-broadcast receiver (< 1 ms; tray IPC is async).
+            let shell_queue = Arc::new(AsyncSignalQueue::<ShellCommand>::new());
+            let shell_queue_tx = Arc::clone(&shell_queue);
             let boot_cfg = engine_for_app.config();
+            let initial_lang = boot_cfg.language.resolve(&system_locale);
+            let shell_host_for_app = WinShellHost::start(
+                &boot_cfg.hotkey,
+                boot_cfg.residency_mode.shows_tray(),
+                initial_lang,
+                move |cmd| {
+                    shell_queue_tx.push(cmd);
+                },
+            )
+            .inspect_err(|err| {
+                log_error(&format!(
+                    "failed to start WinShellHost (global hotkey/tray): {err}"
+                ));
+            })
+            .ok()
+            .map(Arc::new);
+            let shell_ms = boot_started.elapsed().as_millis();
+
+            // Single-mutex deferred watcher state populated after first-frame show (zero TOCTOU).
+            let watcher_state = Arc::new(Mutex::new(WatcherState::new()));
+            let icon_request_queue = Arc::new(AsyncSignalQueue::<Vec<AppId>>::new());
+
             let init_scale = boot_cfg.ui_scale();
             let (init_w, init_h, full_h) = initial_logical_size(&boot_cfg);
             let window_size = size(px(init_w), px(init_h));
@@ -148,8 +167,15 @@ fn main() {
             };
 
             let trigger_signal = Arc::clone(&rescan_for_app);
+            let manual_trigger = Arc::clone(&manual_rescan_for_app);
             let native_hwnd_slot = Arc::new(Mutex::new(None::<NativeWindowHandle>));
+            let idle_trim = IdleMemoryCompactor::spawn(
+                Arc::clone(&engine_for_app),
+                Arc::clone(&native_hwnd_slot),
+                cx,
+            );
             let hide_slot = Arc::clone(&native_hwnd_slot);
+            let hide_trim = idle_trim.clone();
             let backdrop_slot = Arc::clone(&native_hwnd_slot);
             let topmost_slot = Arc::clone(&native_hwnd_slot);
             let resize_slot = Arc::clone(&native_hwnd_slot);
@@ -157,10 +183,10 @@ fn main() {
             let focus_window_slot = Arc::clone(&native_hwnd_slot);
             let host_for_hk = shell_host_for_app.clone();
             let host_for_hk_suspend = shell_host_for_app.clone();
-            let host_for_double_tap = shell_host_for_app.clone();
             let host_for_residency = shell_host_for_app.clone();
             let host_for_lang = shell_host_for_app.clone();
-            let watcher_for_cb = watcher_for_app.clone();
+            let watcher_for_cb = Arc::clone(&watcher_state);
+            let icon_req_tx = Arc::clone(&icon_request_queue);
             let secret_store = Arc::new(DpapiSecretStore::new(&engine_for_app.paths().root_dir));
             let secret_has = Arc::clone(&secret_store);
             let secret_load = Arc::clone(&secret_store);
@@ -172,6 +198,7 @@ fn main() {
             let callbacks = LauncherCallbacks {
                 system_locale: system_locale.clone(),
                 on_rescan: Arc::new(move || {
+                    manual_trigger.store(true, Ordering::SeqCst);
                     trigger_signal.trigger();
                 }),
                 on_hide: Arc::new(move || {
@@ -179,6 +206,7 @@ fn main() {
                         && let Some(hwnd) = *guard
                     {
                         hwnd.hide();
+                        hide_trim.schedule(IDLE_TRIM_AFTER_HIDE);
                     }
                 }),
                 on_hotkey_change: Arc::new(move |spec| {
@@ -189,11 +217,6 @@ fn main() {
                 on_hotkey_suspend: Arc::new(move |suspended| {
                     if let Some(host) = host_for_hk_suspend.as_ref() {
                         host.set_hotkey_suspended(suspended);
-                    }
-                }),
-                on_double_tap_change: Arc::new(move |modifier| {
-                    if let Some(host) = host_for_double_tap.as_ref() {
-                        host.update_double_tap(modifier);
                     }
                 }),
                 on_backdrop_change: Arc::new(move |style, dark| {
@@ -248,8 +271,11 @@ fn main() {
                 }),
                 resolve_volume_serial: Arc::new(volume_serial_for_path),
                 on_watch_dir: Arc::new(move |dir| {
-                    if let Some(w) = watcher_for_cb.as_ref() {
-                        w.watch_dir(dir);
+                    WatcherState::watch_or_queue(&watcher_for_cb, dir);
+                }),
+                on_request_icons: Arc::new(move |ids| {
+                    if !ids.is_empty() {
+                        icon_req_tx.push(ids);
                     }
                 }),
                 file_search_backend: Some(file_search),
@@ -284,10 +310,11 @@ fn main() {
             let initial_font_px = boot_cfg.font_size_px_clamped();
             let initial_always_on_top = boot_cfg.always_on_top;
 
+            Theme::change(initial_theme, None, cx);
+            Theme::global_mut(cx).font_size = px(initial_font_px * init_scale);
+
             let mut built_view = None;
             let Ok(window_handle) = cx.open_window(options, |window, cx| {
-                Theme::change(initial_theme, Some(window), cx);
-                Theme::global_mut(cx).font_size = px(initial_font_px * init_scale);
                 if let Ok(raw_handle) = HasWindowHandle::window_handle(window)
                     && let Some(native) = NativeWindowHandle::from_window_handle(raw_handle)
                 {
@@ -339,83 +366,50 @@ fn main() {
                     }
                 }
                 log_info(&format!(
-                    "startup_ready: bootstrap_ms={bootstrap_ms} shell_ms={shell_ms} window_ready_ms={} cached_entries={cached_entries} hidden={start_hidden}",
+                    "startup_ready: bootstrap_ms={bootstrap_ms} shell_ms={shell_ms} window_ready_ms={} cached_entries={cached_entries} hidden={start_hidden} gpui_init_ms={gpui_init_ms}",
                     boot_started.elapsed().as_millis()
                 ));
             })
             .detach();
 
-            // 4. Event-driven shell command loop (zero idle polling).
+            // 4. Event-driven shell command loop + deferred post-show watcher & cleanup.
             spawn_shell_command_loop(
                 Arc::clone(&shell_queue),
                 Arc::clone(&native_hwnd_slot),
                 Arc::clone(&rescan_for_app),
+                Arc::clone(&manual_rescan_for_app),
                 Arc::clone(&engine_for_app),
+                idle_trim.clone(),
                 window_handle,
                 view.downgrade(),
                 cx,
             );
-
-            // 5. Event-driven background reconciliation + icon warm-up (zero idle polling).
-            let engine_bg = Arc::clone(&engine_for_app);
-            let platform_bg = Arc::clone(&platform_for_app);
-            let signal_bg = Arc::clone(&rescan_for_app);
-            let weak_view = view.downgrade();
-
-            cx.spawn(async move |cx| {
-                let mut logged_first_scan = false;
-                let logged_first_warmup = Arc::new(AtomicBool::new(false));
-                loop {
-                    signal_bg.wait().await;
-                    let _ = weak_view.update(cx, |view, cx| view.set_scanning(true, cx));
-                    let eng = Arc::clone(&engine_bg);
-                    let plat = Arc::clone(&platform_bg);
-                    let refreshed = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let mounts: Vec<EngineVolumeMount> = enumerate_drive_volumes()
-                                .into_iter()
-                                .map(|(drive_root, serial)| EngineVolumeMount {
-                                    drive_root,
-                                    serial,
-                                })
-                                .collect();
-                            eng.refresh_with_volumes(&[plat.as_ref()], mounts)
-                        })
-                        .await;
-                    match refreshed {
-                        Ok(snapshot) => {
-                            let _ = weak_view.update(cx, |view, cx| {
-                                view.apply_snapshot(Arc::clone(&snapshot), cx);
-                            });
-                            if !logged_first_scan {
-                                logged_first_scan = true;
-                                log_info(&format!(
-                                    "first_scan_done: total_since_boot_ms={} scan_duration_ms={} entries={}",
-                                    boot_started.elapsed().as_millis(),
-                                    snapshot.scan_duration_ms,
-                                    snapshot.entries.len()
-                                ));
-                            }
-                            spawn_icon_warmup(
-                                Arc::clone(&engine_bg),
-                                Arc::clone(&platform_bg),
-                                snapshot,
-                                weak_view.clone(),
-                                boot_started,
-                                Arc::clone(&logged_first_warmup),
-                                cx,
-                            );
-                        }
-                        Err(err) => {
-                            log_warn(&format!("background index scan failed: {err}"));
-                            let _ = weak_view.update(cx, |view, cx| {
-                                view.report_scan_error(&err.to_string(), cx);
-                            });
-                        }
-                    }
-                }
-            })
-            .detach();
+            spawn_lazy_icon_loader(
+                Arc::clone(&icon_request_queue),
+                Arc::clone(&engine_for_app),
+                Arc::clone(&platform_for_app),
+                view.downgrade(),
+                cx,
+            );
+            spawn_deferred_watcher_and_cleanup(
+                Arc::clone(&engine_for_app),
+                Arc::clone(&platform_for_app),
+                Arc::clone(&rescan_for_app),
+                Arc::clone(&watcher_state),
+                cleanup_updates_dir,
+                cx,
+            );
+            spawn_background_rescan_loop(
+                Arc::clone(&engine_for_app),
+                Arc::clone(&platform_for_app),
+                Arc::clone(&rescan_for_app),
+                Arc::clone(&manual_rescan_for_app),
+                idle_trim,
+                view.downgrade(),
+                cached_entries,
+                start_hidden,
+                boot_started,
+                cx,
+            );
         });
 }

@@ -11,14 +11,18 @@ mod update;
 mod watcher;
 mod web_provider;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use parking_lot::{Mutex, RwLock};
 use sling_core::{
-    AppDiscoverer, AppEntry, AppId, IconExtractor, JsonHttpClient, ProviderResult, ResultProvider,
-    SearchHit, SlingConfig, SlingResult, StoragePaths,
+    AppDiscoverer, AppEntry, AppId, IconExtractor, JsonHttpClient, ResultProvider, SearchHit,
+    SlingConfig, SlingResult, StoragePaths,
 };
 use sling_portable::{PortableDiscoverer, VolumeMount};
 use sling_search::{QueryMemoryMap, SearchDocument, SearchEngine};
@@ -98,10 +102,11 @@ pub struct SlingEngine {
     pub(crate) paths: StoragePaths,
     pub(crate) config: Arc<RwLock<SlingConfig>>,
     pub(crate) config_io_lock: Mutex<()>,
-    store: Mutex<store::Store>,
-    icons: IconCache,
+    pub(crate) store: Mutex<store::Store>,
+    pub(crate) icons: IconCache,
+    pruned_stale_icons: AtomicBool,
     search: SearchEngine,
-    providers: RwLock<Arc<[Arc<dyn ResultProvider>]>>,
+    pub(crate) providers: RwLock<Arc<[Arc<dyn ResultProvider>]>>,
     last_dedup_merges: RwLock<Vec<DedupMergeRecord>>,
     snapshot: RwLock<Arc<IndexSnapshot>>,
 }
@@ -128,6 +133,15 @@ impl SlingEngine {
             query_memory,
             Vec::new(),
         ));
+        // Single `read_dir` pass (< 1 ms) warms all already-cached disk icons so Frame 1 renders
+        // crisp native software icons with zero placeholder flash.
+        let initial_keys: Vec<_> = initial_snapshot
+            .entries
+            .iter()
+            .filter_map(|app| app.entry.icon_key.clone())
+            .collect();
+        icons.warm_from_disk(&initial_keys);
+        store.shrink_memory();
 
         let shared_config = Arc::new(RwLock::new(config));
         let default_providers: Arc<[Arc<dyn ResultProvider>]> = Arc::from(vec![
@@ -142,6 +156,7 @@ impl SlingEngine {
             config_io_lock: Mutex::new(()),
             store: Mutex::new(store),
             icons,
+            pruned_stale_icons: AtomicBool::new(false),
             search: SearchEngine::new(),
             providers: RwLock::new(default_providers),
             last_dedup_merges: RwLock::new(Vec::new()),
@@ -151,69 +166,6 @@ impl SlingEngine {
 
     pub fn paths(&self) -> &StoragePaths {
         &self.paths
-    }
-
-    /// Registers a pluggable [`ResultProvider`] extension (replacing any existing provider with
-    /// the same [`ResultProvider::name`] so repeated registration stays idempotent).
-    pub fn register_provider(&self, provider: Arc<dyn ResultProvider>) {
-        let mut guard = self.providers.write();
-        let mut next: Vec<Arc<dyn ResultProvider>> = guard.iter().cloned().collect();
-        if let Some(existing) = next.iter_mut().find(|p| p.name() == provider.name()) {
-            *existing = provider;
-        } else {
-            next.push(provider);
-        }
-        *guard = Arc::from(next);
-    }
-
-    /// Unregisters a previously registered [`ResultProvider`] by its [`ResultProvider::name`].
-    pub fn unregister_provider(&self, name: &str) -> bool {
-        let mut guard = self.providers.write();
-        let prev_len = guard.len();
-        let next: Vec<Arc<dyn ResultProvider>> =
-            guard.iter().filter(|p| p.name() != name).cloned().collect();
-        if next.len() == prev_len {
-            return false;
-        }
-        *guard = Arc::from(next);
-        true
-    }
-
-    /// Lists the names of all registered [`ResultProvider`] extensions in evaluation order.
-    pub fn provider_names(&self) -> Vec<&'static str> {
-        self.providers.read().iter().map(|p| p.name()).collect()
-    }
-
-    /// Queries all registered [`ResultProvider`] extensions via a zero-allocation `Arc` slice
-    /// snapshot (built-in Calculator, System Commands, and custom registered providers).
-    pub fn query_providers(&self, query: &str) -> Vec<ProviderResult> {
-        let providers = Arc::clone(&self.providers.read());
-        let mut out = Vec::new();
-        for provider in providers.iter() {
-            out.extend(provider.query(query));
-        }
-        out
-    }
-
-    /// Queries custom dynamic [`ResultProvider`] extensions (skipping built-in `"calculator"` and
-    /// `"system-commands"`, which already have dedicated UI surfaces) for live UI card display.
-    pub fn query_custom_providers(&self, query: &str) -> Vec<ProviderResult> {
-        if query.trim().is_empty() {
-            return Vec::new();
-        }
-        let providers = Arc::clone(&self.providers.read());
-        let mut out = Vec::new();
-        for provider in providers.iter() {
-            if matches!(provider.name(), "calculator" | "system-commands") {
-                continue;
-            }
-            out.extend(provider.query(query));
-            if out.len() >= 6 {
-                out.truncate(6);
-                break;
-            }
-        }
-        out
     }
 
     pub fn icons(&self) -> &IconCache {
@@ -301,13 +253,30 @@ impl SlingEngine {
         .with_volume_mounts(volume_mounts);
 
         let mut discovered = Vec::new();
-        if let Ok(portable_entries) = portable.discover() {
-            discovered.extend(portable_entries);
-        }
-        for discoverer in extra_discoverers {
-            if let Ok(items) = discoverer.discover() {
-                discovered.extend(items);
+        if extra_discoverers.is_empty() {
+            if let Ok(portable_entries) = portable.discover() {
+                discovered.extend(portable_entries);
             }
+        } else {
+            // Run portable PE discovery and Windows platform discovery concurrently.
+            let (portable_res, extra_batches) = std::thread::scope(|scope| {
+                let extra_handle = scope.spawn(|| {
+                    let mut out = Vec::new();
+                    for discoverer in extra_discoverers {
+                        if let Ok(items) = discoverer.discover() {
+                            out.extend(items);
+                        }
+                    }
+                    out
+                });
+                let portable_res = portable.discover();
+                let extra_items = extra_handle.join().unwrap_or_default();
+                (portable_res, extra_items)
+            });
+            if let Ok(portable_entries) = portable_res {
+                discovered.extend(portable_entries);
+            }
+            discovered.extend(extra_batches);
         }
         discovered.extend(SystemCommandProvider::catalog_entries());
 
@@ -333,9 +302,25 @@ impl SlingEngine {
         store.sync_offline_catalog_enrichments(&offline_rows)?;
         *self.last_dedup_merges.write() = deduped.merges;
         let snap = self.publish_locked(&store, elapsed_ms)?;
+        store.checkpoint_passive();
+        store.shrink_memory();
         drop(store);
         self.warm_icons_from_disk(&snap);
+        if !self.pruned_stale_icons.swap(true, Ordering::SeqCst) {
+            let live: HashSet<&str> = snap
+                .entries
+                .iter()
+                .filter_map(|app| app.entry.icon_key.as_ref().map(|k| k.0.as_str()))
+                .collect();
+            self.icons.prune_stale_files(&live);
+        }
         Ok(snap)
+    }
+
+    /// Releases cached SQLite pages and compacts internal icon index tables during idle residency.
+    pub fn shrink_memory(&self) {
+        self.store.lock().shrink_memory();
+        self.icons.shrink_to_fit();
     }
 
     /// Runs privacy-sanitized AI auto-classification & summary enrichment via an OpenAI-compatible
@@ -433,7 +418,7 @@ impl SlingEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sling_core::{SourceKind, StorageMode};
+    use sling_core::{ProviderResult, SourceKind, StorageMode};
 
     struct MockDiscoverer;
     impl AppDiscoverer for MockDiscoverer {

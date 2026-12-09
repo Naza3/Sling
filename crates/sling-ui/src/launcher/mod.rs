@@ -21,7 +21,7 @@ mod update_install_ops;
 mod update_ops;
 mod window_ops;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Instant;
@@ -29,12 +29,12 @@ use std::time::Instant;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, Pixels, Point, ScrollHandle,
     SharedString, Subscription, Window,
+    base::VirtualListScrollHandle,
     component::input::{InputEvent, InputState},
-    point, px,
 };
 use sling_core::{
-    AppExecutor, AppId, BackdropStyle, DeduplicationPolicy, DoubleTapModifier, LanguagePreference,
-    LauncherLayoutMode, ResidencyMode, SlingConfig, ThemePreference, UiLanguage, ViewMode,
+    AppExecutor, AppId, BackdropStyle, DeduplicationPolicy, LanguagePreference, LauncherLayoutMode,
+    ResidencyMode, SlingConfig, ThemePreference, UiLanguage, ViewMode,
 };
 use sling_engine::{IndexSnapshot, SlingEngine};
 
@@ -68,13 +68,15 @@ pub(super) enum ListRow {
 pub struct SlingLauncher {
     modal_focus_handle: FocusHandle,
     search_input: Entity<InputState>,
-    scroll_handle: ScrollHandle,
+    list_scroll_handle: VirtualListScrollHandle,
+    file_scroll_handle: ScrollHandle,
     grid_scroll_handle: ScrollHandle,
     inspector_scroll_handle: ScrollHandle,
     engine: Arc<SlingEngine>,
     executor: Arc<dyn AppExecutor>,
     snapshot: Arc<IndexSnapshot>,
     callbacks: LauncherCallbacks,
+    requested_icons: HashSet<AppId>,
     is_scanning: bool,
     native_dialog_count: usize,
     topmost_suspended_for_external: bool,
@@ -100,7 +102,6 @@ pub struct SlingLauncher {
     backdrop: BackdropStyle,
     window_opacity_percent: u8,
     residency_mode: ResidencyMode,
-    double_tap_modifier: DoubleTapModifier,
     layout_mode: LauncherLayoutMode,
     deduplication_policy: DeduplicationPolicy,
     language_pref: LanguagePreference,
@@ -157,7 +158,7 @@ impl SlingLauncher {
                     this.selected_idx = 0;
                     this.show_actions = false;
                     this.actions_anchor = None;
-                    this.scroll_handle.scroll_to_item(0);
+                    this.reset_list_scroll();
                     this.reset_inspector_scroll();
                     let q = this.query(cx);
                     this.sync_file_search_for_query(&q, cx);
@@ -228,17 +229,20 @@ impl SlingLauncher {
             }
         };
 
+        let initial_scanning = snapshot.entries.is_empty();
         Self {
             modal_focus_handle,
             search_input,
-            scroll_handle: ScrollHandle::new(),
+            list_scroll_handle: VirtualListScrollHandle::new(),
+            file_scroll_handle: ScrollHandle::new(),
             grid_scroll_handle: ScrollHandle::new(),
             inspector_scroll_handle: ScrollHandle::new(),
             engine,
             executor,
             snapshot,
             callbacks,
-            is_scanning: true,
+            requested_icons: HashSet::new(),
+            is_scanning: initial_scanning,
             native_dialog_count: 0,
             topmost_suspended_for_external: false,
             suppress_blur_until: None,
@@ -266,7 +270,6 @@ impl SlingLauncher {
                 SlingConfig::MAX_OPACITY_PERCENT,
             ),
             residency_mode: cfg.residency_mode,
-            double_tap_modifier: cfg.double_tap_modifier,
             layout_mode: cfg.layout_mode,
             deduplication_policy: cfg.deduplication_policy,
             language_pref,
@@ -313,7 +316,7 @@ impl SlingLauncher {
         self.file_search_gen
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.file_search_state = FileSearchUiState::Inactive;
-        self.scroll_handle.scroll_to_item(0);
+        self.reset_list_scroll();
         self.reset_inspector_scroll();
         self.search_input
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -329,24 +332,6 @@ impl SlingLauncher {
         self.selected_idx = 0;
         self.sync_window_size(window, cx);
         cx.notify();
-    }
-
-    pub(super) fn reset_inspector_scroll(&self) {
-        self.inspector_scroll_handle
-            .set_offset(point(px(0.0), px(0.0)));
-    }
-
-    pub(super) fn flush_dirty_config_async(&mut self, cx: &mut Context<Self>) {
-        if !self.config_dirty {
-            return;
-        }
-        self.config_dirty = false;
-        let engine = Arc::clone(&self.engine);
-        cx.background_executor()
-            .spawn(async move {
-                let _ = engine.flush_config();
-            })
-            .detach();
     }
 
     pub fn close_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {

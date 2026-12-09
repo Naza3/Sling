@@ -4,7 +4,7 @@ use gpui_kit::{
     component::{h_flex, v_flex},
     prelude::FluentBuilder as _,
 };
-use sling_core::{LauncherLayoutMode, StorageMode, ViewMode};
+use sling_core::{AppId, LauncherLayoutMode, SourceKind, StorageMode, ViewMode};
 use sling_engine::eval_quick_calc;
 
 use super::{
@@ -47,6 +47,16 @@ impl Render for SlingLauncher {
                 ViewMode::CategoryGrid => {
                     let (matched, total) = self.matched_items(&query);
                     let (sections, ordered) = group_grid_items(&self.items, &matched, self.lang);
+                    // Request lazy icon extraction for uncached grid cards (beyond top-32 warmup).
+                    let missing_grid_icons: Vec<AppId> = ordered
+                        .iter()
+                        .filter_map(|&idx| self.items.get(idx))
+                        .filter(|i| i.icon_path.is_none() && i.source != SourceKind::Command)
+                        .map(|i| i.id.clone())
+                        .collect();
+                    if !missing_grid_icons.is_empty() {
+                        self.request_missing_icons(missing_grid_icons);
+                    }
                     (calc, Vec::new(), sections, ordered, total)
                 }
             }
@@ -87,11 +97,22 @@ impl Render for SlingLauncher {
         };
         let scan_ms = self.snapshot.scan_duration_ms;
 
+        let viewport = window.viewport_size();
+        let rem_px = f32::from(window.rem_size());
         let header = self.render_header(&query, compact_collapsed, &p, cx);
         let filter_bar = (!compact_collapsed).then(|| self.render_filter_bar(&p, cx));
         let main_body = (!compact_collapsed).then(|| match self.view_mode {
             ViewMode::SearchList if !file_mode => self
-                .render_list_body(rows, &query, calc_result, provider_results, sel_idx, &p, cx)
+                .render_list_body(
+                    rows,
+                    &query,
+                    calc_result,
+                    provider_results,
+                    sel_idx,
+                    rem_px,
+                    &p,
+                    cx,
+                )
                 .into_any_element(),
             ViewMode::SearchList => self
                 .render_file_search_body(sel_idx, &p, cx)
@@ -109,8 +130,6 @@ impl Render for SlingLauncher {
         });
         let footer = (!compact_collapsed)
             .then(|| self.render_footer(mode_tag, scan_ms, total_matched, &p, cx));
-        let viewport = window.viewport_size();
-        let rem_px = f32::from(window.rem_size());
 
         v_flex()
             .id("sling-root")
@@ -201,7 +220,7 @@ impl Render for SlingLauncher {
                 this.selected_idx = 0;
                 this.show_actions = false;
                 this.actions_anchor = None;
-                this.scroll_handle.scroll_to_item(0);
+                this.reset_list_scroll();
                 this.reset_inspector_scroll();
                 this.sync_window_size(window, cx);
                 this.focus_search_input(window, cx);
@@ -216,7 +235,7 @@ impl Render for SlingLauncher {
                 this.selected_idx = 0;
                 this.show_actions = false;
                 this.actions_anchor = None;
-                this.scroll_handle.scroll_to_item(0);
+                this.reset_list_scroll();
                 this.reset_inspector_scroll();
                 this.sync_window_size(window, cx);
                 this.focus_search_input(window, cx);
@@ -394,8 +413,7 @@ impl Render for SlingLauncher {
                 let name: SharedString = active_item
                     .as_ref()
                     .map(|i| i.name.clone())
-                    .unwrap_or_else(|| "Sling".to_string())
-                    .into();
+                    .unwrap_or_else(|| SharedString::new_static("Sling"));
                 this.child(render_actions_popover(
                     name,
                     &active_actions,

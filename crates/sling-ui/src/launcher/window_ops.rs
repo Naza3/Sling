@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use gpui_kit::{App, Context, Window, component::Theme, px, size};
-use sling_core::{LauncherLayoutMode, ResidencyMode, SlingConfig, UiLanguage, ViewMode};
+use gpui_kit::{App, Context, ScrollStrategy, Window, component::Theme, point, px, size};
+use sling_core::{AppId, LauncherLayoutMode, ResidencyMode, SlingConfig, UiLanguage, ViewMode};
 
 use super::SlingLauncher;
 use crate::{
@@ -159,15 +159,67 @@ impl SlingLauncher {
         apply_theme_font_size(self.font_size_px, self.ui_scale_percent, window, cx);
     }
 
+    pub(super) fn reset_list_scroll(&self) {
+        self.list_scroll_handle
+            .scroll_to_item(0, ScrollStrategy::Top);
+        self.file_scroll_handle.scroll_to_item(0);
+    }
+
+    /// Requests on-demand background icon extraction for uncached visible items (deduped per snapshot).
+    pub(super) fn request_missing_icons(&mut self, ids: Vec<AppId>) {
+        let fresh: Vec<AppId> = ids
+            .into_iter()
+            .filter(|id| self.requested_icons.insert(id.clone()))
+            .collect();
+        if !fresh.is_empty() {
+            (self.callbacks.on_request_icons)(fresh);
+        }
+    }
+
+    pub(super) fn reset_inspector_scroll(&self) {
+        self.inspector_scroll_handle
+            .set_offset(point(px(0.0), px(0.0)));
+    }
+
+    pub(super) fn flush_dirty_config_async(&mut self, cx: &mut Context<Self>) {
+        if !self.config_dirty {
+            return;
+        }
+        self.config_dirty = false;
+        let engine = Arc::clone(&self.engine);
+        cx.background_executor()
+            .spawn(async move {
+                let _ = engine.flush_config();
+            })
+            .detach();
+    }
+
+    /// Clears transient UI overlays/results, restores any suspended hotkey recording, and flushes
+    /// pending config writes whenever the launcher hides via any path (`Esc`, blur, launch, tray
+    /// toggle, or external uninstaller handover).
+    pub fn prepare_for_hide(&mut self, cx: &mut Context<Self>) {
+        self.cancel_hotkey_recording(cx);
+        self.flush_dirty_config_async(cx);
+        self.show_actions = false;
+        self.actions_anchor = None;
+        self.status_toast = None;
+        self.settings_modal = None;
+        self.settings_subscriptions.clear();
+        self.metadata_editor = None;
+        self.file_search_gen.fetch_add(1, Ordering::SeqCst);
+        self.file_search_state = super::file_search_ops::FileSearchUiState::Inactive;
+    }
+
     /// Hides the launcher window in resident modes (`Tray` / `BackgroundSilent`), or flushes
     /// config and exits cleanly when configured for zero-residency `OnDemand` operation.
     pub(super) fn dismiss_or_quit(&mut self, cx: &mut Context<Self>) {
         if self.residency_mode == ResidencyMode::OnDemand {
+            self.cancel_hotkey_recording(cx);
             self.config_dirty = false;
             let _ = self.engine.flush_config();
             cx.quit();
         } else {
-            self.flush_dirty_config_async(cx);
+            self.prepare_for_hide(cx);
             let on_hide = Arc::clone(&self.callbacks.on_hide);
             cx.foreground_executor()
                 .spawn(async move {

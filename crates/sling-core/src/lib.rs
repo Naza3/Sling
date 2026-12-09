@@ -2,7 +2,6 @@
 
 mod config;
 mod diagnostics;
-mod double_tap;
 mod error;
 mod model;
 mod storage;
@@ -19,7 +18,6 @@ pub use diagnostics::{
     DiagnosticSummaryInput, MAX_LOG_BYTES, RollingFileLogger, format_diagnostic_summary,
     format_utc_timestamp, init_file_logger, install_panic_hook, log_error, log_info, log_warn,
 };
-pub use double_tap::{DoubleTapDetector, DoubleTapKeyEvent, DoubleTapModifier, ModifierKey};
 pub use error::{SlingError, SlingResult};
 pub use model::{
     AppEntry, AppId, IconKey, LaunchSpec, PortableRoot, ScoreBreakdown, SourceKind, UserOverride,

@@ -6,6 +6,8 @@ pub mod scanner;
 pub mod scorer;
 pub mod volume;
 
+use std::path::PathBuf;
+
 use pe::HostArch;
 pub use pe::{PeArch, PeMetadata};
 use sling_core::{AppDiscoverer, AppEntry, PortableRoot, SlingResult};
@@ -19,6 +21,7 @@ pub struct PortableDiscoverer {
     roots: Vec<PortableRoot>,
     ignored_dirs: Vec<String>,
     ignored_patterns: Vec<String>,
+    excluded_paths: Vec<PathBuf>,
     mounts: Vec<VolumeMount>,
     host_arch: HostArch,
 }
@@ -29,6 +32,7 @@ impl Default for PortableDiscoverer {
             roots: Vec::new(),
             ignored_dirs: Vec::new(),
             ignored_patterns: Vec::new(),
+            excluded_paths: Vec::new(),
             mounts: Vec::new(),
             host_arch: HostArch::current(),
         }
@@ -45,9 +49,15 @@ impl PortableDiscoverer {
             roots,
             ignored_dirs,
             ignored_patterns,
+            excluded_paths: Vec::new(),
             mounts: Vec::new(),
             host_arch: HostArch::current(),
         }
+    }
+
+    pub fn with_excluded_paths(mut self, paths: Vec<PathBuf>) -> Self {
+        self.excluded_paths = paths;
+        self
     }
 
     pub fn with_volume_mounts(mut self, mounts: Vec<VolumeMount>) -> Self {
@@ -91,6 +101,7 @@ impl AppDiscoverer for PortableDiscoverer {
                 root,
                 &self.mounts,
                 self.host_arch,
+                &self.excluded_paths,
                 &|dir| self.is_ignored_dir(dir),
                 &|stem| self.is_blacklisted_file(stem),
             ));
@@ -341,5 +352,45 @@ mod tests {
             Some("procexp64a.exe")
         );
         assert!(found[0].tags.contains(&"arm64".to_string()));
+    }
+
+    #[test]
+    fn excludes_self_storage_tree_without_skipping_sibling_prefix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root_path = tmp.path().join("Portable");
+        let sling_data = root_path.join("sling").join("data");
+        let staged = sling_data.join("updates").join("v0.2.0");
+        let sibling = root_path.join("sling").join("data2");
+        fs::create_dir_all(&staged).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+
+        fs::write(
+            staged.join("sling.exe"),
+            build_synthetic_pe(2, true, Some("Sling Staged")),
+        )
+        .unwrap();
+        fs::write(
+            sibling.join("tool.exe"),
+            build_synthetic_pe(2, true, Some("Sibling Tool")),
+        )
+        .unwrap();
+
+        let cfg = SlingConfig::default();
+        let root = PortableRoot {
+            root_id: "self".into(),
+            label: "Portable".into(),
+            path: root_path,
+            volume_serial: None,
+            max_depth: 4,
+            enabled: true,
+        };
+        let found =
+            PortableDiscoverer::new(vec![root], cfg.ignored_dirs, cfg.ignored_file_patterns)
+                .with_excluded_paths(vec![sling_data])
+                .discover()
+                .unwrap();
+
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Sibling Tool");
     }
 }

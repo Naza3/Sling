@@ -43,7 +43,7 @@ pub use store::{AiEnrichmentRecord, IndexedApp};
 pub use update::{
     check_github_latest_release, check_github_latest_release_from, parse_github_release_json,
 };
-pub use watcher::DirectoryWatcher;
+pub use watcher::{DirectoryWatcher, WatchFilter};
 pub use web_provider::WebSearchProvider;
 
 /// Immutable snapshot read lock-free by `sling-ui` on every keystroke.
@@ -221,9 +221,16 @@ impl SlingEngine {
         extra_dirs: Vec<PathBuf>,
         on_change: impl Fn() + Send + 'static,
     ) -> SlingResult<DirectoryWatcher> {
-        let mut dirs = self.watched_portable_dirs();
-        dirs.extend(extra_dirs);
-        DirectoryWatcher::start(dirs, Duration::from_millis(300), on_change)
+        let portable_dirs = self.watched_portable_dirs();
+        let ignored_dirs = self.config.read().ignored_dirs.clone();
+        let filter = WatchFilter::new(std::slice::from_ref(&self.paths.root_dir), &ignored_dirs);
+        DirectoryWatcher::start_filtered(
+            portable_dirs,
+            extra_dirs,
+            Duration::from_millis(1200),
+            filter,
+            on_change,
+        )
     }
 
     /// Runs portable + platform discoverers, attaches content-addressed `IconKey`s,
@@ -250,6 +257,7 @@ impl SlingEngine {
             cfg.ignored_dirs,
             cfg.ignored_file_patterns,
         )
+        .with_excluded_paths(vec![self.paths.root_dir.clone()])
         .with_volume_mounts(volume_mounts);
 
         let mut discovered = Vec::new();

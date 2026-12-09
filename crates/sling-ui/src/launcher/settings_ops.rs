@@ -365,6 +365,7 @@ impl SlingLauncher {
 
     pub fn toggle_portable_root_by_id(&mut self, root_id: &str, cx: &mut Context<Self>) {
         let engine = Arc::clone(&self.engine);
+        let on_watch_dir = Arc::clone(&self.callbacks.on_watch_dir);
         let on_rescan = Arc::clone(&self.callbacks.on_rescan);
         let id = root_id.to_string();
 
@@ -373,6 +374,13 @@ impl SlingLauncher {
                 .background_executor()
                 .spawn(async move {
                     let cfg = engine.toggle_portable_root(&id)?;
+                    if let Some(root) = cfg
+                        .portable_roots
+                        .iter()
+                        .find(|r| r.root_id == id && r.enabled)
+                    {
+                        (on_watch_dir)(&root.path);
+                    }
                     (on_rescan)();
                     Ok::<_, sling_core::SlingError>(cfg)
                 })

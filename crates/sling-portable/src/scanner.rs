@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use sling_core::{AppEntry, AppId, PortableRoot, ScoreBreakdown, SourceKind};
+use sling_core::{
+    AppEntry, AppId, PortableRoot, ScoreBreakdown, SourceKind, normalize_windows_path,
+    path_has_prefix_normalized, push_normalized_path_variants,
+};
 use walkdir::WalkDir;
 
 use crate::metadata::read_declared_apps;
@@ -22,6 +25,7 @@ pub fn scan_portable_root(
     root: &PortableRoot,
     mounts: &[VolumeMount],
     host_arch: HostArch,
+    excluded_paths: &[PathBuf],
     is_ignored_dir: &dyn Fn(&str) -> bool,
     is_blacklisted_file: &dyn Fn(&str) -> bool,
 ) -> Vec<AppEntry> {
@@ -30,6 +34,10 @@ pub fn scan_portable_root(
     }
     let live_root = resolve_root_path(root, mounts);
     if !live_root.is_dir() {
+        return Vec::new();
+    }
+    let excluded_prefixes = build_excluded_prefixes(&live_root, excluded_paths);
+    if is_under_excluded_prefix(&live_root, &excluded_prefixes) {
         return Vec::new();
     }
 
@@ -45,6 +53,9 @@ pub fn scan_portable_root(
         for dir in read_dir.flatten() {
             let p = dir.path();
             if p.is_dir() {
+                if is_under_excluded_prefix(&p, &excluded_prefixes) {
+                    continue;
+                }
                 let name = dir.file_name().to_string_lossy().into_owned();
                 if !name.starts_with('.') && !is_ignored_dir(&name) {
                     spec_dirs.push(p);
@@ -55,6 +66,9 @@ pub fn scan_portable_root(
 
     for app_dir in spec_dirs {
         for decl in read_declared_apps(&app_dir) {
+            if is_under_excluded_prefix(&decl.exe_path, &excluded_prefixes) {
+                continue;
+            }
             let Ok(rel_path) = decl.exe_path.strip_prefix(&live_root) else {
                 continue;
             };
@@ -126,6 +140,9 @@ pub fn scan_portable_root(
         .filter_entry(|entry| {
             if entry.depth() == 0 {
                 return true;
+            }
+            if is_under_excluded_prefix(entry.path(), &excluded_prefixes) {
+                return false;
             }
             if entry.file_type().is_dir() {
                 let name = entry.file_name().to_string_lossy();
@@ -385,4 +402,48 @@ fn first_component(rel: &Path) -> Option<String> {
 
 fn prettify_stem(stem: &str) -> String {
     stem.replace(['_', '-'], " ").trim().to_string()
+}
+
+fn build_excluded_prefixes(live_root: &Path, excluded_paths: &[PathBuf]) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in excluded_paths {
+        push_normalized_path_variants(&mut out, p);
+    }
+    let raw_root = normalize_windows_path(live_root);
+    if raw_root.is_empty() {
+        return out;
+    }
+    if let Ok(canon) = fs::canonicalize(live_root) {
+        let canon_root = normalize_windows_path(&canon);
+        if !canon_root.is_empty() && canon_root != raw_root {
+            if out
+                .iter()
+                .any(|pref| path_has_prefix_normalized(&canon_root, pref))
+                && !out.contains(&raw_root)
+            {
+                out.push(raw_root.clone());
+            }
+            let projected: Vec<String> = out
+                .iter()
+                .filter_map(|pref| {
+                    pref.strip_prefix(&canon_root)
+                        .and_then(|rest| rest.strip_prefix('\\'))
+                        .map(|rel| format!("{raw_root}\\{rel}"))
+                })
+                .filter(|p| !out.contains(p))
+                .collect();
+            out.extend(projected);
+        }
+    }
+    out
+}
+
+fn is_under_excluded_prefix(path: &Path, excluded_prefixes: &[String]) -> bool {
+    if excluded_prefixes.is_empty() {
+        return false;
+    }
+    let norm = normalize_windows_path(path);
+    excluded_prefixes
+        .iter()
+        .any(|pref| path_has_prefix_normalized(&norm, pref))
 }

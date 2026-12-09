@@ -23,7 +23,10 @@ pub use model::{
     AppEntry, AppId, IconKey, LaunchSpec, PortableRoot, ScoreBreakdown, SourceKind, UserOverride,
     ViewMode,
 };
-pub use storage::{StorageMode, StoragePaths};
+pub use storage::{
+    StorageMode, StoragePaths, normalize_windows_path, path_has_prefix_normalized,
+    push_normalized_path_variants,
+};
 pub use traits::{
     AppDiscoverer, AppExecutor, FileSearchBackend, FileSearchItem, FileSearchOutcome,
     IconExtractor, JsonHttpClient, ProviderAction, ProviderResult, ResultProvider, SearchHit,

@@ -109,6 +109,8 @@
   - **窗口优先冷启动**：将 `SlingEngine::bootstrap` 与系统区域探测并行重叠到 GPUI/DirectWrite 初始化中（`apps/sling/src/startup.rs`），`WinShellHost` 托盘图标改为异步入队 `shell_wnd_proc`，延后 `DirectoryWatcher`（`WatcherState` 单锁原子移交）与更新清理，引入缓存启动重扫宽限窗口（前台 `900 ms` / 后台 `150 ms`，手动重扫保留即时转圈反馈），SQLite 在 `user_version >= 2` 且 6 张核心表完备时跳过冗余 DDL（`store/schema.rs` 事务化建表），`IconCache::warm_from_disk` 改为无锁单次 `read_dir`，多源发现与卷扫描全面 `std::thread::scope` 并行——缓存冷启动 P50 从 `270 ms`（墙钟 ~`299 ms`）降至 **`219 ms`** 内部耗时（墙钟 **`252.8 ms`**）。
   - **运行时内存与虚拟列表**：主结果区（含计算器与 Provider 卡片）全面迁移至带 `.overflow_hidden()` 的 `v_virtual_list`，图标提取/缓存降为 `64×64`（`v64|` 前缀并自动清理旧 `v96|` 缓存），启动预热限顶 Top-32 并为搜索列表与分类网格（`Ctrl+G`）补齐独立 STA 线程按需懒加载 + `InFlightGuard` 并发去重，`UiItem` 改用零拷贝 `SharedString`，压缩 `SearchDocument` 与 SQLite（`cache_size = -1000`、`shrink_memory()`、`wal_checkpoint(PASSIVE)`），统一全路径对称 `prepare_for_hide` 瞬态清理与可即时取消的 `IdleMemoryCompactor`（`trim_process_working_set`）——活动窗口私有工作集由 `48.33 MB` 降至 **`33.98 MB`**（提交内存 `59.24 → 42.47 MB`），后台托盘常驻私有工作集降至 **`1.24 MB`**（`0%` CPU、`0` 句柄漂移），托盘唤起延迟保持 **`15.9 ms` P50**。
 
+  - **目录监听自触发死循环与噪声过滤硬化**：在 `sling-core::storage` 沉淀共享 Windows 词法/UNC/Unicode 路径规范化；在 `PortableDiscoverer` 与 `DirectoryWatcher`（`watcher/{mod,filter}.rs`）双向实施兼容联接/`subst`/8.3 别名的自身数据目录排除；启用 `ReadDirectoryChangesExW` 内核级文件/目录分类、`1200 ms` 尾沿防抖与单通道即时 `Drop`；严格按启动目标与目录深度过滤事件（彻底拦截 `.db-wal`/`settings.json`/原子保存与日志轮转/深层扩展 `manifest.json`，同时精准响应安装、回收站删除、重命名、根目录移除与 `Flag::Rescan`）。
+
 ### Milestone 6 自动化验收汇总
 - `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（**0 条模块化软告警**、Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、`cargo fmt`、`clippy -D warnings` 全绿）。
-- `cargo test --workspace`：**177 项全通过 / 0 失败**（`core` 28、`portable` 16、`search` 14、`win` 53、`engine` 33、`ui` 8 单元 + 25 无头 GPUI 集成测试）。
+- `cargo test --workspace`：**180 项全通过 / 0 失败**（`core` 29、`portable` 17、`search` 14、`win` 53、`engine` 34、`ui` 8 单元 + 25 无头 GPUI 集成测试）。

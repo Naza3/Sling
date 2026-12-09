@@ -104,6 +104,94 @@ impl StoragePaths {
     }
 }
 
+/// Normalizes a Windows path lexically for case-insensitive prefix comparisons:
+/// converts `/` to `\`, handles verbatim (`\\?\`, `\\.\`) and verbatim UNC (`\\?\UNC\`)
+/// prefixes case-insensitively, collapses `.` / `..` / duplicate `\`, trims trailing `\`,
+/// and applies Unicode `.to_lowercase()` matching NTFS case folding.
+pub fn normalize_windows_path(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('/', "\\");
+    let lower_bytes = raw.as_bytes();
+
+    let (is_unc, rest) = if lower_bytes.len() >= 8
+        && (lower_bytes[..8].eq_ignore_ascii_case(br"\\?\unc\")
+            || lower_bytes[..8].eq_ignore_ascii_case(br"\\.\unc\"))
+    {
+        (true, &raw[8..])
+    } else if raw.starts_with(r"\\?\") || raw.starts_with(r"\\.\") {
+        (false, &raw[4..])
+    } else if let Some(stripped) = raw.strip_prefix(r"\\") {
+        (true, stripped)
+    } else {
+        (false, raw.as_str())
+    };
+
+    let mut parts: Vec<&str> = Vec::new();
+    let mut min_len = if is_unc { 2usize } else { 0usize };
+    let mut saw_first = false;
+
+    for seg in rest.split('\\') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if !saw_first {
+            saw_first = true;
+            if !is_unc
+                && seg.len() == 2
+                && seg.as_bytes()[0].is_ascii_alphabetic()
+                && seg.as_bytes()[1] == b':'
+            {
+                min_len = 1;
+            }
+        }
+        if seg == ".." {
+            if parts.len() > min_len && parts.last() != Some(&"..") {
+                parts.pop();
+            } else if !is_unc && min_len == 0 {
+                parts.push(seg);
+            }
+        } else {
+            parts.push(seg);
+        }
+    }
+
+    let joined = if is_unc {
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!("\\\\{}", parts.join("\\"))
+        }
+    } else {
+        parts.join("\\")
+    };
+    joined.to_lowercase()
+}
+
+/// Returns `true` iff `norm_path` equals `norm_prefix` or lies strictly beneath it on a
+/// `\` component boundary (both inputs must come from [`normalize_windows_path`]).
+pub fn path_has_prefix_normalized(norm_path: &str, norm_prefix: &str) -> bool {
+    if norm_prefix.is_empty() {
+        return false;
+    }
+    norm_path == norm_prefix
+        || norm_path
+            .strip_prefix(norm_prefix)
+            .is_some_and(|rest| rest.starts_with('\\'))
+}
+
+/// Appends the normalized raw path and (when resolvable and distinct) canonicalized path to `out`.
+pub fn push_normalized_path_variants(out: &mut Vec<String>, path: &Path) {
+    let norm = normalize_windows_path(path);
+    if !norm.is_empty() && !out.contains(&norm) {
+        out.push(norm);
+    }
+    if let Ok(canon) = fs::canonicalize(path) {
+        let canon_norm = normalize_windows_path(&canon);
+        if !canon_norm.is_empty() && !out.contains(&canon_norm) {
+            out.push(canon_norm);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,5 +251,42 @@ mod tests {
         paths.ensure_dirs().unwrap();
         assert!(paths.icon_cache_dir.is_dir());
         assert!(paths.logs_dir.is_dir());
+    }
+
+    #[test]
+    fn normalizes_verbatim_unc_dots_mixed_slashes_and_unicode_case() {
+        assert_eq!(
+            normalize_windows_path(Path::new(r"\\?\UNC\MyServer\Share\Portable\.\Sling\data\")),
+            r"\\myserver\share\portable\sling\data"
+        );
+        assert_eq!(
+            normalize_windows_path(Path::new(r"\\MyServer\Share\Portable\A\..\Sling\data")),
+            r"\\myserver\share\portable\sling\data"
+        );
+        assert_eq!(
+            normalize_windows_path(Path::new(r"//?\D:/Portable//.\Sub/../Sling/Data/")),
+            r"d:\portable\sling\data"
+        );
+        assert_eq!(
+            normalize_windows_path(Path::new(r"D:\Übungen\Sling\Data")),
+            normalize_windows_path(Path::new(r"d:\übungen\sling\data"))
+        );
+        assert!(path_has_prefix_normalized(
+            r"d:\portable\sling\data\sling.db",
+            r"d:\portable\sling\data"
+        ));
+        assert!(!path_has_prefix_normalized(
+            r"d:\portable\sling\data2\tool.exe",
+            r"d:\portable\sling\data"
+        ));
+        assert!(path_has_prefix_normalized(r"d:\foo.exe", r"d:"));
+        assert_eq!(
+            normalize_windows_path(Path::new(r"\\?\UNC\Srv\Sh\..\..\..\Escape")),
+            r"\\srv\sh\escape"
+        );
+        assert_eq!(
+            normalize_windows_path(Path::new(r"..\..\a\b\..\c")),
+            r"..\..\a\c"
+        );
     }
 }

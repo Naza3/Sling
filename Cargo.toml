@@ -13,7 +13,7 @@ members = [
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 keywords = ["launcher", "windows", "portable", "gpui", "productivity"]
@@ -40,7 +40,7 @@ parking_lot = "0.12"
 pinyin = "0.11"
 png = "0.18"
 raw-window-handle = "0.6"
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 serde_json = "1"
 tempfile = "3"
 walkdir = "2.5"

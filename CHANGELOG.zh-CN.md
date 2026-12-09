@@ -8,6 +8,9 @@
 
 ## [Unreleased]
 
+### 安全修复
+- **修复内嵌 SQLite 与 `serde_json` 的 RustSec 安全通告**：将 `rusqlite` 升级至 `0.41.1`（`libsqlite3-sys` `0.38.2 → 0.39.1`，内嵌 SQLite `3.54.1`，修复 `RUSTSEC-2026-0459` / `CVE-2026-119375`）、`serde_json` 升级至 `1.0.157`（修复 `RUSTSEC-2026-0649`、`RUSTSEC-2026-0650` 与 `RUSTSEC-2026-0659`），并将 `serde`/`serde_core`/`serde_derive` 刷新至 `1.0.230`（消除 yanked 警告）；工作区最低 Rust 版本（MSRV）同步调整为 `1.89+`。
+
 ## [0.2.0] - 2026-12-09
 
 ### 新增

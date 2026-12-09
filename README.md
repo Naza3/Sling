@@ -15,7 +15,7 @@
 <p align="center">
   <a href="./LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License: MIT OR Apache-2.0" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D6.svg" alt="Platform: Windows 10 / 11" />
-  <img src="https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-orange.svg" alt="Rust 1.88+" />
+  <img src="https://img.shields.io/badge/rust-1.89%2B%20(edition%202024)-orange.svg" alt="Rust 1.89+" />
 </p>
 
 ---
@@ -111,7 +111,7 @@ Each GitHub Release publishes ready-to-use manifests stamped with real version n
 ### Prerequisites
 
 - **OS**: Windows 10 (1809+) or Windows 11 (`x86_64` or `aarch64`)
-- **Rust**: `1.88+` (Edition 2024; verified on `1.100`)
+- **Rust**: `1.89+` (Edition 2024; verified on `1.100`)
 - **Windows 10/11 SDK**: Required for `rc.exe` (embedding icon/version/manifest resources) and `fxc.exe` (compiling `gpui-fast` HLSL shaders in release builds)
 
 ### Build & Run

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Patched Bundled SQLite & `serde_json` RustSec Advisories**: Upgraded `rusqlite` `0.40.2 → 0.41.1` (`libsqlite3-sys` `0.38.2 → 0.39.1`, bundling SQLite `3.54.1` to remediate `RUSTSEC-2026-0459` / `CVE-2026-119375`), `serde_json` `1.0.154 → 1.0.157` (remediating `RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, and `RUSTSEC-2026-0659`), and `serde`/`serde_core`/`serde_derive` `1.0.229 → 1.0.230` (clearing yanked crate warnings), raising workspace MSRV to Rust `1.89+`.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added

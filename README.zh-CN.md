@@ -15,7 +15,7 @@
 <p align="center">
   <a href="./LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="协议：MIT OR Apache-2.0" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D6.svg" alt="平台：Windows 10 / 11" />
-  <img src="https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-orange.svg" alt="Rust 1.88+" />
+  <img src="https://img.shields.io/badge/rust-1.89%2B%20(edition%202024)-orange.svg" alt="Rust 1.89+" />
 </p>
 
 ---
@@ -111,7 +111,7 @@ Sling 启动时自动探测存储位置：
 ### 环境要求
 
 - **操作系统**：Windows 10（1809+）或 Windows 11（`x86_64` / `aarch64`）
-- **Rust 工具链**：`1.88+`（Edition 2024；已在 `1.100` 验证）
+- **Rust 工具链**：`1.89+`（Edition 2024；已在 `1.100` 验证）
 - **Windows 10/11 SDK**：需包含 `rc.exe`（嵌入图标/版本/清单资源）与 `fxc.exe`（Release 构建编译 `gpui-fast` HLSL 着色器）
 
 ### 编译与运行

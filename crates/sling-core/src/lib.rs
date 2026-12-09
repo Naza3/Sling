@@ -118,6 +118,14 @@ mod tests {
         );
         assert_eq!(
             deny_val
+                .get("bans")
+                .and_then(|b| b.get("allow-wildcard-paths"))
+                .and_then(toml::Value::as_bool),
+            Some(true),
+            "deny.toml must allow private (publish = false) internal workspace path dependencies"
+        );
+        assert_eq!(
+            deny_val
                 .get("sources")
                 .and_then(|s| s.get("unknown-registry"))
                 .and_then(toml::Value::as_str),

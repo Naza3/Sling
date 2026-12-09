@@ -37,9 +37,11 @@ allow = [
 
 [bans]
 # Warn on transitive version duplicates (GPUI/Win32 graphs pull overlapping ecosystem crates);
-# strictly forbid wildcard version specs in Cargo.toml.
+# strictly forbid wildcard version specs on registry crates while allowing private (`publish = false`)
+# internal workspace `path` dependencies.
 multiple-versions = "warn"
 wildcards = "deny"
+allow-wildcard-paths = true
 highlight = "all"
 deny = []
 

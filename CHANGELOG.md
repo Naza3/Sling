@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
 ### Added
 - **Web Search Prefixes, Direct URLs & Actionable Provider Cards (M6.1)**: Extended `ProviderResult` with `ProviderAction::{Copy, OpenUrl, OpenPath}`, added live-configurable `WebSearchProvider` (`g` / `bd` / `bi` / `gh` / `b` / `zh` / `cr` defaults + direct `http(s)://` URL detection with strict scheme/host guards), and unified keyboard navigation (`↑`/`↓`, `Enter`, `Ctrl+Shift+C`) across provider cards and app rows.
 - **Zero-DLL Pure-Win32 Everything File Search (M6.3)**: Implemented native `WM_COPYDATA` Everything IPC (`QUERY2W` with distinct-token `QUERYW` fallback across Everything 1.4 & 1.5a) behind a 45 ms debounced non-blocking background worker triggered by `<prefix> <query>` (default `f `), supporting `↑`/`↓` navigation, `Enter` open, `Ctrl+O` Explorer reveal, and `Ctrl+Shift+C` path copy.

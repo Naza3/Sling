@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
 
 PackageIdentifier: Sling.Sling
-PackageVersion: 0.1.0
+PackageVersion: 0.2.0
 PackageLocale: en-US
 Publisher: Sling Contributors
 PublisherUrl: https://github.com/Naza3/Sling
@@ -24,6 +24,6 @@ Tags:
   - rust
   - gpui
   - windows
-ReleaseNotesUrl: https://github.com/Naza3/Sling/releases/tag/v0.1.0
+ReleaseNotesUrl: https://github.com/Naza3/Sling/releases/tag/v0.2.0
 ManifestType: defaultLocale
 ManifestVersion: 1.10.0

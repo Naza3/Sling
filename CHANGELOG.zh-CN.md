@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
 ### 新增
 - **网页快捷搜索、网址直达与可执行 Provider 卡片（M6.1）**：为 `ProviderResult` 新增 `ProviderAction::{Copy, OpenUrl, OpenPath}`；内置热更新 `WebSearchProvider`（默认支持 `g` / `bd` / `bi` / `gh` / `b` / `zh` / `cr` 前缀及带严格协议与主机校验的 `http(s)://` 网址直达）；实现 Provider 卡片与下方应用列表统一键盘导航（`↑`/`↓`、`Enter`、`Ctrl+Shift+C`）。
 - **零 DLL 纯 Win32 Everything 极速文件搜索（M6.3）**：零第三方 DLL 实现原生 `WM_COPYDATA` Everything IPC（`QUERY2W` 优先并带独立令牌 `QUERYW` 回退，同时兼容 Everything 1.4 与 1.5a），经由 45 ms 防抖后台线程响应 `<前缀> <关键词>`（默认 `f `），支持 `↑`/`↓` 选择、`Enter` 打开、`Ctrl+O` 在资源管理器定位与 `Ctrl+Shift+C` 复制路径。

@@ -86,13 +86,12 @@
 - `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（**0 条模块化软告警**、Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、`cargo fmt`、`clippy -D warnings` 全绿）。
 - `cargo test --workspace`：**138 项全通过 / 0 失败**（`core` 17、`portable` 16、`search` 14、`win` 40、`engine` 28、`ui` 8 单元 + 15 无头 GPUI 集成测试）。
 
-## Milestone 6 — 网页直达前缀、双击修饰键、免 DLL Everything 文件检索与去重审计（`[已完成]` · `v0.2.0` 路线）
+## Milestone 6 — 网页直达前缀、免 DLL Everything 文件检索、便携自更新与极致性能优化（`[已完成]` · `v0.2.0` 路线）
 - [x] **M6.1 — 网页直达、自定义搜索前缀与可执行 `ResultProvider` 卡片**：
   - 在 `sling-core` 为 `ProviderResult` 扩展 `ProviderAction::{Copy, OpenUrl, OpenPath}`，实现 RFC 3986 百分号编码、严格 `http(s)://` 安全网址校验（`is_safe_web_url`，拒收首尾空白、空主机与非 HTTP 协议）、强类型 `WebShortcutError` 及 `SlingConfig.web_shortcuts`（默认 `g` / `bd` / `bi` / `gh` / `b` / `zh` / `cr`）。
   - 在 `sling-engine` 实现共享实时配置的 `WebSearchProvider`（零重启生效），并在 `sling-ui` 打通顶部扩展卡片与列表的统一键盘导航（`↑`/`↓`、`Enter`、`Ctrl+Shift+C`），同时根治 `InputEvent::PressEnter` 与 `ConfirmItem` 双重触发 `Enter` 的潜伏缺陷。
-- [x] **M6.2 — 异步 Win32 Raw Input 双击修饰键全局唤起**：
-  - 在 `sling-core::double_tap` 实现纯 Rust `DoubleTapModifier`（`关闭 / 双击 Ctrl / 双击 Alt / 双击 Shift`）与确定性 `DoubleTapDetector` 状态机，精准拒绝长按自动连发、`Ctrl+C`、`Alt+Shift` 切换输入法、`AltGr`、极速 `Ctrl+点击` 与三击双触发，并内置 `1500 ms` UAC/锁屏丢抬起自愈与 `WM_POWERBROADCAST` 休眠复位。
-  - 在 `sling-win::shell_host::raw_input` 采用零堆分配栈缓冲 `WM_INPUT`（仅启用时注册 `RIDEV_INPUTSINK`，关闭时 `RIDEV_REMOVE` 保持零后台消息唤醒），支持在设置页实时热切换。
+- [x] **M6.2 — 双击修饰键全局唤起 *（已于 M6.7 精简下线）***：
+  - 曾基于 Raw Input（`RIDEV_INPUTSINK`）实现原型，后于 M6.7 移除（清理 `sling-core::double_tap`、`sling-win::shell_host::raw_input` 与 `Win32_UI_Input` 特性）以保持 `WinShellHost` 极简，同时保留对旧版 `config.toml` 中 `double_tap_modifier` 的无损向后兼容反序列化。
 - [x] **M6.3 — 免 DLL 原生 Win32 Everything 全盘文件秒搜（`WM_COPYDATA`）**：
   - 在 `crates/sling-win/src/everything/{mod,protocol}.rs` 实现零第三方 DLL 的纯 Win32 `EverythingClient`，支持 Everything IPC v2（`QUERY2W`）与自动 v1（`QUERYW`）降级，兼容 Everything 1.4 与 1.5 Alpha（`EVERYTHING_TASKBAR_NOTIFICATION_(1.5a)`），配备 UIPI 消息放行、`ReplyWindowGuard`（`Box<RefCell<ReplySlot>>` 防释放序 UAF 与重入 UB）、非死锁 `SMTO_ABORTIFHUNG` 与全量边界/条数上限校验。
   - 在 `sling-ui::launcher::file_search_{ops,view}` 实现 `45 ms` 防抖的非阻塞后台查询（默认输入 `f 关键词` 触发），支持 `↑`/`↓` 选择、`Enter` 打开、`Ctrl+O` 资源管理器定位、`Ctrl+Shift+C` 复制路径及未运行友好提示。
@@ -105,7 +104,11 @@
 - [x] **M6.6 — 一键原子发版脚本（方案 A）与便携自动下载/安全退出安装自更新（方案 B2）**：
   - 新增 [`scripts/prepare-release.ps1`](../scripts/prepare-release.ps1)，严格校验 SemVer 2.0.0 与日历日期，一键原子同步 `Cargo.toml`、`Cargo.lock`（`--offline`）、`packaging/scoop/sling.json`（保留 `autoupdate` 的 `v$version` 模板）、全部 4 个 `packaging/winget/*.yaml` 及中英双语 `CHANGELOG*.md` 归档，支持 `-DryRun`、进程内双语发布说明预览、版本一致测试及 `-Commit` 原子提交打标。
   - 在 `sling-core::update_install`、`sling-win::http::download`、`sling-win::updater::{mod,sha256,zip_extract,apply,cleanup}`、`sling-ui::launcher::update_install_ops` 与 `apps/sling/src/runtime.rs` 贯通零后台常驻的 B2 自更新管线：5A 便携模式自动后台下载校验并在底栏/关于页提示「退出并安装」，标准可写模式支持手动一键下载，Scoop/WinGet 自动识别并改为安全复制升级命令；全链路覆盖 WinHTTP 重定向白名单（原生系统代理 + `HTTPS_PROXY` 传输层回退）、Windows CNG SHA-256 校验、纯 Rust 有界内存 ZIP 解压与宿主 PE 校验、防重解析点/防系统目录/防 PID 复用且支持回滚的 `--apply-update` 自替换（保持 5A 便携日志隔离），以及 `--post-update` 互斥锁重试与启动自动清理。
+- [x] **M6.7 — Release 体积瘦身、窗口优先冷启动与运行时内存优化**：
+  - **体积瘦身（`-58.7%`）**：将 `[profile.release]` 优化为 `lto = "fat"`、`codegen-units = 1`、`panic = "abort"`、`strip = "symbols"`、`opt-level = "z"`，同时为 `sling-search` 与 `sling-portable` 保持 `opt-level = 3`，零 UPX/Nightly 依赖下将静态单文件 `sling.exe` 由 `32.58 MiB`（`34.16 MB`）无损压降至 **`13.45 MiB`**（`14.11 MB`）。
+  - **窗口优先冷启动**：将 `SlingEngine::bootstrap` 与系统区域探测并行重叠到 GPUI/DirectWrite 初始化中（`apps/sling/src/startup.rs`），`WinShellHost` 托盘图标改为异步入队 `shell_wnd_proc`，延后 `DirectoryWatcher`（`WatcherState` 单锁原子移交）与更新清理，引入缓存启动重扫宽限窗口（前台 `900 ms` / 后台 `150 ms`，手动重扫保留即时转圈反馈），SQLite 在 `user_version >= 2` 且 6 张核心表完备时跳过冗余 DDL（`store/schema.rs` 事务化建表），`IconCache::warm_from_disk` 改为无锁单次 `read_dir`，多源发现与卷扫描全面 `std::thread::scope` 并行——缓存冷启动 P50 从 `270 ms`（墙钟 ~`299 ms`）降至 **`219 ms`** 内部耗时（墙钟 **`252.8 ms`**）。
+  - **运行时内存与虚拟列表**：主结果区（含计算器与 Provider 卡片）全面迁移至带 `.overflow_hidden()` 的 `v_virtual_list`，图标提取/缓存降为 `64×64`（`v64|` 前缀并自动清理旧 `v96|` 缓存），启动预热限顶 Top-32 并为搜索列表与分类网格（`Ctrl+G`）补齐独立 STA 线程按需懒加载 + `InFlightGuard` 并发去重，`UiItem` 改用零拷贝 `SharedString`，压缩 `SearchDocument` 与 SQLite（`cache_size = -1000`、`shrink_memory()`、`wal_checkpoint(PASSIVE)`），统一全路径对称 `prepare_for_hide` 瞬态清理与可即时取消的 `IdleMemoryCompactor`（`trim_process_working_set`）——活动窗口私有工作集由 `48.33 MB` 降至 **`33.98 MB`**（提交内存 `59.24 → 42.47 MB`），后台托盘常驻私有工作集降至 **`1.24 MB`**（`0%` CPU、`0` 句柄漂移），托盘唤起延迟保持 **`15.9 ms` P50**。
 
 ### Milestone 6 自动化验收汇总
 - `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（**0 条模块化软告警**、Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、`cargo fmt`、`clippy -D warnings` 全绿）。
-- `cargo test --workspace`：**178 项全通过 / 0 失败**（`core` 31、`portable` 16、`search` 14、`win` 54、`engine` 32、`ui` 8 单元 + 23 无头 GPUI 集成测试）。
+- `cargo test --workspace`：**177 项全通过 / 0 失败**（`core` 28、`portable` 16、`search` 14、`win` 53、`engine` 33、`ui` 8 单元 + 25 无头 GPUI 集成测试）。

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-12
+
 ### Performance
 - **Sub-Second First-Wake After Reboot & HDD-Resilient Background Residency**:
   - **Eliminated Hard Page-Fault Storms on First Hotkey Wake**: Removed `SetProcessWorkingSetSize(-1, -1)` (`trim_process_working_set`) from `IdleMemoryCompactor`, keeping hot executable & GPUI heap pages resident in RAM while continuing to truncate SQLite WAL and shrink internal caches during idle residency.

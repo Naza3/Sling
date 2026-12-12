@@ -6676,7 +6676,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "sling"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "gpui-kit",
  "raw-window-handle",
@@ -6688,7 +6688,7 @@ dependencies = [
 
 [[package]]
 name = "sling-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -6699,7 +6699,7 @@ dependencies = [
 
 [[package]]
 name = "sling-engine"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "notify",
  "parking_lot",
@@ -6715,7 +6715,7 @@ dependencies = [
 
 [[package]]
 name = "sling-portable"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -6727,7 +6727,7 @@ dependencies = [
 
 [[package]]
 name = "sling-search"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "nucleo-matcher",
  "pinyin",
@@ -6736,7 +6736,7 @@ dependencies = [
 
 [[package]]
 name = "sling-ui"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "gpui-kit",
  "sling-core",
@@ -6746,7 +6746,7 @@ dependencies = [
 
 [[package]]
 name = "sling-win"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",

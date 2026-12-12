@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-12
+
 ### 性能优化
 - **重启电脑后 `< 1s` 首次快捷键唤起与机械盘友好后台常驻**：
   - **消除首次唤起硬缺页与机械盘唤醒风暴**：从 `IdleMemoryCompactor` 移除强制清空工作集的 `SetProcessWorkingSetSize(-1, -1)`（`trim_process_working_set`），保留热代码页与 GPUI 堆页常驻物理内存，空闲维护仅收缩 SQLite 缓存与截断 WAL，根除重启或闲置后首次按 `Alt+Space` 触发数千次硬缺页的问题。

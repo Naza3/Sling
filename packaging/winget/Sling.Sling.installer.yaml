@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
 
 PackageIdentifier: Sling.Sling
-PackageVersion: 0.2.1
+PackageVersion: 0.2.2
 InstallerLocale: en-US
 Platform:
   - Windows.Desktop
@@ -12,10 +12,10 @@ NestedInstallerFiles:
   - RelativeFilePath: sling.exe
     PortableCommandAlias: sling
 UpgradeBehavior: install
-ReleaseDate: 2026-12-09
+ReleaseDate: 2026-12-12
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/Naza3/Sling/releases/download/v0.2.1/sling-v0.2.1-windows-x64.zip
+    InstallerUrl: https://github.com/Naza3/Sling/releases/download/v0.2.2/sling-v0.2.2-windows-x64.zip
     InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
 ManifestType: installer
 ManifestVersion: 1.10.0

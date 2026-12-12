@@ -6,28 +6,22 @@ mod config_ops;
 mod dedup;
 mod icons;
 pub mod providers;
+mod refresh;
 mod store;
 mod update;
 mod watcher;
 mod web_provider;
 
-use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, atomic::AtomicBool};
+use std::time::Duration;
 
 use parking_lot::{Mutex, RwLock};
 use sling_core::{
-    AppDiscoverer, AppEntry, AppId, IconExtractor, JsonHttpClient, ResultProvider, SearchHit,
-    SlingConfig, SlingResult, StoragePaths,
+    AppEntry, AppId, IconExtractor, JsonHttpClient, ResultProvider, SearchHit, SlingConfig,
+    SlingResult, StoragePaths,
 };
-use sling_portable::{PortableDiscoverer, VolumeMount};
 use sling_search::{QueryMemoryMap, SearchDocument, SearchEngine};
-
-use self::config_ops::build_offline_catalog_records;
 
 pub use ai::{AiEnrichReport, is_loopback_url};
 pub use catalog::{CatalogEntry, lookup_offline_catalog};
@@ -54,6 +48,8 @@ pub use web_provider::WebSearchProvider;
 pub struct IndexSnapshot {
     pub generation: u64,
     pub scan_duration_ms: u64,
+    pub pe_cache_hits: usize,
+    pub pe_cache_misses: usize,
     pub entries: Vec<IndexedApp>,
     pub search_docs: Vec<SearchDocument>,
     pub query_memory: QueryMemoryMap,
@@ -64,6 +60,8 @@ impl IndexSnapshot {
     fn from_data(
         generation: u64,
         scan_duration_ms: u64,
+        pe_cache_hits: usize,
+        pe_cache_misses: usize,
         entries: Vec<IndexedApp>,
         query_memory: QueryMemoryMap,
         dedup_merges: Vec<DedupMergeRecord>,
@@ -88,6 +86,8 @@ impl IndexSnapshot {
         Self {
             generation,
             scan_duration_ms,
+            pe_cache_hits,
+            pe_cache_misses,
             entries,
             search_docs,
             query_memory,
@@ -117,6 +117,13 @@ impl SlingEngine {
     pub fn bootstrap(paths: StoragePaths) -> SlingResult<Self> {
         paths.ensure_dirs()?;
         let config = SlingConfig::load_or_default(&paths.config_file)?;
+        Self::bootstrap_with_config(paths, config)
+    }
+
+    /// Like [`Self::bootstrap`], reusing an already-loaded [`SlingConfig`] (e.g. read once at
+    /// startup for early global hotkey registration) to avoid redundant config file I/O.
+    pub fn bootstrap_with_config(paths: StoragePaths, config: SlingConfig) -> SlingResult<Self> {
+        paths.ensure_dirs()?;
         if !paths.config_file.exists() {
             let _ = config.save(&paths.config_file);
         }
@@ -128,6 +135,8 @@ impl SlingEngine {
         let icons = IconCache::new(paths.icon_cache_dir.clone());
         let initial_snapshot = Arc::new(IndexSnapshot::from_data(
             initial_gen,
+            0,
+            0,
             0,
             cached_entries,
             query_memory,
@@ -176,6 +185,39 @@ impl SlingEngine {
     pub fn memory_cached_icon_path(&self, entry: &AppEntry) -> Option<PathBuf> {
         let key = entry.icon_key.as_ref()?;
         self.icons.memory_cached_path(key)
+    }
+
+    /// Pure in-memory preloaded PNG bytes lookup for the GPUI UI thread (zero disk I/O).
+    pub fn memory_cached_icon_png(&self, entry: &AppEntry) -> Option<Arc<[u8]>> {
+        let key = entry.icon_key.as_ref()?;
+        self.icons.memory_cached_png(key)
+    }
+
+    /// Background helper that preloads up to `limit` top pinned/recent/frequent app PNG icons
+    /// into RAM (~100 KiB for 32 icons) so first-time list expansion avoids HDD seeks completely.
+    pub fn preload_top_icon_bytes(&self, snapshot: &IndexSnapshot, limit: usize) -> usize {
+        let mut ranked: Vec<_> = snapshot
+            .entries
+            .iter()
+            .filter(|app| {
+                !app.hidden
+                    && app.entry.source != sling_core::SourceKind::Command
+                    && app.entry.icon_key.is_some()
+            })
+            .collect();
+        ranked.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.launch_count.cmp(&a.launch_count))
+                .then_with(|| b.last_launched_at.cmp(&a.last_launched_at))
+                .then_with(|| a.entry.name.cmp(&b.entry.name))
+        });
+        let keys: Vec<_> = ranked
+            .into_iter()
+            .take(limit)
+            .filter_map(|app| app.entry.icon_key.clone())
+            .collect();
+        self.icons.preload_png_bytes(&keys)
     }
 
     /// Background helper that warms the in-memory icon table from existing disk PNG caches.
@@ -233,102 +275,20 @@ impl SlingEngine {
         )
     }
 
-    /// Runs portable + platform discoverers, attaches content-addressed `IconKey`s,
-    /// persists discovered apps without overwriting user overrides, and publishes a new snapshot.
-    pub fn refresh_from(
-        &self,
-        extra_discoverers: &[&dyn AppDiscoverer],
-    ) -> SlingResult<Arc<IndexSnapshot>> {
-        self.refresh_with_volumes(extra_discoverers, Vec::new())
-    }
-
-    /// Runs portable + platform discoverers with live USB volume serial mappings, attaches
-    /// built-in system commands and `IconKey`s, persists without touching user overrides,
-    /// and publishes a new immutable `Arc<IndexSnapshot>`.
-    pub fn refresh_with_volumes(
-        &self,
-        extra_discoverers: &[&dyn AppDiscoverer],
-        volume_mounts: Vec<VolumeMount>,
-    ) -> SlingResult<Arc<IndexSnapshot>> {
-        let started = Instant::now();
-        let cfg = self.config.read().clone();
-        let portable = PortableDiscoverer::new(
-            cfg.portable_roots,
-            cfg.ignored_dirs,
-            cfg.ignored_file_patterns,
-        )
-        .with_excluded_paths(vec![self.paths.root_dir.clone()])
-        .with_volume_mounts(volume_mounts);
-
-        let mut discovered = Vec::new();
-        if extra_discoverers.is_empty() {
-            if let Ok(portable_entries) = portable.discover() {
-                discovered.extend(portable_entries);
-            }
-        } else {
-            // Run portable PE discovery and Windows platform discovery concurrently.
-            let (portable_res, extra_batches) = std::thread::scope(|scope| {
-                let extra_handle = scope.spawn(|| {
-                    let mut out = Vec::new();
-                    for discoverer in extra_discoverers {
-                        if let Ok(items) = discoverer.discover() {
-                            out.extend(items);
-                        }
-                    }
-                    out
-                });
-                let portable_res = portable.discover();
-                let extra_items = extra_handle.join().unwrap_or_default();
-                (portable_res, extra_items)
-            });
-            if let Ok(portable_entries) = portable_res {
-                discovered.extend(portable_entries);
-            }
-            discovered.extend(extra_batches);
-        }
-        discovered.extend(SystemCommandProvider::catalog_entries());
-
-        // Run canonical 3-stage cross-source deduplication (exact AppId -> physical target ->
-        // logical app equivalence according to `cfg.deduplication_policy`) and fuse bilingual
-        // aliases/metadata onto each winning entry.
-        let mut deduped = dedup::deduplicate_entries(discovered, cfg.deduplication_policy);
-
-        for entry in &mut deduped.entries {
-            if entry.icon_key.is_none() && entry.source != sling_core::SourceKind::Command {
-                entry.icon_key = Some(compute_icon_key(&entry.target_path));
-            }
-        }
-
-        // Automatically enrich recognized apps from the zero-network offline catalog
-        // without overwriting existing AI or manual user overrides.
-        let offline_rows = build_offline_catalog_records(&deduped.entries);
-
-        let elapsed_ms = started.elapsed().as_millis() as u64;
-        let mut store = self.store.lock();
-        store.migrate_merged_user_data(&deduped.merged_ids)?;
-        store.replace_discovered(&deduped.entries)?;
-        store.sync_offline_catalog_enrichments(&offline_rows)?;
-        *self.last_dedup_merges.write() = deduped.merges;
-        let snap = self.publish_locked(&store, elapsed_ms)?;
-        store.checkpoint_passive();
+    /// Truncates the SQLite WAL, releases cached SQLite pages, and compacts icon hash tables
+    /// during idle residency without evicting hot executable or heap pages from OS RAM.
+    pub fn shrink_memory(&self) {
+        let store = self.store.lock();
+        store.checkpoint_truncate();
         store.shrink_memory();
         drop(store);
-        self.warm_icons_from_disk(&snap);
-        if !self.pruned_stale_icons.swap(true, Ordering::SeqCst) {
-            let live: HashSet<&str> = snap
-                .entries
-                .iter()
-                .filter_map(|app| app.entry.icon_key.as_ref().map(|k| k.0.as_str()))
-                .collect();
-            self.icons.prune_stale_files(&live);
-        }
-        Ok(snap)
+        self.icons.shrink_to_fit();
     }
 
-    /// Releases cached SQLite pages and compacts internal icon index tables during idle residency.
-    pub fn shrink_memory(&self) {
-        self.store.lock().shrink_memory();
-        self.icons.shrink_to_fit();
+    /// Truncates the SQLite WAL back to zero bytes before clean shutdown so the next cold boot
+    /// opens `sling.db` with zero stale WAL replay overhead.
+    pub fn checkpoint_wal(&self) {
+        self.store.lock().checkpoint_truncate();
     }
 
     /// Runs privacy-sanitized AI auto-classification & summary enrichment via an OpenAI-compatible
@@ -402,10 +362,20 @@ impl SlingEngine {
 
     /// Publishes the next immutable snapshot while the caller still holds `store.lock()`,
     /// guaranteeing strict monotonic ordering between SQLite commits and UI snapshots.
-    fn publish_locked(
+    pub(crate) fn publish_locked(
         &self,
         store: &store::Store,
         scan_duration_ms: u64,
+    ) -> SlingResult<Arc<IndexSnapshot>> {
+        self.publish_locked_with_stats(store, scan_duration_ms, 0, 0)
+    }
+
+    pub(crate) fn publish_locked_with_stats(
+        &self,
+        store: &store::Store,
+        scan_duration_ms: u64,
+        pe_cache_hits: usize,
+        pe_cache_misses: usize,
     ) -> SlingResult<Arc<IndexSnapshot>> {
         let entries = store.load_indexed_apps()?;
         let query_memory = store.load_query_memory()?;
@@ -414,6 +384,8 @@ impl SlingEngine {
         let next = Arc::new(IndexSnapshot::from_data(
             guard.generation + 1,
             scan_duration_ms,
+            pe_cache_hits,
+            pe_cache_misses,
             entries,
             query_memory,
             dedup_merges,
@@ -426,7 +398,7 @@ impl SlingEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sling_core::{ProviderResult, SourceKind, StorageMode};
+    use sling_core::{AppDiscoverer, ProviderResult, SourceKind, StorageMode};
 
     struct MockDiscoverer;
     impl AppDiscoverer for MockDiscoverer {

@@ -1,6 +1,7 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use gpui_kit::{SharedString, assets::IconName};
+use gpui_kit::{Image, ImageFormat, SharedString, assets::IconName};
 use sling_core::{AppId, ScoreBreakdown, SourceKind, UiLanguage};
 use sling_engine::{
     CMD_EMPTY_RECYCLE_ID, CMD_GRID_ID, CMD_LOCK_ID, CMD_RESCAN_ID, CMD_SETTINGS_ID, CMD_SLEEP_ID,
@@ -77,6 +78,7 @@ pub struct UiItem {
     pub custom_aliases: Vec<String>,
     pub aliases_display: SharedString,
     pub icon: IconName,
+    pub icon_image: Option<Arc<Image>>,
     pub icon_path: Option<PathBuf>,
     pub gradient: (u32, u32),
     pub pinned: bool,
@@ -130,6 +132,9 @@ impl UiItem {
         let (icon, gradient) =
             visual_for(app.entry.id.as_str(), app.entry.source, &name, &executable);
         // Pure in-memory lookup only (Guardrail #3: never touch disk on the GPUI UI thread).
+        let icon_image = engine
+            .memory_cached_icon_png(&app.entry)
+            .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec())));
         let icon_path = engine.memory_cached_icon_path(&app.entry);
         let last_used = format_last_used(app.last_launched_at, lang);
         let arch_badge = app.entry.tags.iter().find_map(|t| match t.as_str() {
@@ -204,6 +209,7 @@ impl UiItem {
                 aliases_display.into()
             },
             icon,
+            icon_image,
             icon_path,
             gradient,
             pinned: app.pinned,

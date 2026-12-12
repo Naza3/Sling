@@ -200,6 +200,7 @@ impl SlingLauncher {
                 .background_executor()
                 .spawn(async move {
                     let _ = engine.flush_config();
+                    engine.checkpoint_wal();
                     installer.launch_apply_on_exit(&staged)
                 })
                 .await;

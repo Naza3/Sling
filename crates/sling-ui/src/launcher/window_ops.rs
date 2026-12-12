@@ -210,14 +210,28 @@ impl SlingLauncher {
         self.file_search_state = super::file_search_ops::FileSearchUiState::Inactive;
     }
 
+    /// Flushes config and truncates the SQLite WAL off the GPUI UI thread before exiting.
+    pub(super) fn quit_cleanly(&mut self, cx: &mut Context<Self>) {
+        self.cancel_hotkey_recording(cx);
+        self.config_dirty = false;
+        let engine = Arc::clone(&self.engine);
+        cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = engine.flush_config();
+                    engine.checkpoint_wal();
+                })
+                .await;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    }
+
     /// Hides the launcher window in resident modes (`Tray` / `BackgroundSilent`), or flushes
     /// config and exits cleanly when configured for zero-residency `OnDemand` operation.
     pub(super) fn dismiss_or_quit(&mut self, cx: &mut Context<Self>) {
         if self.residency_mode == ResidencyMode::OnDemand {
-            self.cancel_hotkey_recording(cx);
-            self.config_dirty = false;
-            let _ = self.engine.flush_config();
-            cx.quit();
+            self.quit_cleanly(cx);
         } else {
             self.prepare_for_hide(cx);
             let on_hide = Arc::clone(&self.callbacks.on_hide);

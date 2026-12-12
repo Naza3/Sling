@@ -1,7 +1,8 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui_kit::{
-    AnyElement, Div, Hsla, IntoElement as _, ParentElement, Rems, SharedString, Styled,
+    AnyElement, Div, Hsla, Image, IntoElement as _, ParentElement, Rems, SharedString, Styled,
     assets::IconName,
     component::{Icon, StyledExt as _, h_flex, v_flex},
     div, img,
@@ -32,9 +33,11 @@ pub fn app_squircle(
         .child(Icon::new(icon).size(icon_size).text_color(rgba(0xFFFFFFFF)))
 }
 
-/// Renders the cached native PNG icon when available, falling back smoothly to the
-/// gradient squircle badge while background icon extraction runs.
+/// Renders the cached native PNG icon when available (preferring preloaded in-memory PNG bytes
+/// to avoid cold HDD seeks on first reveal), falling back smoothly to the gradient squircle badge
+/// while background icon extraction runs.
 pub fn app_icon_view(
+    icon_image: Option<&Arc<Image>>,
     icon_path: Option<&PathBuf>,
     fallback_icon: IconName,
     gradient: (u32, u32),
@@ -42,7 +45,18 @@ pub fn app_icon_view(
     icon_size: Rems,
     radius: Rems,
 ) -> AnyElement {
-    if let Some(path) = icon_path {
+    if let Some(image) = icon_image {
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_none()
+            .size(box_size)
+            .rounded(radius)
+            .overflow_hidden()
+            .child(img(Arc::clone(image)).size(box_size).rounded(radius))
+            .into_any_element()
+    } else if let Some(path) = icon_path {
         div()
             .flex()
             .items_center()

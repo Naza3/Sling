@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
@@ -9,6 +10,10 @@ use sling_core::{IconExtractor, IconKey, SlingError, SlingResult};
 use xxhash_rust::xxh3::xxh3_64;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+/// Maximum number of preloaded 64x64 PNG icons kept directly in RAM (~190 KiB typical, 4 MiB hard
+/// cap) so first-time reveal & list expansion never stall waiting on a cold or spun-down HDD.
+const MAX_IN_MEMORY_ICON_PNGS: usize = 64;
+const MAX_SINGLE_ICON_PNG_BYTES: usize = 64 * 1024;
 
 /// Computes a content-addressed `IconKey` from normalized target path and file `mtime`.
 pub fn compute_icon_key(target: &Path) -> IconKey {
@@ -35,6 +40,7 @@ pub fn compute_icon_key(target: &Path) -> IconKey {
 pub struct IconCache {
     cache_dir: PathBuf,
     mem: RwLock<HashMap<IconKey, PathBuf>>,
+    bytes_mem: RwLock<HashMap<IconKey, Arc<[u8]>>>,
     missed: RwLock<HashSet<IconKey>>,
     in_flight: Mutex<HashSet<IconKey>>,
 }
@@ -55,6 +61,7 @@ impl IconCache {
         Self {
             cache_dir,
             mem: RwLock::new(HashMap::new()),
+            bytes_mem: RwLock::new(HashMap::new()),
             missed: RwLock::new(HashSet::new()),
             in_flight: Mutex::new(HashSet::new()),
         }
@@ -63,6 +70,71 @@ impl IconCache {
     /// Pure in-memory lookup for the UI thread (zero filesystem syscalls).
     pub fn memory_cached_path(&self, key: &IconKey) -> Option<PathBuf> {
         self.mem.read().get(key).cloned()
+    }
+
+    /// Pure in-memory preloaded PNG bytes lookup for the UI thread (zero disk I/O).
+    pub fn memory_cached_png(&self, key: &IconKey) -> Option<Arc<[u8]>> {
+        self.bytes_mem.read().get(key).cloned()
+    }
+
+    /// Background helper that preloads up to `MAX_IN_MEMORY_ICON_PNGS` disk-cached PNG icons
+    /// into RAM so first-time list expansion renders icons with zero disk seeks.
+    pub fn preload_png_bytes(&self, keys: &[IconKey]) -> usize {
+        if keys.is_empty() {
+            return 0;
+        }
+        let existing_len = self.bytes_mem.read().len();
+        if existing_len >= MAX_IN_MEMORY_ICON_PNGS {
+            return 0;
+        }
+        let remaining = MAX_IN_MEMORY_ICON_PNGS - existing_len;
+        let to_read: Vec<(IconKey, PathBuf)> = {
+            let mem = self.mem.read();
+            let bytes = self.bytes_mem.read();
+            let mut batch = Vec::new();
+            let mut seen = HashSet::new();
+            for key in keys {
+                if batch.len() >= remaining {
+                    break;
+                }
+                if !seen.insert(key) || bytes.contains_key(key) {
+                    continue;
+                }
+                if let Some(path) = mem.get(key) {
+                    batch.push((key.clone(), path.clone()));
+                }
+            }
+            batch
+        };
+        if to_read.is_empty() {
+            return 0;
+        }
+        // Perform all file reads off lock so UI readers never block.
+        let mut loaded = Vec::with_capacity(to_read.len());
+        for (key, path) in to_read {
+            if let Ok(raw) = fs::read(&path)
+                && !raw.is_empty()
+                && raw.len() <= MAX_SINGLE_ICON_PNG_BYTES
+            {
+                loaded.push((key, Arc::<[u8]>::from(raw)));
+            }
+        }
+        if loaded.is_empty() {
+            return 0;
+        }
+        let mut bytes = self.bytes_mem.write();
+        let mut inserted = 0usize;
+        for (key, png) in loaded {
+            if bytes.len() >= MAX_IN_MEMORY_ICON_PNGS {
+                break;
+            }
+            use std::collections::hash_map::Entry;
+            if let Entry::Vacant(slot) = bytes.entry(key) {
+                slot.insert(png);
+                inserted += 1;
+            }
+        }
+        inserted
     }
 
     /// Returns `true` if extraction already yielded no icon for this `IconKey` in this session.
@@ -148,12 +220,16 @@ impl IconCache {
         self.mem
             .write()
             .retain(|k, _| live_keys.contains(k.0.as_str()));
+        self.bytes_mem
+            .write()
+            .retain(|k, _| live_keys.contains(k.0.as_str()));
         removed
     }
 
-    /// Compacts internal hash tables after scan/warmup bursts.
+    /// Compacts internal hash tables after scan/warmup bursts while retaining preloaded top PNGs.
     pub fn shrink_to_fit(&self) {
         self.mem.write().shrink_to_fit();
+        self.bytes_mem.write().shrink_to_fit();
         self.missed.write().shrink_to_fit();
         self.in_flight.lock().shrink_to_fit();
     }
@@ -230,6 +306,12 @@ impl IconCache {
 
         if final_path.is_file() {
             self.mem.write().insert(key.clone(), final_path.clone());
+            if png_bytes.len() <= MAX_SINGLE_ICON_PNG_BYTES {
+                let mut bytes = self.bytes_mem.write();
+                if bytes.len() < MAX_IN_MEMORY_ICON_PNGS && !bytes.contains_key(key) {
+                    bytes.insert(key.clone(), Arc::<[u8]>::from(png_bytes));
+                }
+            }
             Ok(Some(final_path))
         } else {
             Ok(None)
@@ -290,6 +372,11 @@ mod tests {
             reloaded
                 .memory_cached_path(&IconKey("fake_dir".into()))
                 .is_none()
+        );
+        assert_eq!(reloaded.preload_png_bytes(std::slice::from_ref(&key)), 1);
+        assert_eq!(
+            reloaded.memory_cached_png(&key).as_deref(),
+            Some(b"\x89PNG\r\n\x1a\nMOCK".as_slice())
         );
         // Orphaned legacy icons and stray .tmp files are pruned cleanly.
         let stale_png = tmp.path().join("icons").join("legacy_v96_dead.png");

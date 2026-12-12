@@ -3,6 +3,7 @@
 mod runtime;
 mod shell_loop;
 mod startup;
+mod update_helper;
 
 use std::sync::{
     Arc, Mutex,
@@ -24,18 +25,20 @@ use sling_core::{
 use sling_engine::SlingEngine;
 use sling_ui::{LauncherCallbacks, SlingAssets, SlingLauncher, gpui_backdrop};
 use sling_win::{
-    DpapiSecretStore, EverythingClient, NativeWindowHandle, POST_UPDATE_FLAG, ShellCommand,
-    SingleInstanceGuard, WinHttpClient, WinShellHost, WinUpdateInstaller, WindowsPlatform,
-    detect_system_locale, init_process_app_identity, is_autostart_enabled, set_autostart_enabled,
-    volume_serial_for_path,
+    DpapiSecretStore, EverythingClient, NativeWindowHandle, POST_UPDATE_FLAG, SingleInstanceGuard,
+    WinHttpClient, WinUpdateInstaller, WindowsPlatform, init_process_app_identity,
+    is_autostart_enabled, set_autostart_enabled, volume_serial_for_path,
 };
 
 use runtime::{
-    AsyncFlag, AsyncSignalQueue, IDLE_TRIM_AFTER_HIDE, IdleMemoryCompactor,
-    maybe_run_apply_update_helper, spawn_lazy_icon_loader,
+    AsyncFlag, AsyncSignalQueue, IDLE_TRIM_AFTER_HIDE, IdleMemoryCompactor, spawn_lazy_icon_loader,
 };
-use shell_loop::{initial_logical_size, spawn_shell_command_loop};
-use startup::{WatcherState, spawn_background_rescan_loop, spawn_deferred_watcher_and_cleanup};
+use shell_loop::{coalesce_pre_ready_commands, initial_logical_size, run_shell_command_loop};
+use startup::{
+    EarlyShellBoot, WatcherState, init_early_shell_host, spawn_background_rescan_loop,
+    spawn_deferred_watcher_and_cleanup,
+};
+use update_helper::maybe_run_apply_update_helper;
 
 const AI_API_KEY_SECRET_NAME: &str = "ai_api_key";
 
@@ -71,15 +74,29 @@ fn main() {
         gpui_kit::GPUI_FAST
     ));
 
-    // 2. Window-First Parallel Bootstrap: run SQLite/config/icon-index load & locale detection
-    // on a dedicated thread while the main thread immediately initializes GPUI + DirectWrite + D3D11.
+    // 2. Early Global Hotkey Registration BEFORE GPUI/DirectWrite/D3D11 and SQLite boot.
+    let EarlyShellBoot {
+        early_cfg_loaded,
+        system_locale,
+        shell_queue,
+        shell_host: shell_host_for_app,
+        shell_ms,
+    } = init_early_shell_host(&paths, boot_started);
+
+    // 3. Window-First Parallel Bootstrap: run SQLite/icon-index load on a dedicated thread while
+    // the main thread immediately initializes GPUI + DirectWrite + D3D11 (reusing loaded config).
+    let early_cfg_was_loaded = early_cfg_loaded.is_some();
+    let cfg_for_boot = early_cfg_loaded.clone();
     let bootstrap_thread = std::thread::Builder::new()
         .name("sling-bootstrap".into())
         .spawn(move || {
-            let engine = SlingEngine::bootstrap(paths).map(Arc::new);
-            let locale = detect_system_locale();
+            let engine = match cfg_for_boot {
+                Some(cfg) => SlingEngine::bootstrap_with_config(paths, cfg),
+                None => SlingEngine::bootstrap(paths),
+            }
+            .map(Arc::new);
             let done_ms = boot_started.elapsed().as_millis();
-            (engine, locale, done_ms)
+            (engine, done_ms)
         })
         .ok();
 
@@ -90,19 +107,18 @@ fn main() {
             sling_ui::bind_keys(cx);
             let gpui_init_ms = boot_started.elapsed().as_millis();
 
-            let (engine_res, system_locale, bootstrap_ms) = match bootstrap_thread
-                .and_then(|h| h.join().ok())
-            {
+            let (engine_res, bootstrap_ms) = match bootstrap_thread.and_then(|h| h.join().ok()) {
                 Some(res) => res,
                 None => {
                     let fallback = StoragePaths::detect().unwrap_or_else(|_| {
                         StoragePaths::from_root(StorageMode::Portable, "data".into())
                     });
-                    (
-                        SlingEngine::bootstrap(fallback).map(Arc::new),
-                        detect_system_locale(),
-                        boot_started.elapsed().as_millis(),
-                    )
+                    let engine = match early_cfg_loaded {
+                        Some(cfg) => SlingEngine::bootstrap_with_config(fallback, cfg),
+                        None => SlingEngine::bootstrap(fallback),
+                    }
+                    .map(Arc::new);
+                    (engine, boot_started.elapsed().as_millis())
                 }
             };
             let engine_for_app = match engine_res {
@@ -117,28 +133,14 @@ fn main() {
             let platform_for_app = Arc::new(WindowsPlatform::new());
             let rescan_for_app = Arc::new(AsyncFlag::new(cached_entries == 0));
             let manual_rescan_for_app = Arc::new(AtomicBool::new(false));
-
-            // 3. Global hotkey + system tray + wake-broadcast receiver (< 1 ms; tray IPC is async).
-            let shell_queue = Arc::new(AsyncSignalQueue::<ShellCommand>::new());
-            let shell_queue_tx = Arc::clone(&shell_queue);
             let boot_cfg = engine_for_app.config();
-            let initial_lang = boot_cfg.language.resolve(&system_locale);
-            let shell_host_for_app = WinShellHost::start(
-                &boot_cfg.hotkey,
-                boot_cfg.residency_mode.shows_tray(),
-                initial_lang,
-                move |cmd| {
-                    shell_queue_tx.push(cmd);
-                },
-            )
-            .inspect_err(|err| {
-                log_error(&format!(
-                    "failed to start WinShellHost (global hotkey/tray): {err}"
-                ));
-            })
-            .ok()
-            .map(Arc::new);
-            let shell_ms = boot_started.elapsed().as_millis();
+            if !early_cfg_was_loaded
+                && let Some(host) = shell_host_for_app.as_ref()
+            {
+                let _ = host.update_hotkey(&boot_cfg.hotkey);
+                host.set_tray_visible(boot_cfg.residency_mode.shows_tray());
+                host.set_language(boot_cfg.language.resolve(&system_locale));
+            }
 
             // Single-mutex deferred watcher state populated after first-frame show (zero TOCTOU).
             let watcher_state = Arc::new(Mutex::new(WatcherState::new()));
@@ -223,7 +225,7 @@ fn main() {
                     if let Ok(guard) = backdrop_slot.lock()
                         && let Some(hwnd) = *guard
                     {
-                        return hwnd.apply_backdrop(style, dark);
+                        return hwnd.apply_backdrop_forced(style, dark);
                     }
                     true
                 }),
@@ -343,10 +345,16 @@ fn main() {
             };
 
             // Apply tool-window ex-style, initial Win32 backdrop, z-order, and upper-third
-            // positioning outside `&mut App` borrow so synchronous `WM_SIZE` -> `bounds_changed`
-            // succeeds cleanly and the window never flashes a Taskbar button on startup.
+            // positioning outside `&mut App` borrow BEFORE dispatching any early queued hotkey
+            // commands so the window never flashes a Taskbar button and never drops early presses.
             let hwnd_for_init = Arc::clone(&native_hwnd_slot);
-            cx.spawn(async move |_| {
+            let shell_queue_loop = Arc::clone(&shell_queue);
+            let rescan_for_shell = Arc::clone(&rescan_for_app);
+            let manual_for_shell = Arc::clone(&manual_rescan_for_app);
+            let engine_for_shell = Arc::clone(&engine_for_app);
+            let idle_for_shell = idle_trim.clone();
+            let weak_for_shell = view.downgrade();
+            cx.spawn(async move |cx| {
                 if let Some(hwnd) = hwnd_for_init.lock().ok().and_then(|g| *g) {
                     hwnd.apply_tool_window_style();
                     let _ = hwnd.apply_backdrop(initial_backdrop, initial_dark);
@@ -369,21 +377,25 @@ fn main() {
                     "startup_ready: bootstrap_ms={bootstrap_ms} shell_ms={shell_ms} window_ready_ms={} cached_entries={cached_entries} hidden={start_hidden} gpui_init_ms={gpui_init_ms}",
                     boot_started.elapsed().as_millis()
                 ));
+                let initial_cmds =
+                    coalesce_pre_ready_commands(shell_queue_loop.drain_pending(), !start_hidden);
+                run_shell_command_loop(
+                    initial_cmds,
+                    shell_queue_loop,
+                    hwnd_for_init,
+                    rescan_for_shell,
+                    manual_for_shell,
+                    engine_for_shell,
+                    idle_for_shell,
+                    window_handle,
+                    weak_for_shell,
+                    cx,
+                )
+                .await;
             })
             .detach();
 
-            // 4. Event-driven shell command loop + deferred post-show watcher & cleanup.
-            spawn_shell_command_loop(
-                Arc::clone(&shell_queue),
-                Arc::clone(&native_hwnd_slot),
-                Arc::clone(&rescan_for_app),
-                Arc::clone(&manual_rescan_for_app),
-                Arc::clone(&engine_for_app),
-                idle_trim.clone(),
-                window_handle,
-                view.downgrade(),
-                cx,
-            );
+            // 4. Deferred post-show lazy icon loader, watcher/cleanup/RAM preload, & background rescan.
             spawn_lazy_icon_loader(
                 Arc::clone(&icon_request_queue),
                 Arc::clone(&engine_for_app),
@@ -397,6 +409,7 @@ fn main() {
                 Arc::clone(&rescan_for_app),
                 Arc::clone(&watcher_state),
                 cleanup_updates_dir,
+                view.downgrade(),
                 cx,
             );
             spawn_background_rescan_loop(

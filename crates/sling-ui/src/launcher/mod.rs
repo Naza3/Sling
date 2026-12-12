@@ -212,6 +212,12 @@ impl SlingLauncher {
             }
         });
 
+        let appearance_sub = cx.observe_window_appearance(window, |this, _, cx| {
+            // Re-assert Sling's configured DWM dark/light backdrop after `gpui-fast-windows`
+            // responds to Windows `WM_SETTINGCHANGE` (`ImmersiveColorSet`).
+            this.schedule_backdrop_sync(cx);
+        });
+
         let has_portable_roots = !cfg.portable_roots.is_empty();
         let portable_root_label = format_root_summary(&cfg, lang);
         let (items, id_to_idx) = project_items(&snapshot, &engine, lang);
@@ -295,6 +301,7 @@ impl SlingLauncher {
                 focus_lost_sub,
                 modal_blur_sub,
                 blur_sub,
+                appearance_sub,
             ],
         }
     }

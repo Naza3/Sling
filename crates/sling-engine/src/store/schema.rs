@@ -67,10 +67,23 @@ CREATE TABLE IF NOT EXISTS ai_enrichment (
     source_model TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS pe_cache (
+    path_key TEXT PRIMARY KEY,
+    file_size INTEGER NOT NULL,
+    mtime_ms INTEGER NOT NULL,
+    valid_pe INTEGER NOT NULL,
+    arch_u16 INTEGER NOT NULL,
+    subsystem_u16 INTEGER NOT NULL,
+    has_icon INTEGER NOT NULL,
+    product_name TEXT,
+    file_description TEXT,
+    file_version TEXT
+);
 ";
 
 /// Configures connection-level PRAGMAs and skips DDL on daily cached startups once
-/// `user_version >= 2` and all 6 core tables are verified present in `sqlite_master`.
+/// `user_version >= 3` and all 7 core tables are verified present in `sqlite_master`.
 pub(super) fn configure_and_ensure_schema(conn: &Connection) -> SlingResult<()> {
     conn.execute_batch(
         "
@@ -79,6 +92,7 @@ pub(super) fn configure_and_ensure_schema(conn: &Connection) -> SlingResult<()> 
         PRAGMA synchronous = NORMAL;
         PRAGMA cache_size = -1000;
         PRAGMA temp_store = MEMORY;
+        PRAGMA journal_size_limit = 524288;
         ",
     )
     .map_err(db_err)?;
@@ -86,11 +100,11 @@ pub(super) fn configure_and_ensure_schema(conn: &Connection) -> SlingResult<()> 
     let user_version: i64 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .map_err(db_err)?;
-    let table_count: i64 = if user_version >= 2 {
+    let table_count: i64 = if user_version >= 3 {
         conn.query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (
                 'portable_roots', 'discovered_apps', 'user_overrides',
-                'usage_stats', 'query_memory', 'ai_enrichment'
+                'usage_stats', 'query_memory', 'ai_enrichment', 'pe_cache'
             );",
             [],
             |row| row.get(0),
@@ -100,13 +114,13 @@ pub(super) fn configure_and_ensure_schema(conn: &Connection) -> SlingResult<()> 
         0
     };
 
-    if user_version < 2 || table_count != 6 {
+    if user_version < 3 || table_count != 7 {
         conn.execute_batch("PRAGMA journal_mode = WAL;")
             .map_err(db_err)?;
         let mut ddl = String::from("BEGIN IMMEDIATE;\n");
         ddl.push_str(SCHEMA_TABLES_DDL);
-        if user_version < 2 {
-            ddl.push_str("PRAGMA user_version = 2;\n");
+        if user_version < 3 {
+            ddl.push_str("PRAGMA user_version = 3;\n");
         }
         ddl.push_str("COMMIT;\n");
         conn.execute_batch(&ddl).map_err(db_err)?;

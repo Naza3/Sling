@@ -87,6 +87,7 @@ pub fn render_inspector(
                                 .gap(s(11.0))
                                 .items_center()
                                 .child(app_icon_view(
+                                    item.icon_image.as_ref(),
                                     item.icon_path.as_ref(),
                                     item.icon,
                                     item.gradient,

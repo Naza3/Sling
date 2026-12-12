@@ -383,9 +383,7 @@ impl Render for SlingLauncher {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &QuitApp, _, cx| {
-                this.config_dirty = false;
-                let _ = this.engine.flush_config();
-                cx.quit();
+                this.quit_cleanly(cx);
             }))
             .child(header)
             .when_some(filter_bar, |this, bar| this.child(bar))

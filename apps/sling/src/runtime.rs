@@ -7,24 +7,18 @@ use std::sync::{
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
-use sling_core::{
-    AppId, StorageMode, StoragePaths, init_file_logger, is_safe_apply_update_target, log_error,
-    log_info,
-};
+use sling_core::{AppId, log_info};
 use sling_engine::{IndexSnapshot, SlingEngine};
 use sling_ui::SlingLauncher;
-use sling_win::{
-    NativeWindowHandle, WindowsPlatform, parse_apply_update_args, run_apply_update_helper,
-    trim_process_working_set,
-};
+use sling_win::{BackgroundIoGuard, NativeWindowHandle, WindowsPlatform};
 
 const ICON_PREFETCH_BATCH_SIZE: usize = 16;
 const ICON_WORKER_THREADS: usize = 2;
-/// Cap eager startup icon extraction to the top visible/pinned/recent apps; remaining icons
-/// extract on demand as the user scrolls or searches, slashing peak RAM & COM handle spikes.
-const INITIAL_ICON_WARMUP_LIMIT: usize = 32;
+/// Cap eager startup icon extraction & RAM preloading to the top visible/pinned/recent apps;
+/// remaining icons extract on demand as the user scrolls or searches.
+pub(crate) const INITIAL_ICON_WARMUP_LIMIT: usize = 32;
 pub(crate) const IDLE_TRIM_AFTER_HIDE: Duration = Duration::from_secs(60);
-pub(crate) const IDLE_TRIM_AFTER_BG_BOOT: Duration = Duration::from_millis(250);
+pub(crate) const IDLE_TRIM_AFTER_BG_BOOT: Duration = Duration::from_secs(5);
 
 /// Zero-polling async event queue woken directly from Win32 / watcher OS threads.
 pub struct AsyncSignalQueue<T> {
@@ -49,6 +43,13 @@ impl<T> AsyncSignalQueue<T> {
         if let Some(w) = waker {
             w.wake();
         }
+    }
+
+    pub fn drain_pending(&self) -> Vec<T> {
+        let Ok(mut guard) = self.inner.lock() else {
+            return Vec::new();
+        };
+        guard.0.drain(..).collect()
     }
 
     pub async fn next(&self) -> T {
@@ -136,6 +137,22 @@ pub fn spawn_icon_warmup(
         })
         .collect();
     if ranked.is_empty() {
+        let eng_pre = Arc::clone(&engine);
+        let snap_pre = Arc::clone(&snapshot);
+        let view_pre = weak_view.clone();
+        cx.spawn(async move |cx| {
+            let preloaded = cx
+                .background_executor()
+                .spawn(async move {
+                    let _bg = BackgroundIoGuard::enter();
+                    eng_pre.preload_top_icon_bytes(&snap_pre, INITIAL_ICON_WARMUP_LIMIT)
+                })
+                .await;
+            if preloaded > 0 {
+                let _ = view_pre.update(cx, |view, cx| view.refresh_icons(cx));
+            }
+        })
+        .detach();
         if !logged_first_warmup.swap(true, Ordering::SeqCst) {
             log_info(&format!(
                 "icon_warmup_done: total_since_boot_ms={} duration_ms=0 extracted=0",
@@ -171,6 +188,7 @@ pub fn spawn_icon_warmup(
                             let plat_ref = &plat;
                             let extracted_ref = &extracted;
                             scope.spawn(move || {
+                                let _bg = BackgroundIoGuard::enter();
                                 for entry in slice {
                                     if let Ok(Some(_)) =
                                         eng_ref.ensure_icon_cached(entry, plat_ref.as_ref())
@@ -192,6 +210,18 @@ pub fn spawn_icon_warmup(
             {
                 break;
             }
+        }
+        let eng_pre = Arc::clone(&engine);
+        let snap_pre = Arc::clone(&snapshot);
+        let preloaded = cx
+            .background_executor()
+            .spawn(async move {
+                let _bg = BackgroundIoGuard::enter();
+                eng_pre.preload_top_icon_bytes(&snap_pre, INITIAL_ICON_WARMUP_LIMIT)
+            })
+            .await;
+        if preloaded > 0 {
+            let _ = weak_view.update(cx, |view, cx| view.refresh_icons(cx));
         }
         if !logged_first_warmup.swap(true, Ordering::SeqCst) {
             log_info(&format!(
@@ -283,9 +313,10 @@ enum TrimCmd {
     Schedule(u64, Duration),
 }
 
-/// Generation-guarded idle memory compactor that trims SQLite cache and cold Windows working-set
-/// pages ONLY after sustained hidden residency, cancelling any in-flight timer instantaneously on
-/// window show or supersede so repeated `Alt+Space` summons stay < 15 ms with zero page-fault stalls.
+/// Generation-guarded idle maintenance compactor that truncates the SQLite WAL and shrinks
+/// SQLite page/hash caches after sustained hidden residency WITHOUT calling
+/// `SetProcessWorkingSetSize(-1, -1)` (so hot executable & GPUI heap pages stay resident in RAM
+/// and first `Alt+Space` after reboot/idle never suffers HDD hard page-fault stalls).
 #[derive(Clone)]
 pub struct IdleMemoryCompactor {
     trim_gen: Arc<AtomicU64>,
@@ -336,7 +367,6 @@ impl IdleMemoryCompactor {
                     cx.background_executor()
                         .spawn(async move {
                             eng_t.shrink_memory();
-                            trim_process_working_set();
                         })
                         .await;
                 }));
@@ -374,60 +404,5 @@ impl IdleMemoryCompactor {
         if hidden {
             self.schedule(delay);
         }
-    }
-}
-
-/// Dispatches `--apply-update` post-exit self-update swapper mode before acquiring the single-instance lock.
-///
-/// Returns `true` when this process ran as the update helper (caller should exit immediately);
-/// exits with status code `1` on malformed arguments or swap failure so failures are observable.
-pub fn maybe_run_apply_update_helper() -> bool {
-    match parse_apply_update_args(std::env::args()) {
-        Ok(Some(req)) => {
-            if let Err(err) = run_apply_update_helper(&req) {
-                init_helper_logger(Some(&req.target_exe));
-                log_error(&format!("apply-update helper failed: {err}"));
-                std::process::exit(1);
-            }
-            true
-        }
-        Err(bad_args) => {
-            init_helper_logger(None);
-            log_error(&format!("invalid apply-update invocation: {bad_args}"));
-            std::process::exit(1);
-        }
-        Ok(None) => false,
-    }
-}
-
-fn init_helper_logger(target_exe: Option<&std::path::Path>) {
-    // Preserve 5A Self-Portable isolation: resolve log dir from the target install folder
-    // (where `portable` / `data/` lives) rather than the staged `data/updates/vX.Y.Z/` subfolder.
-    if let Some(target) = target_exe.filter(|p| is_safe_apply_update_target(p))
-        && let Some(target_dir) = target.parent()
-        && let Ok(paths) = StoragePaths::detect_for_dir(target_dir)
-    {
-        init_file_logger(paths.log_file());
-        return;
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(ver_dir) = exe.parent()
-        && let Some(updates_dir) = ver_dir.parent()
-        && updates_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case("updates"))
-        && let Some(data_dir) = updates_dir.parent()
-        && data_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case("data"))
-    {
-        let paths = StoragePaths::from_root(StorageMode::Portable, data_dir.to_path_buf());
-        init_file_logger(paths.log_file());
-        return;
-    }
-    if let Ok(paths) = StoragePaths::detect() {
-        init_file_logger(paths.log_file());
     }
 }

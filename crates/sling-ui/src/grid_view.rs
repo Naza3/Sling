@@ -199,6 +199,7 @@ pub fn render_category_grid(
                                             .items_start()
                                             .child(div().size(s(6.0)).rounded_full().bg(badge.dot))
                                             .child(app_icon_view(
+                                                item.icon_image.as_ref(),
                                                 item.icon_path.as_ref(),
                                                 item.icon,
                                                 item.gradient,

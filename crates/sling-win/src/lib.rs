@@ -22,6 +22,7 @@ pub mod volume;
 pub mod window_ctrl;
 
 use std::collections::HashSet;
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use sling_core::{
@@ -46,15 +47,51 @@ pub use updater::{
 pub use volume::{enumerate_drive_volumes, volume_serial_for_path};
 pub use window_ctrl::NativeWindowHandle;
 
-/// Asks Windows to trim cold pages from the current process working set after sustained idle
-/// background residency, keeping private physical RAM lean without unloading active code.
-pub fn trim_process_working_set() {
-    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+/// RAII guard that lowers the current OS thread to Windows background CPU, memory-page, and
+/// `Very Low` disk I/O priority (`THREAD_MODE_BACKGROUND_BEGIN`), automatically restoring normal
+/// priority on drop so background scans never starve foreground hotkey reveals or HDD reads.
+///
+/// Intentionally `!Send` because Windows requires `THREAD_MODE_BACKGROUND_END` to execute on the
+/// exact same OS thread that entered background mode.
+pub struct BackgroundIoGuard {
+    active: bool,
+    _not_send: PhantomData<*const ()>,
+}
 
-    // SAFETY: Passing `usize::MAX` for both min and max is the documented Win32 idiom to request
-    // a one-shot working set trim on the current process handle.
-    unsafe {
-        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+impl BackgroundIoGuard {
+    pub fn enter() -> Self {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+        };
+
+        // SAFETY: `GetCurrentThread()` returns the current thread's valid pseudo-handle;
+        // `THREAD_MODE_BACKGROUND_BEGIN` is a documented Win32 priority mode paired with
+        // `THREAD_MODE_BACKGROUND_END` in `Drop` on the same thread (`!Send`).
+        let active =
+            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN).is_ok() };
+        Self {
+            active,
+            _not_send: PhantomData,
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+}
+
+impl Drop for BackgroundIoGuard {
+    fn drop(&mut self) {
+        if self.active {
+            use windows::Win32::System::Threading::{
+                GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_END,
+            };
+
+            // SAFETY: Paired with `THREAD_MODE_BACKGROUND_BEGIN` on the same OS thread (`!Send`).
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+            }
+        }
     }
 }
 
@@ -62,9 +99,18 @@ pub fn trim_process_working_set() {
 #[derive(Clone, Debug, Default)]
 pub struct WindowsPlatform;
 
+/// Lightweight adapter running [`WindowsPlatform`] multi-source discovery with each worker thread
+/// lowered to Windows background I/O priority (`BackgroundIoGuard`).
+pub struct BackgroundWindowsPlatform<'a>(&'a WindowsPlatform);
+
 impl WindowsPlatform {
     pub fn new() -> Self {
         Self
+    }
+
+    /// Returns a low-I/O-priority [`AppDiscoverer`] view for automatic background rescans.
+    pub fn as_background_discoverer(&self) -> BackgroundWindowsPlatform<'_> {
+        BackgroundWindowsPlatform(self)
     }
 
     /// Directories that should be monitored for live Start Menu changes.
@@ -78,24 +124,30 @@ impl WindowsPlatform {
         }
         dirs
     }
-}
 
-impl AppDiscoverer for WindowsPlatform {
-    fn source_name(&self) -> &'static str {
-        "windows-multi-source"
-    }
-
-    fn discover(&self) -> SlingResult<Vec<AppEntry>> {
+    fn discover_inner(&self, background_io: bool) -> SlingResult<Vec<AppEntry>> {
         let mut entries = Vec::new();
         let mut seen_ids = HashSet::new();
 
         // Discover all 4 Windows sources concurrently via scoped OS threads (each COM-backed
         // discoverer initializes its own STA apartment) while preserving deterministic merge order.
         let sources = std::thread::scope(|scope| {
-            let sm = scope.spawn(start_menu::discover_start_menu);
-            let uwp = scope.spawn(uwp::discover_uwp_apps);
-            let scoop = scope.spawn(scoop::discover_scoop_apps);
-            let reg = registry::discover_app_paths();
+            let sm = scope.spawn(move || {
+                let _bg = background_io.then(BackgroundIoGuard::enter);
+                start_menu::discover_start_menu()
+            });
+            let uwp = scope.spawn(move || {
+                let _bg = background_io.then(BackgroundIoGuard::enter);
+                uwp::discover_uwp_apps()
+            });
+            let scoop = scope.spawn(move || {
+                let _bg = background_io.then(BackgroundIoGuard::enter);
+                scoop::discover_scoop_apps()
+            });
+            let reg = {
+                let _bg = background_io.then(BackgroundIoGuard::enter);
+                registry::discover_app_paths()
+            };
             [
                 sm.join().unwrap_or_default(),
                 uwp.join().unwrap_or_default(),
@@ -113,6 +165,26 @@ impl AppDiscoverer for WindowsPlatform {
         }
 
         Ok(entries)
+    }
+}
+
+impl AppDiscoverer for WindowsPlatform {
+    fn source_name(&self) -> &'static str {
+        "windows-multi-source"
+    }
+
+    fn discover(&self) -> SlingResult<Vec<AppEntry>> {
+        self.discover_inner(false)
+    }
+}
+
+impl AppDiscoverer for BackgroundWindowsPlatform<'_> {
+    fn source_name(&self) -> &'static str {
+        "windows-multi-source-bg"
+    }
+
+    fn discover(&self) -> SlingResult<Vec<AppEntry>> {
+        self.0.discover_inner(true)
     }
 }
 
@@ -153,5 +225,21 @@ mod tests {
             !entries.is_empty(),
             "expected at least one discovered Windows app"
         );
+    }
+
+    #[test]
+    fn background_io_guard_enters_nests_and_exits_cleanly_on_same_thread() {
+        let outer = BackgroundIoGuard::enter();
+        assert!(outer.is_active());
+        // Nested enter on the same thread gets ERROR_THREAD_MODE_ALREADY_BACKGROUND -> active=false,
+        // so dropping inner must NOT prematurely exit background mode for outer.
+        let inner = BackgroundIoGuard::enter();
+        assert!(!inner.is_active());
+        drop(inner);
+        drop(outer);
+        // Re-entering after outer drop proves `THREAD_MODE_BACKGROUND_END` ran cleanly.
+        let second = BackgroundIoGuard::enter();
+        assert!(second.is_active());
+        drop(second);
     }
 }

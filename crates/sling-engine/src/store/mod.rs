@@ -1,4 +1,5 @@
 mod overrides;
+mod pe_cache;
 mod schema;
 
 use std::path::{Path, PathBuf};
@@ -91,9 +92,13 @@ impl Store {
         let _ = self.conn.execute_batch("PRAGMA shrink_memory;");
     }
 
-    /// Performs a non-blocking passive WAL checkpoint to keep the WAL file bounded.
-    pub fn checkpoint_passive(&self) {
-        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+    /// Performs a best-effort WAL checkpoint and truncates the `-wal` file back to zero bytes so
+    /// cold startups on HDD/SSD never replay multi-megabyte stale WAL frames. Temporarily lowers
+    /// `busy_timeout` to 100 ms so an external reader never stalls Sling for 5 seconds.
+    pub fn checkpoint_truncate(&self) {
+        let _ = self.conn.execute_batch("PRAGMA busy_timeout = 100;");
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let _ = self.conn.execute_batch("PRAGMA busy_timeout = 5000;");
     }
 
     /// Atomically replaces discovered app metadata while leaving `user_overrides`,
@@ -490,17 +495,26 @@ mod tests {
             let mut store = Store::open(&db).unwrap();
             let e1 = sample_entry("portable::r1::demo/demo.exe", "Demo");
             store.replace_discovered(&[e1]).unwrap();
-            store.checkpoint_passive();
+            store.checkpoint_truncate();
             store.shrink_memory();
+        }
+        // WAL file must be truncated back to 0 bytes after checkpoint_truncate.
+        let wal_path = db.with_file_name("sling.db-wal");
+        if let Ok(meta) = std::fs::metadata(&wal_path) {
+            assert_eq!(
+                meta.len(),
+                0,
+                "WAL must truncate to 0 bytes after checkpoint"
+            );
         }
         // Reopening existing DB hits fast path and retains data.
         {
             let store = Store::open(&db).unwrap();
             assert_eq!(store.load_indexed_apps().unwrap().len(), 1);
-            // Simulate a corrupted legacy DB with user_version=3 and a missing table.
+            // Simulate a corrupted legacy DB with user_version=4 and a missing table.
             store
                 .conn
-                .execute_batch("DROP TABLE ai_enrichment; PRAGMA user_version = 3;")
+                .execute_batch("DROP TABLE ai_enrichment; PRAGMA user_version = 4;")
                 .unwrap();
         }
         let healed = Store::open(&db).unwrap();
@@ -509,6 +523,80 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version;", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 3, "schema self-heal must not downgrade user_version");
+        assert_eq!(ver, 4, "schema self-heal must not downgrade user_version");
+    }
+
+    #[test]
+    fn pe_cache_round_trips_positive_and_negative_entries_across_reopen() {
+        use sling_portable::{
+            PeArch, PeCacheEntry, PeMetadata, PeScanCache, PeSubsystem, VersionStrings,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("sling.db");
+        let mut store = Store::open(&db).unwrap();
+
+        let cache = PeScanCache::from_records(vec![
+            (
+                r"d:\portable\app\app.exe".into(),
+                PeCacheEntry {
+                    file_size: 4096,
+                    mtime_ms: 1_700_000_000_123,
+                    metadata: Some(PeMetadata {
+                        arch: PeArch::X64,
+                        subsystem: PeSubsystem::WindowsGui,
+                        has_icon_resource: true,
+                        version: VersionStrings {
+                            product_name: Some("Demo".into()),
+                            file_description: Some("Demo Tool".into()),
+                            file_version: Some("1.2.3".into()),
+                        },
+                    }),
+                },
+            ),
+            (
+                r"d:\portable\app\bad.exe".into(),
+                PeCacheEntry {
+                    file_size: 12,
+                    mtime_ms: 1_700_000_000_456,
+                    metadata: None,
+                },
+            ),
+            (
+                r"d:\removed\stale.exe".into(),
+                PeCacheEntry {
+                    file_size: 99,
+                    mtime_ms: 1_700_000_000_789,
+                    metadata: None,
+                },
+            ),
+        ]);
+        assert!(!cache.is_dirty());
+        let mut dirty_cache = cache.clone();
+        // Preserve `d:\portable` so both positive (`app.exe`) and negative (`bad.exe`) survive
+        // while `d:\removed\stale.exe` prunes and flips `dirty = true`.
+        dirty_cache.prune_orphaned(&[r"d:\portable".into()]);
+        assert!(dirty_cache.is_dirty());
+        store.save_pe_cache(&dirty_cache).unwrap();
+        drop(store);
+
+        let reopened = Store::open(&db).unwrap();
+        let loaded = reopened.load_pe_cache().unwrap();
+        assert_eq!(loaded.len(), 2);
+        let map: std::collections::HashMap<&str, &PeCacheEntry> = loaded.iter().collect();
+
+        let pos = map[r"d:\portable\app\app.exe"];
+        assert_eq!(pos.file_size, 4096);
+        assert_eq!(pos.mtime_ms, 1_700_000_000_123);
+        let pe = pos.metadata.as_ref().unwrap();
+        assert_eq!(pe.arch, PeArch::X64);
+        assert_eq!(pe.subsystem, PeSubsystem::WindowsGui);
+        assert!(pe.has_icon_resource);
+        assert_eq!(pe.version.product_name.as_deref(), Some("Demo"));
+
+        let neg = map[r"d:\portable\app\bad.exe"];
+        assert_eq!(neg.file_size, 12);
+        assert_eq!(neg.mtime_ms, 1_700_000_000_456);
+        assert!(neg.metadata.is_none());
     }
 }

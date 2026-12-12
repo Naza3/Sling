@@ -334,6 +334,7 @@ impl SlingLauncher {
                                                                     )
                                                                 })
                                                                 .child(app_icon_view(
+                                                                    item.icon_image.as_ref(),
                                                                     item.icon_path.as_ref(),
                                                                     item.icon,
                                                                     item.gradient,

@@ -2,6 +2,7 @@
 
 pub mod metadata;
 pub mod pe;
+pub mod pe_cache;
 pub mod scanner;
 pub mod scorer;
 pub mod volume;
@@ -9,8 +10,9 @@ pub mod volume;
 use std::path::PathBuf;
 
 use pe::HostArch;
-pub use pe::{PeArch, PeMetadata};
-use sling_core::{AppDiscoverer, AppEntry, PortableRoot, SlingResult};
+pub use pe::{PeArch, PeMetadata, PeSubsystem, VersionStrings};
+pub use pe_cache::{PeCacheEntry, PeScanCache};
+use sling_core::{AppDiscoverer, AppEntry, PortableRoot, SlingResult, normalize_windows_path};
 pub use volume::VolumeMount;
 
 /// Portable-root scanner combining directory blacklist pruning, metadata specs
@@ -86,6 +88,42 @@ impl PortableDiscoverer {
 
     pub fn enabled_roots(&self) -> impl Iterator<Item = &PortableRoot> {
         self.roots.iter().filter(|r| r.enabled)
+    }
+
+    /// Runs portable discovery using an incremental [`PeScanCache`], skipping PE file opens for
+    /// binaries whose `(file_size, mtime_ms)` matches the cache and pruning deleted, removed, or
+    /// re-lettered entries while preserving disabled/offline USB roots.
+    pub fn discover_with_pe_cache(&self, pe_cache: &mut PeScanCache) -> SlingResult<Vec<AppEntry>> {
+        pe_cache.begin_scan();
+        let mut results = Vec::new();
+        let mut preserved_roots = Vec::new();
+        for root in &self.roots {
+            if !root.enabled {
+                let norm = normalize_windows_path(&root.path);
+                if !norm.is_empty() {
+                    preserved_roots.push(norm);
+                }
+                continue;
+            }
+            let (entries, online_prefix) = scanner::scan_portable_root_with_cache(
+                root,
+                &self.mounts,
+                self.host_arch,
+                &self.excluded_paths,
+                &|dir| self.is_ignored_dir(dir),
+                &|stem| self.is_blacklisted_file(stem),
+                Some(pe_cache),
+            );
+            results.extend(entries);
+            if online_prefix.is_none() {
+                let norm = normalize_windows_path(&root.path);
+                if !norm.is_empty() {
+                    preserved_roots.push(norm);
+                }
+            }
+        }
+        pe_cache.prune_orphaned(&preserved_roots);
+        Ok(results)
     }
 }
 
@@ -392,5 +430,59 @@ mod tests {
 
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "Sibling Tool");
+    }
+
+    #[test]
+    fn incremental_pe_cache_hits_unchanged_and_prunes_deleted_apps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root_path = tmp.path().join("Portable");
+        let app_a = root_path.join("AppA");
+        let app_b = root_path.join("AppB");
+        fs::create_dir_all(&app_a).unwrap();
+        fs::create_dir_all(&app_b).unwrap();
+        let exe_a = app_a.join("AppA.exe");
+        let exe_b = app_b.join("AppB.exe");
+        fs::write(&exe_a, build_synthetic_pe(2, true, Some("Alpha"))).unwrap();
+        fs::write(&exe_b, build_synthetic_pe(2, true, Some("Beta"))).unwrap();
+
+        let cfg = SlingConfig::default();
+        let root = PortableRoot {
+            root_id: "inc".into(),
+            label: "Portable".into(),
+            path: root_path,
+            volume_serial: None,
+            max_depth: 3,
+            enabled: true,
+        };
+        let discoverer =
+            PortableDiscoverer::new(vec![root], cfg.ignored_dirs, cfg.ignored_file_patterns);
+
+        let mut cache = PeScanCache::default();
+        let first = discoverer.discover_with_pe_cache(&mut cache).unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(cache.stats(), (0, 2));
+
+        // Second pass with persisted cache must achieve 100% cache hits and zero dirtiness.
+        let records: Vec<_> = cache
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect();
+        let mut second_cache = PeScanCache::from_records(records);
+        let second = discoverer
+            .discover_with_pe_cache(&mut second_cache)
+            .unwrap();
+        assert_eq!(second.len(), 2);
+        assert_eq!(second_cache.stats(), (2, 0));
+        assert!(!second_cache.is_dirty());
+
+        // Deleting AppB prunes its stale PE cache entry on next scan.
+        fs::remove_file(&exe_b).unwrap();
+        let third = discoverer
+            .discover_with_pe_cache(&mut second_cache)
+            .unwrap();
+        assert_eq!(third.len(), 1);
+        assert_eq!(third[0].name, "Alpha");
+        assert_eq!(second_cache.len(), 1);
+        assert!(second_cache.is_dirty());
     }
 }

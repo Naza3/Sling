@@ -30,10 +30,46 @@ pub(crate) enum RevealIntent {
     OpenSettings,
 }
 
-/// Spawns the event-driven Win32 shell command dispatcher (hotkey, tray menu, single-instance wake)
-/// with zero idle polling.
+/// Coalesces shell commands queued by early hotkey registration before the window finished
+/// initialization so rapid pre-boot `Alt+Space` presses open the launcher cleanly without
+/// flashing show-then-hide (or immediately hiding a freshly shown foreground launch).
+pub(crate) fn coalesce_pre_ready_commands(
+    cmds: Vec<ShellCommand>,
+    already_visible: bool,
+) -> Vec<ShellCommand> {
+    if cmds.contains(&ShellCommand::Quit) {
+        return vec![ShellCommand::Quit];
+    }
+    let mut want_show = false;
+    let mut has_explicit_reveal = false;
+    let mut out = Vec::new();
+    for cmd in cmds {
+        match cmd {
+            ShellCommand::ToggleWindow | ShellCommand::ShowWindow => {
+                if !already_visible {
+                    want_show = true;
+                }
+            }
+            ShellCommand::ToggleGrid | ShellCommand::OpenSettings => {
+                has_explicit_reveal = true;
+                out.push(cmd);
+            }
+            ShellCommand::Rescan | ShellCommand::ToggleAutostart | ShellCommand::Quit => {
+                out.push(cmd);
+            }
+        }
+    }
+    if want_show && !has_explicit_reveal {
+        out.insert(0, ShellCommand::ShowWindow);
+    }
+    out
+}
+
+/// Runs the event-driven Win32 shell command dispatcher (hotkey, tray menu, single-instance wake)
+/// with zero idle polling, first draining any commands queued during early startup.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn spawn_shell_command_loop(
+pub(crate) async fn run_shell_command_loop(
+    initial_cmds: Vec<ShellCommand>,
     shell_queue: Arc<AsyncSignalQueue<ShellCommand>>,
     hwnd_slot: Arc<Mutex<Option<NativeWindowHandle>>>,
     rescan_signal: Arc<AsyncFlag>,
@@ -42,40 +78,34 @@ pub(crate) fn spawn_shell_command_loop(
     idle_trim: IdleMemoryCompactor,
     window_handle: gpui_kit::AnyWindowHandle,
     weak_view: gpui_kit::WeakEntity<SlingLauncher>,
-    cx: &gpui_kit::App,
+    cx: &mut gpui_kit::AsyncApp,
 ) {
-    cx.spawn(async move |cx| {
-        loop {
-            let cmd = shell_queue.next().await;
-            let native = hwnd_slot.lock().ok().and_then(|g| *g);
-            match cmd {
-                ShellCommand::ToggleWindow => {
-                    if let Some(hwnd) = native {
-                        if hwnd.is_visible() {
-                            if engine.config().residency_mode == ResidencyMode::OnDemand {
-                                let _ = engine.flush_config();
-                                cx.update(|cx| cx.quit());
-                                return;
-                            }
-                            let _ = weak_view.update(cx, |view, cx| view.prepare_for_hide(cx));
-                            hwnd.hide();
-                            idle_trim.schedule(IDLE_TRIM_AFTER_HIDE);
-                        } else {
-                            idle_trim.cancel();
-                            let cfg = engine.config();
-                            show_launcher_window(
-                                hwnd,
-                                &cfg,
-                                RevealIntent::Default,
-                                window_handle,
-                                &weak_view,
-                                cx,
-                            );
+    let mut pending = std::collections::VecDeque::from(initial_cmds);
+    loop {
+        let cmd = match pending.pop_front() {
+            Some(c) => c,
+            None => shell_queue.next().await,
+        };
+        let native = hwnd_slot.lock().ok().and_then(|g| *g);
+        match cmd {
+            ShellCommand::ToggleWindow => {
+                if let Some(hwnd) = native {
+                    if hwnd.is_visible() {
+                        if engine.config().residency_mode == ResidencyMode::OnDemand {
+                            let eng = Arc::clone(&engine);
+                            cx.background_executor()
+                                .spawn(async move {
+                                    let _ = eng.flush_config();
+                                    eng.checkpoint_wal();
+                                })
+                                .await;
+                            cx.update(|cx| cx.quit());
+                            return;
                         }
-                    }
-                }
-                ShellCommand::ShowWindow => {
-                    if let Some(hwnd) = native {
+                        let _ = weak_view.update(cx, |view, cx| view.prepare_for_hide(cx));
+                        hwnd.hide();
+                        idle_trim.schedule(IDLE_TRIM_AFTER_HIDE);
+                    } else {
                         idle_trim.cancel();
                         let cfg = engine.config();
                         show_launcher_window(
@@ -88,58 +118,77 @@ pub(crate) fn spawn_shell_command_loop(
                         );
                     }
                 }
-                ShellCommand::ToggleGrid => {
-                    if let Some(hwnd) = native {
-                        idle_trim.cancel();
-                        let cfg = engine.config();
-                        show_launcher_window(
-                            hwnd,
-                            &cfg,
-                            RevealIntent::ToggleGrid,
-                            window_handle,
-                            &weak_view,
-                            cx,
-                        );
-                    }
-                }
-                ShellCommand::OpenSettings => {
-                    if let Some(hwnd) = native {
-                        idle_trim.cancel();
-                        let cfg = engine.config();
-                        show_launcher_window(
-                            hwnd,
-                            &cfg,
-                            RevealIntent::OpenSettings,
-                            window_handle,
-                            &weak_view,
-                            cx,
-                        );
-                    }
-                }
-                ShellCommand::Rescan => {
-                    manual_rescan.store(true, Ordering::SeqCst);
-                    rescan_signal.trigger();
-                }
-                ShellCommand::ToggleAutostart => {
-                    let eng = Arc::clone(&engine);
-                    cx.background_executor()
-                        .spawn(async move {
-                            let next = !is_autostart_enabled();
-                            if set_autostart_enabled(next).is_ok() {
-                                let _ = eng.update_config(|c| c.launch_at_startup = next);
-                            }
-                        })
-                        .detach();
-                }
-                ShellCommand::Quit => {
-                    let _ = engine.flush_config();
-                    cx.update(|cx| cx.quit());
-                    return;
+            }
+            ShellCommand::ShowWindow => {
+                if let Some(hwnd) = native {
+                    idle_trim.cancel();
+                    let cfg = engine.config();
+                    show_launcher_window(
+                        hwnd,
+                        &cfg,
+                        RevealIntent::Default,
+                        window_handle,
+                        &weak_view,
+                        cx,
+                    );
                 }
             }
+            ShellCommand::ToggleGrid => {
+                if let Some(hwnd) = native {
+                    idle_trim.cancel();
+                    let cfg = engine.config();
+                    show_launcher_window(
+                        hwnd,
+                        &cfg,
+                        RevealIntent::ToggleGrid,
+                        window_handle,
+                        &weak_view,
+                        cx,
+                    );
+                }
+            }
+            ShellCommand::OpenSettings => {
+                if let Some(hwnd) = native {
+                    idle_trim.cancel();
+                    let cfg = engine.config();
+                    show_launcher_window(
+                        hwnd,
+                        &cfg,
+                        RevealIntent::OpenSettings,
+                        window_handle,
+                        &weak_view,
+                        cx,
+                    );
+                }
+            }
+            ShellCommand::Rescan => {
+                manual_rescan.store(true, Ordering::SeqCst);
+                rescan_signal.trigger();
+            }
+            ShellCommand::ToggleAutostart => {
+                let eng = Arc::clone(&engine);
+                cx.background_executor()
+                    .spawn(async move {
+                        let next = !is_autostart_enabled();
+                        if set_autostart_enabled(next).is_ok() {
+                            let _ = eng.update_config(|c| c.launch_at_startup = next);
+                        }
+                    })
+                    .detach();
+            }
+            ShellCommand::Quit => {
+                let eng = Arc::clone(&engine);
+                cx.background_executor()
+                    .spawn(async move {
+                        let _ = eng.flush_config();
+                        eng.checkpoint_wal();
+                    })
+                    .await;
+                cx.update(|cx| cx.quit());
+                return;
+            }
         }
-    })
-    .detach();
+    }
 }
 
 pub(crate) fn show_launcher_window(
@@ -192,4 +241,53 @@ pub(crate) fn show_launcher_window(
         let _ = hwnd.apply_backdrop(cfg.backdrop, dark);
     }
     let _ = hwnd.ensure_keyboard_focus();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalesces_pre_ready_toggles_without_hiding_foreground_launch() {
+        assert_eq!(
+            coalesce_pre_ready_commands(
+                vec![ShellCommand::ToggleWindow, ShellCommand::ToggleWindow],
+                false
+            ),
+            vec![ShellCommand::ShowWindow]
+        );
+        assert_eq!(
+            coalesce_pre_ready_commands(
+                vec![
+                    ShellCommand::ToggleWindow,
+                    ShellCommand::OpenSettings,
+                    ShellCommand::Rescan
+                ],
+                false
+            ),
+            vec![ShellCommand::OpenSettings, ShellCommand::Rescan]
+        );
+        assert_eq!(
+            coalesce_pre_ready_commands(
+                vec![
+                    ShellCommand::ToggleWindow,
+                    ShellCommand::ShowWindow,
+                    ShellCommand::Rescan
+                ],
+                true
+            ),
+            vec![ShellCommand::Rescan]
+        );
+        assert_eq!(
+            coalesce_pre_ready_commands(
+                vec![
+                    ShellCommand::ToggleWindow,
+                    ShellCommand::OpenSettings,
+                    ShellCommand::Quit
+                ],
+                false
+            ),
+            vec![ShellCommand::Quit]
+        );
+    }
 }

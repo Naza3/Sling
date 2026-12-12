@@ -160,11 +160,20 @@ impl NativeWindowHandle {
     }
 
     /// Applies OS-appropriate native frosted glass (`Acrylic` / `Mica` / `MicaAlt` / `Blur` / `Solid`),
-    /// refreshes app icons only when frame styles actually changed, and guarantees Win32 keyboard
-    /// focus (`GetFocus() == hwnd`) stays intact if our window is currently in the foreground.
+    /// skipping redundant Win11 DWM IPC when the exact state is already active on this HWND.
     pub fn apply_backdrop(self, style: BackdropStyle, dark_mode: bool) -> bool {
+        self.apply_backdrop_inner(style, dark_mode, false)
+    }
+
+    /// Forces a full Win32 backdrop application (bypassing the Win11 DWM cache) for explicit
+    /// material/theme transitions and OS `WM_SETTINGCHANGE` appearance resyncs.
+    pub fn apply_backdrop_forced(self, style: BackdropStyle, dark_mode: bool) -> bool {
+        self.apply_backdrop_inner(style, dark_mode, true)
+    }
+
+    fn apply_backdrop_inner(self, style: BackdropStyle, dark_mode: bool, force: bool) -> bool {
         let hwnd = self.hwnd();
-        let outcome = backdrop::apply_backdrop_to_hwnd(hwnd, style, dark_mode);
+        let outcome = backdrop::apply_backdrop_to_hwnd(hwnd, style, dark_mode, force);
         if outcome.frame_changed {
             crate::app_icon::apply_window_app_icon(hwnd);
         }
@@ -434,7 +443,8 @@ mod tests {
 
     use super::backdrop::{
         ACCENT_DISABLED, ACCENT_ENABLE_ACRYLICBLURBEHIND, ACCENT_ENABLE_BLURBEHIND,
-        backdrop_uses_stripped_frame, requires_post_show_backdrop_refresh, win10_accent_policy,
+        backdrop_uses_stripped_frame, requires_post_show_backdrop_refresh,
+        should_skip_redundant_win11_dwm, win10_accent_policy,
     };
     use super::frame::{restore_frame_style_bits, strip_frame_style_bits};
     use super::{
@@ -477,6 +487,68 @@ mod tests {
         assert!(!requires_post_show_backdrop_refresh(
             BackdropStyle::Solid,
             false
+        ));
+    }
+
+    #[test]
+    fn win11_dwm_cache_skips_only_identical_native_dwm_state() {
+        let cached = Some((0x1234, BackdropStyle::Acrylic, false));
+        assert!(should_skip_redundant_win11_dwm(
+            cached,
+            0x1234,
+            BackdropStyle::Acrylic,
+            false,
+            false,
+            true
+        ));
+        // Must NOT skip if dark mode, style, or HWND changed, or if WCA / Win10 / Blur is used.
+        assert!(!should_skip_redundant_win11_dwm(
+            cached,
+            0x1234,
+            BackdropStyle::Acrylic,
+            true,
+            false,
+            true
+        ));
+        assert!(!should_skip_redundant_win11_dwm(
+            cached,
+            0x1234,
+            BackdropStyle::Mica,
+            false,
+            false,
+            true
+        ));
+        assert!(!should_skip_redundant_win11_dwm(
+            cached,
+            0x9999,
+            BackdropStyle::Acrylic,
+            false,
+            false,
+            true
+        ));
+        assert!(!should_skip_redundant_win11_dwm(
+            cached,
+            0x1234,
+            BackdropStyle::Acrylic,
+            false,
+            true,
+            true
+        ));
+        assert!(!should_skip_redundant_win11_dwm(
+            cached,
+            0x1234,
+            BackdropStyle::Acrylic,
+            false,
+            false,
+            false
+        ));
+        assert!(!should_skip_redundant_win11_dwm(
+            Some((0x1234, BackdropStyle::Blur, false)),
+            0x1234,
+            BackdropStyle::Blur,
+            false,
+            false,
+            true
         ));
     }
 

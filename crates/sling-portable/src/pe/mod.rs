@@ -52,6 +52,15 @@ impl PeArch {
         }
     }
 
+    pub fn to_machine(self) -> u16 {
+        match self {
+            Self::X86 => 0x014C,
+            Self::X64 => 0x8664,
+            Self::Arm64 => 0xAA64,
+            Self::Other(other) => other,
+        }
+    }
+
     pub fn tag(self) -> Option<&'static str> {
         match self {
             Self::X86 => Some("x86"),
@@ -80,6 +89,24 @@ pub enum PeSubsystem {
     WindowsGui,
     WindowsCui,
     Other(u16),
+}
+
+impl PeSubsystem {
+    pub fn from_u16(raw: u16) -> Self {
+        match raw {
+            2 => Self::WindowsGui,
+            3 => Self::WindowsCui,
+            other => Self::Other(other),
+        }
+    }
+
+    pub fn to_u16(self) -> u16 {
+        match self {
+            Self::WindowsGui => 2,
+            Self::WindowsCui => 3,
+            Self::Other(other) => other,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -132,21 +159,30 @@ struct SectionHeader {
 /// Inspects a Windows PE executable on disk without executing it.
 /// Reads only the PE headers and (if present) the `.rsrc` section.
 pub fn inspect_pe_file(path: &Path) -> Option<PeMetadata> {
-    let mut file = File::open(path).ok()?;
+    inspect_pe_file_io(path).ok().flatten()
+}
+
+/// Like [`inspect_pe_file`], distinguishing transient OS/file-lock I/O errors (`Err`) from files
+/// that were genuinely read and failed PE header validation (`Ok(None)`), so incremental PE caches
+/// never permanently poison entries due to brief AV/updater sharing violations.
+pub fn inspect_pe_file_io(path: &Path) -> std::io::Result<Option<PeMetadata>> {
+    let mut file = File::open(path)?;
     let mut header_buf = vec![0u8; MAX_HEADER_READ_BYTES];
-    let n = read_up_to(&mut file, &mut header_buf).ok()?;
+    let n = read_up_to(&mut file, &mut header_buf)?;
     header_buf.truncate(n);
 
-    let parsed = parse_pe_headers(&header_buf)?;
+    let Some(parsed) = parse_pe_headers(&header_buf) else {
+        return Ok(None);
+    };
     let (rsrc_rva, rsrc_size) = match parsed.resource_dir {
         Some((rva, size)) if rva != 0 && size != 0 => (rva, size),
         _ => {
-            return Some(PeMetadata {
+            return Ok(Some(PeMetadata {
                 arch: parsed.arch,
                 subsystem: parsed.subsystem,
                 has_icon_resource: false,
                 version: VersionStrings::default(),
-            });
+            }));
         }
     };
 
@@ -160,12 +196,12 @@ pub fn inspect_pe_file(path: &Path) -> Option<PeMetadata> {
         .copied();
 
     let Some(sec) = section else {
-        return Some(PeMetadata {
+        return Ok(Some(PeMetadata {
             arch: parsed.arch,
             subsystem: parsed.subsystem,
             has_icon_resource: false,
             version: VersionStrings::default(),
-        });
+        }));
     };
 
     let delta = rsrc_rva.saturating_sub(sec.virtual_address);
@@ -173,40 +209,26 @@ pub fn inspect_pe_file(path: &Path) -> Option<PeMetadata> {
     let avail = sec.raw_size.saturating_sub(delta) as usize;
     let to_read = (rsrc_size as usize).min(avail).min(MAX_RSRC_READ_BYTES);
     if to_read < 16 {
-        return Some(PeMetadata {
+        return Ok(Some(PeMetadata {
             arch: parsed.arch,
             subsystem: parsed.subsystem,
             has_icon_resource: false,
             version: VersionStrings::default(),
-        });
+        }));
     }
 
-    if file.seek(SeekFrom::Start(file_offset)).is_err() {
-        return Some(PeMetadata {
-            arch: parsed.arch,
-            subsystem: parsed.subsystem,
-            has_icon_resource: false,
-            version: VersionStrings::default(),
-        });
-    }
+    file.seek(SeekFrom::Start(file_offset))?;
     let mut rsrc_buf = vec![0u8; to_read];
-    let Ok(read_len) = read_up_to(&mut file, &mut rsrc_buf) else {
-        return Some(PeMetadata {
-            arch: parsed.arch,
-            subsystem: parsed.subsystem,
-            has_icon_resource: false,
-            version: VersionStrings::default(),
-        });
-    };
+    let read_len = read_up_to(&mut file, &mut rsrc_buf)?;
     rsrc_buf.truncate(read_len);
 
     let (has_icon_resource, version) = parse_rsrc(&rsrc_buf, rsrc_rva);
-    Some(PeMetadata {
+    Ok(Some(PeMetadata {
         arch: parsed.arch,
         subsystem: parsed.subsystem,
         has_icon_resource,
         version,
-    })
+    }))
 }
 
 /// Pure slice-based entry point used directly by offline unit tests.

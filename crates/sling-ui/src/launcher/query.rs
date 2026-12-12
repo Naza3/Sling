@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui_kit::{App, Context, ScrollStrategy};
+use gpui_kit::{App, Context, Image, ImageFormat, ScrollStrategy};
 use sling_core::{AppId, SourceKind, UiLanguage, ViewMode};
 use sling_engine::{IndexSnapshot, SlingEngine, eval_quick_calc};
 
@@ -271,12 +271,22 @@ impl SlingLauncher {
     pub fn refresh_icons(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
         for indexed in &self.snapshot.entries {
-            if let Some(&idx) = self.id_to_idx.get(&indexed.entry.id)
-                && self.items[idx].icon_path.is_none()
-                && let Some(path) = self.engine.memory_cached_icon_path(&indexed.entry)
-            {
-                self.items[idx].icon_path = Some(path);
-                changed = true;
+            if let Some(&idx) = self.id_to_idx.get(&indexed.entry.id) {
+                if self.items[idx].icon_image.is_none()
+                    && let Some(bytes) = self.engine.memory_cached_icon_png(&indexed.entry)
+                {
+                    self.items[idx].icon_image = Some(Arc::new(Image::from_bytes(
+                        ImageFormat::Png,
+                        bytes.to_vec(),
+                    )));
+                    changed = true;
+                }
+                if self.items[idx].icon_path.is_none()
+                    && let Some(path) = self.engine.memory_cached_icon_path(&indexed.entry)
+                {
+                    self.items[idx].icon_path = Some(path);
+                    changed = true;
+                }
             }
         }
         if changed {

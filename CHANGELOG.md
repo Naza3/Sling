@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+- **Sub-Second First-Wake After Reboot & HDD-Resilient Background Residency**:
+  - **Eliminated Hard Page-Fault Storms on First Hotkey Wake**: Removed `SetProcessWorkingSetSize(-1, -1)` (`trim_process_working_set`) from `IdleMemoryCompactor`, keeping hot executable & GPUI heap pages resident in RAM while continuing to truncate SQLite WAL and shrink internal caches during idle residency.
+  - **Incremental PE Scan Cache (`pe_cache`, SQLite `user_version = 3`) & Background I/O Priority**: Added pure-Rust `PeScanCache` keyed by normalized path + `(file_size, mtime_ms)` using `FindNextFileW` directory-entry metadata (skipping PE file opens, `.rsrc` reads, and AV rescans for unchanged portable binaries without poisoning cache on transient OS file-lock I/O errors; auto-pruning deleted/removed/re-lettered roots while preserving unplugged USB roots); wrapped automatic discovery and icon warmup threads in `!Send` Win32 `BackgroundIoGuard` (`THREAD_MODE_BACKGROUND_BEGIN`, exiting strictly before `store.lock()`), and extended the `--background` cached-boot rescan grace window from `150 ms` to `15 s` to avoid Windows logon disk contention.
+  - **Bounded SQLite WAL Truncation**: Configured `PRAGMA journal_size_limit = 524288` (512 KiB) and replaced `wal_checkpoint(PASSIVE)` with `100 ms`-bounded `PRAGMA wal_checkpoint(TRUNCATE)` on scans, idle maintenance, and async clean-exit paths (`QuitApp`, `OnDemand` dismiss, tray `Quit`, self-update exit).
+  - **Early Hotkey Registration, Win11 DWM Backdrop Cache & Top-32 In-Memory PNG Icons**: Started `WinShellHost` right after reading `config.toml` (before GPUI/DirectWrite/SQLite init) with `coalesce_pre_ready_commands` so early post-boot `Alt+Space` presses are never dropped; cached verified Win11 native DWM backdrop state for fast repeated reveals while forcing writes on explicit switches and OS `observe_window_appearance` changes; and preloaded up to 32 top pinned/recent `64×64` PNG icons into RAM (`Arc<Image>`) off the startup critical path for zero-HDD-seek list expansion — verified across **188 passing automated tests** (**0 modularity warnings**).
+
 ## [0.2.1] - 2026-12-09
 
 ### Security

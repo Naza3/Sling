@@ -8,6 +8,13 @@
 
 ## [Unreleased]
 
+### 性能优化
+- **重启电脑后 `< 1s` 首次快捷键唤起与机械盘友好后台常驻**：
+  - **消除首次唤起硬缺页与机械盘唤醒风暴**：从 `IdleMemoryCompactor` 移除强制清空工作集的 `SetProcessWorkingSetSize(-1, -1)`（`trim_process_working_set`），保留热代码页与 GPUI 堆页常驻物理内存，空闲维护仅收缩 SQLite 缓存与截断 WAL，根除重启或闲置后首次按 `Alt+Space` 触发数千次硬缺页的问题。
+  - **增量 PE 扫描缓存（`pe_cache` / SQLite `user_version = 3`）与后台低 I/O 优先级**：在 `sling-portable` 新增纯 Rust `PeScanCache`，直接复用 `FindNextFileW` 目录枚举元数据 `(file_size, mtime_ms)` 跳过未变更便携 `.exe` 的文件打开、`.rsrc` 读取与杀软重复扫描（严格区分瞬时文件锁 I/O 错误绝不污染负缓存，自动清理已删应用/已移除目录/改盘符 U 盘旧记录并保留离线 U 盘缓存）；新增 `!Send` RAII `BackgroundIoGuard`（`THREAD_MODE_BACKGROUND_BEGIN`）将自动扫描与图标预热降为 Windows `Very Low` 磁盘 I/O 优先级（且严格在获取 `store.lock()` 前退出避免锁优先级反转）；并将已有缓存时的 `--background` 开机自启首轮重扫宽限期由 `150 ms` 延后至 `15 s` 以躲避 Windows 登录磁盘风暴（`DirectoryWatcher` 变更与手动重扫仍即时响应）。
+  - **SQLite WAL 封顶与自动截断**：设置 `PRAGMA journal_size_limit = 524288`（512 KiB），将 `wal_checkpoint(PASSIVE)` 升级为带 `100 ms` 忙等待上限的 `PRAGMA wal_checkpoint(TRUNCATE)`，覆盖每次扫描提交、空闲维护及全部后台异步退出路径（`Ctrl+Q`、按需退出、托盘退出、自更新退出），防止数 MB 过期 WAL 拖慢冷启。
+  - **热键前置注册、Win11 DWM 材质缓存与 Top-32 图标内存预载**：在 `gpui_kit::application()` 与 SQLite 启动前先轻量读取 `config.toml` 并启动 `WinShellHost`（`init_early_shell_host` + `coalesce_pre_ready_commands`），开机抢按 `Alt+Space` 零丢键且瞬时错误绝不覆盖原配置；为 Win11 原生 DWM 材质增加状态缓存消除重复唤起冗余 IPC（显式切换与系统主题变更 `observe_window_appearance` 强制刷新）；后台预载前 32 个置顶/常用应用的 `64×64` PNG 字节进内存（`Arc<Image>`，典型 ~100 KiB），首次展开列表实现零磁盘寻道 — 全工作区通过 **188 项自动化测试**（**0 模块化告警**）。
+
 ## [0.2.1] - 2026-12-09
 
 ### 安全修复

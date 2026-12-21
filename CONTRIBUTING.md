@@ -72,4 +72,4 @@ Keep commits atomic: bundle each logical change with its regression tests and co
 
 ## Licensing
 
-By contributing to Sling, you agree that your contributions will be dual-licensed under the [MIT License](./LICENSE-MIT) and the [Apache License, Version 2.0](./LICENSE-APACHE).
+By contributing to Sling, you agree that your contributions will be licensed solely under the [MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE) (`LicenseRef-MITNC-1.0`).

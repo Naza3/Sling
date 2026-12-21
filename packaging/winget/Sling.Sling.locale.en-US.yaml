@@ -8,8 +8,8 @@ PublisherUrl: https://github.com/Naza3/Sling
 PublisherSupportUrl: https://github.com/Naza3/Sling/issues
 PackageName: Sling
 PackageUrl: https://github.com/Naza3/Sling
-License: MIT OR Apache-2.0
-LicenseUrl: https://github.com/Naza3/Sling/blob/main/LICENSE-MIT
+License: MITNC-1.0
+LicenseUrl: https://github.com/Naza3/Sling/blob/main/LICENSE
 ShortDescription: Lightweight, native GPU Windows app & portable-package launcher built with Rust + GPUI
 Description: >-
   Sling is a single-process, GPU-accelerated Windows 10/11 application and portable-package

@@ -18,7 +18,7 @@ ignore = []
 
 [licenses]
 confidence-threshold = 0.8
-# Strictly permissive + weak-copyleft SPDX licenses compatible with Sling's MIT OR Apache-2.0 dual license.
+# Strictly permissive + weak-copyleft SPDX licenses for third-party dependencies.
 allow = [
     "MIT",
     "Apache-2.0",
@@ -34,6 +34,10 @@ allow = [
     "MPL-2.0",
     "Unlicense",
 ]
+
+[licenses.private]
+# Unpublished (`publish = false`) Sling workspace crates use the custom source-available MITNC-1.0 license (`LICENSE`).
+ignore = true
 
 [bans]
 # Warn on transitive version duplicates (GPUI/Win32 graphs pull overlapping ecosystem crates);

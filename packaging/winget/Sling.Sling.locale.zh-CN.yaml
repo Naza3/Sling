@@ -8,8 +8,8 @@ PublisherUrl: https://github.com/Naza3/Sling
 PublisherSupportUrl: https://github.com/Naza3/Sling/issues
 PackageName: Sling
 PackageUrl: https://github.com/Naza3/Sling
-License: MIT OR Apache-2.0
-LicenseUrl: https://github.com/Naza3/Sling/blob/main/LICENSE-MIT
+License: MITNC-1.0
+LicenseUrl: https://github.com/Naza3/Sling/blob/main/LICENSE
 ShortDescription: 基于 Rust + GPUI 的轻量高性能 Windows 原生应用与便携软件启动器
 Description: >-
   Sling 是一款面向 Windows 10/11 的单进程原生 GPU 启动器，专为“已安装应用 + 便携软件工具箱”场景打造，

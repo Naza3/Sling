@@ -2,7 +2,10 @@
     "version": "0.2.2",
     "description": "Lightweight, high-performance Windows app & portable-package launcher built with Rust + GPUI",
     "homepage": "https://github.com/Naza3/Sling",
-    "license": "MIT OR Apache-2.0",
+    "license": {
+        "identifier": "MITNC-1.0",
+        "url": "https://github.com/Naza3/Sling/blob/main/LICENSE"
+    },
     "notes": [
         "Sling runs in Self-Portable mode inside Scoop; config, database, icons, and logs live in persisted data/.",
         "Default global hotkey: Alt+Space (press Ctrl+, inside Sling to customize)."

@@ -83,7 +83,7 @@ pub(super) fn render_about_section(
                                         .child(format!("Sling v{version}")),
                                 )
                                 .child(flag_chip(backend, p))
-                                .child(flag_chip("MIT / Apache-2.0", p)),
+                                .child(flag_chip("MITNC-1.0", p)),
                         )
                         .child(
                             div()

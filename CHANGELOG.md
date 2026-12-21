@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **License**: Relicensed Sling solely under the [MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE) (`LicenseRef-MITNC-1.0`), replacing the previous `MIT OR Apache-2.0` dual license across root license files, Cargo workspace manifests, `deny.toml`, Scoop/WinGet packaging, release workflow, About UI, and documentation.
+
 ## [0.2.2] - 2026-12-12
 
 ### Performance

@@ -83,7 +83,7 @@ jobs:
           $portDir = Join-Path $dist "portable"
           New-Item -ItemType Directory -Force -Path $stdDir, $portDir | Out-Null
 
-          $commonFiles = @($exe, "README.md", "README.zh-CN.md", "LICENSE-MIT", "LICENSE-APACHE")
+          $commonFiles = @($exe, "README.md", "README.zh-CN.md", "LICENSE")
           foreach ($f in $commonFiles) {
             Copy-Item $f $stdDir
             Copy-Item $f $portDir
@@ -111,6 +111,9 @@ jobs:
           $scoop = Get-Content "packaging/scoop/sling.json" -Raw | ConvertFrom-Json
           $scoop.version = $ver
           $scoop.homepage = "https://github.com/$repo"
+          if ($scoop.license -and ($scoop.license.PSObject.Properties['url'])) {
+            $scoop.license.url = "https://github.com/$repo/blob/main/LICENSE"
+          }
           $scoop.architecture.'64bit'.url = "https://github.com/$repo/releases/download/$tag/sling-$tag-windows-x64-portable.zip"
           $scoop.architecture.'64bit'.hash = $portHash
           $scoop.autoupdate.architecture.'64bit'.url = "https://github.com/$repo/releases/download/v`$version/sling-v`$version-windows-x64-portable.zip"

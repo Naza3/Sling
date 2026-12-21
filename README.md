@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="./LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License: MIT OR Apache-2.0" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-red.svg" alt="License: MITNC-1.0" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D6.svg" alt="Platform: Windows 10 / 11" />
   <img src="https://img.shields.io/badge/rust-1.89%2B%20(edition%202024)-orange.svg" alt="Rust 1.89+" />
 </p>
@@ -102,7 +102,7 @@ Each GitHub Release publishes ready-to-use manifests stamped with real version n
 - **Zero Telemetry**: Sling sends zero analytics or background network requests.
 - **Offline-First AI Enrichment**: Common apps are categorized via a built-in zero-network catalog. Optional OpenAI-compatible HTTP enrichment (works with local Ollama / LM Studio or cloud endpoints) enforces a loopback-only lock by default, transmits only redacted `(idx, name, exe, pe_desc)` tuples (never local paths or aliases), and encrypts API keys using Windows DPAPI (`CryptProtectData`).
 - **Safe Uninstall / Recycle Bin**: Portable deletion (`SHFileOperationW(FO_DELETE, FOF_ALLOWUNDO)`) is strictly guarded to a single top-level app subfolder inside a configured portable root, resolves reparse points/junctions, and always displays the native Windows confirmation dialog.
-- **Automated Supply-Chain Auditing**: [`deny.toml`](./deny.toml) and [`.github/workflows/security.yml`](./.github/workflows/security.yml) continuously enforce RustSec advisories (`cargo-audit` + `cargo-deny`), SPDX license compliance (`MIT OR Apache-2.0` compatible), no wildcard deps, and crates.io-only sources across Windows `x64` and `ARM64` targets.
+- **Automated Supply-Chain Auditing**: [`deny.toml`](./deny.toml) and [`.github/workflows/security.yml`](./.github/workflows/security.yml) continuously enforce RustSec advisories (`cargo-audit` + `cargo-deny`), third-party SPDX dependency license compliance, no wildcard deps, and crates.io-only sources across Windows `x64` and `ARM64` targets.
 
 ---
 
@@ -155,9 +155,4 @@ pwsh -File scripts/bench-runtime.ps1
 
 ## License
 
-Dual-licensed under either of:
-
-- [MIT License](./LICENSE-MIT)
-- [Apache License, Version 2.0](./LICENSE-APACHE)
-
-at your option.
+Licensed solely under the [MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE) (`SPDX-License-Identifier: LicenseRef-MITNC-1.0`).

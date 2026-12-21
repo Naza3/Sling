@@ -368,8 +368,14 @@ mod tests {
         assert_eq!(json.get("bin").and_then(Value::as_str), Some("sling.exe"));
         assert_eq!(json.get("persist").and_then(Value::as_str), Some("data"));
         assert_eq!(
-            json.get("license").and_then(Value::as_str),
-            Some("MIT OR Apache-2.0")
+            json.pointer("/license/identifier").and_then(Value::as_str),
+            Some("MITNC-1.0")
+        );
+        assert!(
+            json.pointer("/license/url")
+                .and_then(Value::as_str)
+                .is_some_and(|u| u.ends_with("/blob/main/LICENSE")),
+            "Scoop manifest license.url must point to the repository LICENSE file"
         );
         assert!(
             json.pointer("/architecture/64bit/url")

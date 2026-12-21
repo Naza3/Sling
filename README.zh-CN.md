@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="./LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="协议：MIT OR Apache-2.0" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-red.svg" alt="协议：MITNC-1.0" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D6.svg" alt="平台：Windows 10 / 11" />
   <img src="https://img.shields.io/badge/rust-1.89%2B%20(edition%202024)-orange.svg" alt="Rust 1.89+" />
 </p>
@@ -153,9 +153,6 @@ pwsh -File scripts/bench-runtime.ps1
 
 ---
 
-## 开源协议
+## 许可证
 
-本项目采用双协议授权，你可以任选其一使用：
-
-- [MIT License](./LICENSE-MIT)
-- [Apache License, Version 2.0](./LICENSE-APACHE)
+本项目唯一采用 [MIT + NO CLAUDE License（MITNC-1.0）](./LICENSE)（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）授权。

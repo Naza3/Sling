@@ -8,6 +8,9 @@
 
 ## [Unreleased]
 
+### 变更
+- **许可证**：将 Sling 切换为唯一的 [MIT + NO CLAUDE License（MITNC-1.0）](./LICENSE)（`LicenseRef-MITNC-1.0`），移除原有 `MIT OR Apache-2.0` 双协议并同步更新根目录许可证文件、Cargo 工作区清单、`deny.toml`、Scoop/WinGet 打包清单、发布流水线、关于页与项目文档。
+
 ## [0.2.2] - 2026-12-12
 
 ### 性能优化

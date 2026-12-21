@@ -118,11 +118,31 @@ mod tests {
         );
         assert_eq!(
             deny_val
+                .get("licenses")
+                .and_then(|l| l.get("private"))
+                .and_then(|p| p.get("ignore"))
+                .and_then(toml::Value::as_bool),
+            Some(true),
+            "deny.toml must skip unpublished workspace crates using custom LICENSE"
+        );
+        assert_eq!(
+            deny_val
                 .get("bans")
                 .and_then(|b| b.get("allow-wildcard-paths"))
                 .and_then(toml::Value::as_bool),
             Some(true),
             "deny.toml must allow private (publish = false) internal workspace path dependencies"
+        );
+
+        let license_text =
+            std::fs::read_to_string(repo_root.join("LICENSE")).expect("read workspace LICENSE");
+        assert!(
+            license_text.contains("SPDX-License-Identifier: LicenseRef-MITNC-1.0"),
+            "root LICENSE must carry MITNC-1.0 identifier"
+        );
+        assert!(
+            !repo_root.join("LICENSE-MIT").exists() && !repo_root.join("LICENSE-APACHE").exists(),
+            "legacy dual-license files must be removed"
         );
         assert_eq!(
             deny_val
@@ -164,6 +184,16 @@ mod tests {
                 body.contains("ManifestVersion: 1.10.0"),
                 "{file} missing ManifestVersion 1.10.0"
             );
+            if file.contains(".locale.") {
+                assert!(
+                    body.contains("License: MITNC-1.0"),
+                    "{file} must declare MITNC-1.0 license"
+                );
+                assert!(
+                    body.contains("LicenseUrl: https://github.com/Naza3/Sling/blob/main/LICENSE"),
+                    "{file} LicenseUrl must point to root LICENSE"
+                );
+            }
         }
 
         let installer = std::fs::read_to_string(winget_dir.join("Sling.Sling.installer.yaml"))

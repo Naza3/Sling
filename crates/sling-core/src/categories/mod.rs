@@ -82,13 +82,54 @@ impl CategoryDef {
             suffix += 1;
         }
 
-        let hint_str: String = hint.trim().chars().take(80).collect();
+        let hint_str = hint
+            .trim()
+            .chars()
+            .take(80)
+            .collect::<String>()
+            .trim()
+            .to_string();
         Some(Self {
             id,
             name_zh: trimmed.to_string(),
             name_en: trimmed.to_string(),
             hint: hint_str,
         })
+    }
+
+    /// Validates an in-place edit (`new_name`, `new_hint`) for category `target_id` while
+    /// preserving its stable `id` (rejects empty, boilerplate, or duplicate names against any
+    /// other active category after 24-char truncation).
+    pub fn validate_update(
+        target_id: &str,
+        new_name: &str,
+        new_hint: &str,
+        existing: &[Self],
+    ) -> Option<(String, String)> {
+        let name_str: String = new_name.trim().chars().take(24).collect();
+        let trimmed = name_str.trim();
+        if trimmed.is_empty() || is_boilerplate_category_name(trimmed) {
+            return None;
+        }
+        let conflict = existing
+            .iter()
+            .filter(|c| !c.id.eq_ignore_ascii_case(target_id))
+            .any(|c| {
+                c.id.eq_ignore_ascii_case(trimmed)
+                    || c.name_zh.eq_ignore_ascii_case(trimmed)
+                    || c.name_en.eq_ignore_ascii_case(trimmed)
+            });
+        if conflict {
+            return None;
+        }
+        let hint_str = new_hint
+            .trim()
+            .chars()
+            .take(80)
+            .collect::<String>()
+            .trim()
+            .to_string();
+        Some((trimmed.to_string(), hint_str))
     }
 
     pub fn display_name(&self, lang: UiLanguage) -> &str {
@@ -282,5 +323,21 @@ mod tests {
             CategoryDef::new_custom("123456789012345678901234-Beta", "second", &cats).is_none(),
             "two >24-char names sharing truncated display name must deduplicate"
         );
+    }
+
+    #[test]
+    fn category_validate_update_preserves_id_and_blocks_conflicts() {
+        let cats = default_categories();
+        // Updating hint while keeping same display name is allowed.
+        let (name, hint) =
+            CategoryDef::validate_update("dev", "开发编程", "Rust / IDE / Terminal", &cats)
+                .expect("self-name edit allowed");
+        assert_eq!(name, "开发编程");
+        assert_eq!(hint, "Rust / IDE / Terminal");
+
+        // Renaming to another existing category or boilerplate is rejected.
+        assert!(CategoryDef::validate_update("dev", "影音媒体", "", &cats).is_none());
+        assert!(CategoryDef::validate_update("dev", "未分类", "", &cats).is_none());
+        assert!(CategoryDef::validate_update("dev", "   ", "", &cats).is_none());
     }
 }

@@ -245,6 +245,39 @@ impl DeduplicationPolicy {
     }
 }
 
+/// Persisted geometry for the standalone resizable Settings window (`[settings_window]` in `config.toml`).
+///
+/// Stores physical screen-space coordinates on Windows (restored & clamped against online monitors'
+/// work areas so disconnecting a display never strands the window off-screen).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsWindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+impl SettingsWindowBounds {
+    pub const DEFAULT_WIDTH: u32 = 860;
+    pub const DEFAULT_HEIGHT: u32 = 620;
+    pub const MIN_WIDTH: u32 = 680;
+    pub const MIN_HEIGHT: u32 = 500;
+
+    /// Returns a sanity-clamped copy (`width >= MIN_WIDTH`, `height >= MIN_HEIGHT`, bounded against
+    /// absurd values from corrupt TOML).
+    pub fn sanitized(self) -> Self {
+        Self {
+            x: self.x.clamp(-32_000, 32_000),
+            y: self.y.clamp(-32_000, 32_000),
+            width: self.width.clamp(Self::MIN_WIDTH, 7_680),
+            height: self.height.clamp(Self::MIN_HEIGHT, 4_320),
+            maximized: self.maximized,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SlingConfig {
@@ -272,6 +305,8 @@ pub struct SlingConfig {
     pub categories: Vec<CategoryDef>,
     pub ai: AiConfig,
     pub update: UpdateConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_window: Option<SettingsWindowBounds>,
 }
 
 impl Default for SlingConfig {
@@ -321,6 +356,7 @@ impl Default for SlingConfig {
             categories: default_categories(),
             ai: AiConfig::default(),
             update: UpdateConfig::default(),
+            settings_window: None,
         }
     }
 }
@@ -521,6 +557,7 @@ mod tests {
         assert_eq!(cfg.ai.reasoning_effort, AiReasoningEffort::Auto);
         assert_eq!(cfg.ai.web_lookup, AiWebLookupMode::Off);
         assert_eq!(cfg.ai.timeout_secs, 60);
+        assert!(cfg.settings_window.is_none());
 
         cfg.everything.prefix = "file".into();
         cfg.everything.max_results = 20;
@@ -535,6 +572,13 @@ mod tests {
         cfg.ai.web_lookup = AiWebLookupMode::BingThenGitHub;
         cfg.ai.timeout_secs = 120;
         cfg.layout_mode = LauncherLayoutMode::Fullscreen;
+        cfg.settings_window = Some(SettingsWindowBounds {
+            x: 180,
+            y: 96,
+            width: 920,
+            height: 680,
+            maximized: true,
+        });
         let custom = CategoryDef::new_custom("AI Workbench", "LLM proxies", &cfg.categories)
             .expect("custom category");
         cfg.categories.push(custom);
@@ -546,5 +590,36 @@ mod tests {
         });
         cfg.save(&cfg_path).unwrap();
         assert_eq!(SlingConfig::load_or_default(&cfg_path).unwrap(), cfg);
+    }
+
+    #[test]
+    fn settings_window_bounds_sanitized_clamps_extreme_values() {
+        let min_extreme = SettingsWindowBounds {
+            x: i32::MIN,
+            y: i32::MIN,
+            width: 0,
+            height: 120,
+            maximized: false,
+        }
+        .sanitized();
+        assert_eq!(min_extreme.x, -32_000);
+        assert_eq!(min_extreme.y, -32_000);
+        assert_eq!(min_extreme.width, SettingsWindowBounds::MIN_WIDTH);
+        assert_eq!(min_extreme.height, SettingsWindowBounds::MIN_HEIGHT);
+        assert!(!min_extreme.maximized);
+
+        let max_extreme = SettingsWindowBounds {
+            x: i32::MAX,
+            y: i32::MAX,
+            width: u32::MAX,
+            height: 99_999,
+            maximized: true,
+        }
+        .sanitized();
+        assert_eq!(max_extreme.x, 32_000);
+        assert_eq!(max_extreme.y, 32_000);
+        assert_eq!(max_extreme.width, 7_680);
+        assert_eq!(max_extreme.height, 4_320);
+        assert!(max_extreme.maximized);
     }
 }

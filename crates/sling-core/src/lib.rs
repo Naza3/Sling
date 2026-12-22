@@ -21,7 +21,7 @@ pub use categories::{
 };
 pub use config::{
     BackdropStyle, DeduplicationPolicy, LanguagePreference, LauncherLayoutMode, ResidencyMode,
-    SlingConfig, ThemePreference, UiLanguage,
+    SettingsWindowBounds, SlingConfig, ThemePreference, UiLanguage,
 };
 pub use diagnostics::{
     DiagnosticSummaryInput, MAX_LOG_BYTES, RollingFileLogger, format_diagnostic_summary,

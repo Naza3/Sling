@@ -3426,3 +3426,487 @@ fn probe_cancelled_by_save_does_not_wedge_probe_button(cx: &mut TestAppContext) 
     );
     assert!(http.calls.load(Ordering::SeqCst) >= 2);
 }
+
+#[gpui_kit::test]
+fn fullscreen_launchpad_default_mode_f11_toggle_spotlight_and_backdrop_dismiss(
+    cx: &mut TestAppContext,
+) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let hide_count = Arc::new(AtomicUsize::new(0));
+    let hide_w = Arc::clone(&hide_count);
+    let enter_fs_count = Arc::new(AtomicUsize::new(0));
+    let enter_w = Arc::clone(&enter_fs_count);
+    let exit_fs_count = Arc::new(AtomicUsize::new(0));
+    let exit_w = Arc::clone(&exit_fs_count);
+
+    let callbacks = LauncherCallbacks {
+        on_hide: Arc::new(move || {
+            hide_w.fetch_add(1, Ordering::SeqCst);
+        }),
+        on_enter_fullscreen: Some(Arc::new(move || {
+            enter_w.fetch_add(1, Ordering::SeqCst);
+        })),
+        on_exit_fullscreen: Some(Arc::new(move |_, _, _, _| {
+            exit_w.fetch_add(1, Ordering::SeqCst);
+        })),
+        ..LauncherCallbacks::default()
+    };
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        callbacks,
+    );
+
+    // 1. Default floating launch -> F11 expands into Fullscreen Launchpad with hero search
+    //    capsule, horizontal category dock, source dock, utility dock, and bottom bar.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!launcher.read(cx).is_fullscreen());
+        assert!(window.try_find("btn-fullscreen").is_some());
+        window.press("f11", cx);
+        window.render_frame(cx);
+        assert!(launcher.read(cx).is_fullscreen());
+        for id in [
+            "launchpad-canvas",
+            "launchpad-search-capsule",
+            "launchpad-category-dock",
+            "launchpad-source-dock",
+            "launchpad-utility-dock",
+            "launchpad-footer",
+        ] {
+            assert!(
+                window.try_find(id).is_some(),
+                "Fullscreen Launchpad must render `{id}`"
+            );
+        }
+
+        // 2. Typing a calculation in Fullscreen surfaces the Spotlight glass panel and Enter copies.
+        window.input("6*7", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("launchpad-spotlight-panel").is_some());
+        assert!(window.try_find("calc-card").is_some());
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(enter_fs_count.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("42")
+    );
+
+    // 3. Esc clears Spotlight back to Launchpad gallery; clicking a category pill filters;
+    //    clicking empty canvas dismisses via on_hide.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("launchpad-category-dock").is_some());
+        window.click(("grid-nav", 1usize), cx);
+        window.render_frame(cx);
+        // Click top-left empty margin of launchpad-canvas to dismiss like macOS Launchpad.
+        window.click_at("launchpad-canvas", gpui_kit::point(px(12.0), px(240.0)), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        hide_count.load(Ordering::SeqCst) >= 1,
+        "clicking empty backdrop in Fullscreen Launchpad must dismiss the window"
+    );
+
+    // 4. Configure default startup mode to Fullscreen in Settings -> persists to config.toml,
+    //    and prepare_for_show opens directly in Fullscreen Launchpad.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("f11", cx); // exit fullscreen back to floating
+        window.render_frame(cx);
+        assert!(!launcher.read(cx).is_fullscreen());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(exit_fs_count.load(Ordering::SeqCst) >= 1);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-,", cx);
+        window.render_frame(cx);
+        window.click("layout-fullscreen", cx);
+        window.render_frame(cx);
+        assert!(launcher.read(cx).is_fullscreen());
+        window.click("settings-close-btn", cx);
+        window.render_frame(cx);
+        // Re-prepare for show: must respect persisted Fullscreen default mode!
+        launcher.update(cx, |l, cx| l.prepare_for_show(window, cx));
+        window.render_frame(cx);
+        assert!(launcher.read(cx).is_fullscreen());
+        assert_eq!(
+            launcher.read(cx).view_mode(),
+            sling_core::ViewMode::CategoryGrid
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert!(enter_fs_count.load(Ordering::SeqCst) >= 2);
+    let saved_cfg = sling_core::SlingConfig::load_or_default(&engine.paths().config_file).unwrap();
+    assert_eq!(
+        saved_cfg.layout_mode,
+        sling_core::LauncherLayoutMode::Fullscreen
+    );
+}
+
+struct MultiCardTestProvider;
+
+impl sling_core::ResultProvider for MultiCardTestProvider {
+    fn name(&self) -> &'static str {
+        "multi-card-test"
+    }
+
+    fn query(&self, query: &str) -> Vec<sling_core::ProviderResult> {
+        let Some(rest) = query.trim().strip_prefix("prov ") else {
+            return Vec::new();
+        };
+        (0..6)
+            .map(|i| {
+                sling_core::ProviderResult::copy(
+                    format!("prov::{i}"),
+                    format!("Provider Result {i}: {rest}"),
+                    "Fullscreen Spotlight Scroll Check",
+                    format!("copied-{i}-{rest}"),
+                )
+            })
+            .collect()
+    }
+}
+
+#[gpui_kit::test]
+fn fullscreen_launchpad_everything_spotlight_providers_and_topmost_yield(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine();
+    engine.update_config_in_memory(|cfg| {
+        cfg.always_on_top = false;
+        cfg.font_size_px = 22;
+    });
+    engine.register_provider(Arc::new(MultiCardTestProvider));
+    let executor = Arc::new(RecordingExecutor::default());
+    let topmost_events = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let tm_w = Arc::clone(&topmost_events);
+    let http = Arc::new(MockUpdateHttpClient {
+        calls: Arc::new(AtomicUsize::new(0)),
+        payload: Mutex::new(Ok(r#"{
+            "tag_name": "v9.9.0",
+            "html_url": "https://github.com/Naza3/Sling/releases/tag/v9.9.0"
+        }"#
+        .to_string())),
+    });
+    let installer = Arc::new(MockUpdateInstaller {
+        managed: None,
+        can_update: true,
+        download_calls: Arc::new(AtomicUsize::new(0)),
+        download_portable_flags: Arc::new(Mutex::new(Vec::new())),
+        apply_calls: Arc::new(AtomicUsize::new(0)),
+        fail_download: Arc::new(AtomicBool::new(false)),
+        fail_apply: Arc::new(AtomicBool::new(false)),
+    });
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "en-US".to_string(),
+            file_search_backend: Some(Arc::new(MockEverythingBackend { available: true })),
+            update_http_client: Some(http as Arc<dyn sling_core::JsonHttpClient>),
+            update_installer: Some(installer as Arc<dyn sling_core::UpdateInstaller>),
+            on_always_on_top_change: Arc::new(move |enabled| {
+                tm_w.lock().unwrap().push(enabled);
+            }),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    // 1. Enter Fullscreen Launchpad and verify Everything file search renders with bounded height,
+    //    `Ctrl+O` opens folder & yields HWND_TOPMOST even when `always_on_top == false`, and
+    //    clearing the query leaves no stale Everything results when exiting to floating SearchList.
+    cx.update_window(handle, |_, window, cx| {
+        window.resize(size(px(1280.0), px(720.0)));
+        window.press("f11", cx);
+        window.render_frame(cx);
+        assert!(launcher.read(cx).is_fullscreen());
+        window.input("f report", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(80));
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let panel = window
+            .try_find("launchpad-spotlight-panel")
+            .expect("Everything Spotlight panel must render in Fullscreen Launchpad");
+        assert!(
+            f32::from(panel.bounds().size.height) >= 120.0
+                && f32::from(panel.bounds().bottom()) <= 720.0,
+            "bounded file-search Spotlight must have non-collapsed height within viewport: {:?}",
+            panel.bounds()
+        );
+        assert!(
+            window.try_find("file-hit-0").is_some(),
+            "Everything result row must be visible inside Fullscreen Spotlight"
+        );
+        window.press("ctrl-o", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        !executor.opened_folders.lock().unwrap().is_empty(),
+        "Ctrl+O in Fullscreen Everything search must reveal containing folder"
+    );
+    assert!(
+        topmost_events.lock().unwrap().contains(&false),
+        "Ctrl+O in Fullscreen must yield HWND_TOPMOST so Explorer surfaces in front"
+    );
+
+    // Clear query inside Fullscreen -> exit via F11 -> floating SearchList must NOT show stale file hits.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.press("f11", cx);
+        window.render_frame(cx);
+        assert!(!launcher.read(cx).is_fullscreen());
+        assert!(
+            window.try_find("file-hit-0").is_none(),
+            "clearing f query in Fullscreen must reset Everything state without leaking to SearchList"
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // 2. Re-enter Fullscreen at 22px font on 1280x720: 6-card custom ResultProvider fits within
+    //    viewport via scroll, `Ctrl+K` does NOT open ghost app actions on Provider or Calc,
+    //    and `Enter` activates the selected provider cleanly.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("f11", cx);
+        window.render_frame(cx);
+        window.input("prov demo", cx);
+        window.render_frame(cx);
+        let panel = window
+            .try_find("launchpad-spotlight-panel")
+            .expect("custom provider Spotlight panel must render");
+        assert!(
+            f32::from(panel.bounds().bottom()) <= 720.0,
+            "6-card provider Spotlight at 22px font must stay bounded inside 720p viewport: {:?}",
+            panel.bounds()
+        );
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("actions-popover").is_none(),
+            "Ctrl+K must not open ghost app actions while Provider Spotlight is active"
+        );
+        window.press("down", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("copied-1-demo")
+    );
+
+    // Calc query that also fuzzy-matches "7-Zip" ("7-2") must not latch ghost actions on Ctrl+K.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.input("7-2", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("calc-card").is_some());
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("actions-popover").is_none());
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("5"),
+        "Enter after Ctrl+K on Calc Spotlight must copy calc answer instead of launching a hidden app"
+    );
+
+    // 3. Staged update in Portable Fullscreen surfaces `footer-update-ready-pill` and
+    //    `open_release_url` yields HWND_TOPMOST even with `always_on_top == false`.
+    topmost_events.lock().unwrap().clear();
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx);
+        window.press("ctrl-,", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-tab-about", cx);
+        window.render_frame(cx);
+        window.click("settings-update-download", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        topmost_events.lock().unwrap().contains(&false),
+        "open_release_url in Fullscreen must yield HWND_TOPMOST even when always_on_top is false"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-close-btn", cx);
+        window.render_frame(cx);
+        // Clear toast so footer shows the ready-to-install update pill in Fullscreen Launchpad.
+        launcher.update(cx, |l, cx| {
+            l.prepare_for_show(window, cx);
+            l.toggle_fullscreen(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            window.try_find("footer-update-ready-pill").is_some(),
+            "Fullscreen Launchpad footer must surface staged update-ready pill"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn fullscreen_launchpad_roundtrip_2d_nav_inspector_and_focus_hygiene(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let hide_count = Arc::new(AtomicUsize::new(0));
+    let hide_w = Arc::clone(&hide_count);
+    let enter_fs_count = Arc::new(AtomicUsize::new(0));
+    let enter_w = Arc::clone(&enter_fs_count);
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            on_hide: Arc::new(move || {
+                hide_w.fetch_add(1, Ordering::SeqCst);
+            }),
+            on_enter_fullscreen: Some(Arc::new(move || {
+                enter_w.fetch_add(1, Ordering::SeqCst);
+            })),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    // 1. Standard (SearchList) -> F11 -> F11 must restore SearchList (not CategoryGrid).
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(launcher.read(cx).view_mode(), ViewMode::SearchList);
+        window.press("f11", cx);
+        window.render_frame(cx);
+        assert!(launcher.read(cx).is_fullscreen());
+        window.press("f11", cx);
+        window.render_frame(cx);
+        assert!(!launcher.read(cx).is_fullscreen());
+        assert_eq!(
+            launcher.read(cx).view_mode(),
+            ViewMode::SearchList,
+            "F11 round-trip from Standard SearchList must restore SearchList"
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // 2. Compact mode -> F11 -> F11 must restore collapsed Compact bar (`is_compact_collapsed`).
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| {
+            l.set_layout_mode(sling_core::LauncherLayoutMode::Compact, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(launcher.read(cx).is_compact_collapsed(cx));
+        window.press("f11", cx);
+        window.render_frame(cx);
+        assert!(launcher.read(cx).is_fullscreen());
+        window.press("f11", cx);
+        window.render_frame(cx);
+        assert!(!launcher.read(cx).is_fullscreen());
+        assert!(
+            launcher.read(cx).is_compact_collapsed(cx),
+            "F11 round-trip from Compact must restore collapsed single search bar"
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // 3. Multi-section 2D vertical navigation, Ctrl+I Inspector toggle, focus hygiene on
+    //    `grid-nav` / `btn-inspector`, and prepare_for_hide cancelling queued fullscreen enter.
+    cx.update_window(handle, |_, window, cx| {
+        window.resize(size(px(1440.0), px(900.0)));
+        window.press("f11", cx);
+        window.render_frame(cx);
+        // FixtureDiscoverer spans multiple 1-2 item sections; Down must step cleanly across sections.
+        window.press("down", cx);
+        window.render_frame(cx);
+        window.press("ctrl-i", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("inspector-scroll").is_some(),
+            "Ctrl+I in Fullscreen Launchpad must mount floating glass Inspector"
+        );
+        window.click("btn-inspector", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("inspector-scroll").is_none());
+        assert!(
+            launcher.read(cx).is_search_input_focused(window, cx),
+            "clicking btn-inspector must keep search input focused"
+        );
+        window.click(("launchpad-sec-head", 0usize), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            hide_count.load(Ordering::SeqCst),
+            0,
+            "clicking a Launchpad section heading must not accidentally dismiss Sling"
+        );
+        window.click(("grid-nav", 1usize), cx);
+        window.render_frame(cx);
+        assert!(
+            launcher.read(cx).is_search_input_focused(window, cx),
+            "clicking category ribbon pill must keep search input focused"
+        );
+        assert_eq!(hide_count.load(Ordering::SeqCst), 0);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // Verify prepare_for_hide cancels a queued deferred on_enter_fullscreen before it fires.
+    let before_enter = enter_fs_count.load(Ordering::SeqCst);
+    cx.update_window(handle, |_, window, cx| {
+        window.press("f11", cx); // exit fullscreen
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.press("f11", cx); // queues deferred on_enter_fullscreen
+        launcher.update(cx, |l, cx| l.prepare_for_hide(cx)); // cancels via resize_gen bump
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        enter_fs_count.load(Ordering::SeqCst),
+        before_enter,
+        "prepare_for_hide must cancel queued deferred on_enter_fullscreen to prevent hidden VRAM expansion"
+    );
+}

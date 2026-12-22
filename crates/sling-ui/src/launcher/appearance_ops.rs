@@ -88,7 +88,7 @@ impl SlingLauncher {
     }
 
     /// Updates typography base size live (`12–22px`) during slider drag without disk flush spam.
-    pub(super) fn set_font_size_live(
+    pub(crate) fn set_font_size_live(
         &mut self,
         px_val: u8,
         window: &mut Window,
@@ -111,12 +111,6 @@ impl SlingLauncher {
     pub fn set_font_size_px(&mut self, px_val: u8, window: &mut Window, cx: &mut Context<Self>) {
         let clamped = px_val.clamp(SlingConfig::MIN_FONT_SIZE_PX, SlingConfig::MAX_FONT_SIZE_PX);
         self.font_size_px = clamped;
-        if let Some(modal) = &self.settings_modal {
-            let slider = modal.font_size_slider.clone();
-            if (slider.read(cx).value().start().round() as u8) != clamped {
-                slider.update(cx, |st, cx| st.set_value(f32::from(clamped), window, cx));
-            }
-        }
         self.sync_rem_and_font_size(window, cx);
         self.sync_window_size(window, cx);
         self.persist_config_change(|cfg| cfg.font_size_px = clamped, cx);
@@ -170,10 +164,6 @@ impl SlingLauncher {
             window.set_background_appearance(next_gpui);
         }
         self.schedule_backdrop_sync(cx);
-        if style == BackdropStyle::Solid && self.settings_modal.is_some() {
-            // Opacity slider becomes disabled in Solid mode; ensure focus does not dangle.
-            self.reconcile_focus(window, cx);
-        }
 
         self.persist_config_change(|cfg| cfg.backdrop = style, cx);
         self.status_toast = Some((
@@ -188,7 +178,7 @@ impl SlingLauncher {
     }
 
     /// Updates glass shell tint opacity (`10%–100%`) live during slider drag without disk flush spam.
-    pub(super) fn set_window_opacity_live(&mut self, percent: u8, cx: &mut Context<Self>) {
+    pub(crate) fn set_window_opacity_live(&mut self, percent: u8, cx: &mut Context<Self>) {
         let clamped = percent.clamp(
             SlingConfig::MIN_OPACITY_PERCENT,
             SlingConfig::MAX_OPACITY_PERCENT,
@@ -203,11 +193,11 @@ impl SlingLauncher {
         cx.notify();
     }
 
-    /// Updates glass shell tint opacity (`10%–100%`) live, syncs Settings slider, and persists.
+    /// Updates glass shell tint opacity (`10%–100%`) live and persists.
     pub fn set_window_opacity_percent(
         &mut self,
         percent: u8,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let clamped = percent.clamp(
@@ -215,12 +205,6 @@ impl SlingLauncher {
             SlingConfig::MAX_OPACITY_PERCENT,
         );
         self.window_opacity_percent = clamped;
-        if let Some(modal) = &self.settings_modal {
-            let slider = modal.opacity_slider.clone();
-            if (slider.read(cx).value().start().round() as u8) != clamped {
-                slider.update(cx, |st, cx| st.set_value(f32::from(clamped), window, cx));
-            }
-        }
         self.persist_config_change(|cfg| cfg.window_opacity_percent = clamped, cx);
         self.status_toast = Some((
             match self.lang {
@@ -252,46 +236,6 @@ impl SlingLauncher {
         self.search_input.update(cx, |i, cx| {
             i.set_placeholder(t.search_placeholder, window, cx)
         });
-        if let Some(modal) = &self.settings_modal {
-            modal.root_path_input.update(cx, |i, cx| {
-                i.set_placeholder(t.roots_path_placeholder, window, cx)
-            });
-            modal.root_label_input.update(cx, |i, cx| {
-                i.set_placeholder(t.roots_label_placeholder, window, cx)
-            });
-            modal.everything_prefix_input.update(cx, |i, cx| {
-                i.set_placeholder(t.ext_everything_prefix_placeholder, window, cx)
-            });
-            modal.web_keyword_input.update(cx, |i, cx| {
-                i.set_placeholder(t.ext_web_kw_placeholder, window, cx)
-            });
-            modal.web_name_input.update(cx, |i, cx| {
-                i.set_placeholder(t.ext_web_name_placeholder, window, cx)
-            });
-            modal.web_url_input.update(cx, |i, cx| {
-                i.set_placeholder(t.ext_web_url_placeholder, window, cx)
-            });
-            modal.ai_base_url_input.update(cx, |i, cx| {
-                i.set_placeholder(t.ai_url_placeholder, window, cx)
-            });
-            modal.ai_model_input.update(cx, |i, cx| {
-                i.set_placeholder(t.ai_model_placeholder, window, cx)
-            });
-            let key_ph = if self.has_ai_key {
-                t.ai_key_saved_placeholder
-            } else {
-                t.ai_key_empty_placeholder
-            };
-            modal
-                .ai_api_key_input
-                .update(cx, |i, cx| i.set_placeholder(key_ph, window, cx));
-            modal.ai_cat_name_input.update(cx, |i, cx| {
-                i.set_placeholder(t.cat_name_placeholder, window, cx)
-            });
-            modal.ai_cat_hint_input.update(cx, |i, cx| {
-                i.set_placeholder(t.cat_scope_placeholder, window, cx)
-            });
-        }
 
         let cfg = self.engine.config();
         let (items, id_to_idx) =

@@ -188,7 +188,7 @@ impl SlingLauncher {
     }
 
     pub(super) fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.metadata_editor.is_some() || self.settings_modal.is_some() {
+        if self.metadata_editor.is_some() {
             return;
         }
         if self.show_actions {
@@ -282,7 +282,7 @@ impl SlingLauncher {
     /// Steps vertical selection across multi-section wrapped card rows in Fullscreen Launchpad
     /// without skipping partial category sections.
     pub(super) fn move_grid_vertical(&mut self, down: bool, cx: &mut Context<Self>) {
-        if self.metadata_editor.is_some() || self.settings_modal.is_some() {
+        if self.metadata_editor.is_some() {
             return;
         }
         let q = self.query(cx);

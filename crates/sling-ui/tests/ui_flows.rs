@@ -180,6 +180,18 @@ fn open_launcher(
     })
 }
 
+fn settings_window_handle(
+    cx: &TestAppContext,
+    launcher: &gpui_kit::Entity<SlingLauncher>,
+) -> gpui_kit::AnyWindowHandle {
+    cx.read(|cx| {
+        launcher
+            .read(cx)
+            .settings_window_handle()
+            .expect("standalone Settings window must be open")
+    })
+}
+
 #[gpui_kit::test]
 fn search_pinyin_and_inline_calculator_flow(cx: &mut TestAppContext) {
     let (_tmp, engine) = setup_engine();
@@ -265,16 +277,25 @@ fn ctrl_k_actions_ctrl_g_grid_and_ctrl_comma_settings_flows(cx: &mut TestAppCont
         assert_eq!(launcher.read(cx).view_mode(), ViewMode::SearchList);
         assert!(window.try_find("results-scroll").is_some());
 
-        // Ctrl+, opens built-in Settings modal; clicking autostart invokes callback; close button dismisses.
+        // Ctrl+, opens standalone resizable Settings window.
         window.press("ctrl-,", cx);
-        assert!(window.try_find("settings-modal-card").is_some());
+    })
+    .unwrap();
+
+    let settings_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(settings_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-window-root").is_some());
         window.click("settings-toggle-autostart", cx);
         window.click("settings-close-btn", cx);
-        assert!(window.try_find("settings-modal-card").is_none());
     })
     .unwrap();
 
     cx.run_until_parked();
+    assert!(
+        !cx.read(|cx| launcher.read(cx).is_settings_open()),
+        "closing standalone Settings window must destroy its handle cleanly"
+    );
     assert!(autostart.load(Ordering::Relaxed));
 }
 
@@ -399,20 +420,29 @@ fn ui_scale_font_size_topmost_backdrop_opacity_and_residency_persist(cx: &mut Te
         window.press("ctrl-0", cx);
         assert_eq!(launcher.read(cx).ui_scale_percent(), 100);
 
-        // Open Settings: verify backdrop occluder exists, switch scale 125%, Mica, topmost off,
-        // continuous low opacity 18%, independent font size 20px, and BackgroundSilent residency.
+        // Open standalone Settings window.
         window.press("ctrl-,", cx);
-        assert!(window.try_find("settings-modal-backdrop").is_some());
-        assert!(window.try_find("settings-scroll-body").is_some());
-        window.click("scale-125", cx);
-        window.click("backdrop-mica", cx);
-        window.scroll(
-            "settings-scroll-body",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-180.0))),
-            cx,
-        );
-        window.click("settings-toggle-topmost", cx);
-        window.click("residency-silent", cx);
+    })
+    .unwrap();
+
+    let settings_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-window-root").is_some());
+        assert!(swin.try_find("settings-general-body").is_some());
+        swin.click("settings-toggle-topmost", cx);
+        swin.click("residency-silent", cx);
+
+        swin.click("settings-tab-appearance", cx);
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-appearance-body").is_some());
+        swin.click("scale-125", cx);
+        swin.click("backdrop-mica", cx);
+        swin.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
         launcher.update(cx, |l, cx| {
             l.set_window_opacity_percent(18, window, cx);
             l.set_font_size_px(20, window, cx);
@@ -579,15 +609,25 @@ fn actions_popover_guards_hover_modals_shortcut_and_cancelled_uninstall(cx: &mut
         window.render_frame(cx);
         assert!(window.try_find("actions-popover").is_none());
 
-        // Open Settings modal: background shortcuts (Ctrl+H / Ctrl+P / Ctrl+E / Ctrl+Shift+Del)
-        // must be completely ignored while the modal is open.
+        // Open standalone Settings window: app-action shortcuts (Ctrl+H / Ctrl+P / Ctrl+E / Ctrl+Shift+Del)
+        // inside the Settings window must be completely ignored until Settings closes.
         window.press("ctrl-,", cx);
-        window.render_frame(cx);
-        window.press("ctrl-h", cx);
-        window.press("ctrl-p", cx);
-        window.press("ctrl-e", cx);
-        window.press("ctrl-shift-delete", cx);
-        window.press("escape", cx);
+    })
+    .unwrap();
+
+    let settings_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.press("ctrl-h", cx);
+        swin.press("ctrl-p", cx);
+        swin.press("ctrl-e", cx);
+        swin.press("ctrl-shift-delete", cx);
+        swin.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
 
         // Built-in Command items must hide Pin & Folder actions in Inspector and ignore non-Open actions.
@@ -688,26 +728,35 @@ fn compact_mode_expands_on_input_recent_leads_detail_and_hotkey_records_on_press
         window.press("tab", cx);
         window.render_frame(cx);
 
-        // 2. Open Settings: test click-to-record global hotkey (Esc cancels without closing Settings,
-        // then Ctrl+Alt+K binds immediately on press), and switch to Compact mode.
+        // 2. Open standalone Settings: test click-to-record global hotkey (Esc cancels without
+        // closing Settings, then Ctrl+Alt+K binds immediately on press), and switch to Compact mode.
         window.press("ctrl-,", cx);
-        window.render_frame(cx);
-        window.click("settings-hotkey-recorder", cx);
-        window.render_frame(cx);
-        window.press("escape", cx);
-        window.render_frame(cx);
+    })
+    .unwrap();
+
+    let settings_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-hotkey-recorder", cx);
+        swin.render_frame(cx);
+        swin.press("escape", cx);
+        swin.render_frame(cx);
         assert!(
-            window.try_find("settings-modal-backdrop").is_some(),
+            launcher.read(cx).is_settings_open(),
             "Esc during hotkey recording must cancel recording without closing Settings"
         );
 
-        window.click("settings-hotkey-recorder", cx);
-        window.render_frame(cx);
-        window.press("ctrl-alt-k", cx);
-        window.render_frame(cx);
+        swin.click("settings-hotkey-recorder", cx);
+        swin.render_frame(cx);
+        swin.press("ctrl-alt-k", cx);
+        swin.render_frame(cx);
 
-        window.click("layout-compact", cx);
-        window.press("escape", cx);
+        swin.click("layout-compact", cx);
+        swin.press("escape", cx);
+    })
+    .unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
 
         // 3. Compact mode collapses cleanly, hides dead btn-inspector, surfaces inline toast pill,
@@ -847,7 +896,7 @@ fn offline_catalog_and_ai_enrichment_enable_functional_search_in_ui(cx: &mut Tes
         load_ai_key: Arc::new(move || saved_secret_r.lock().unwrap().clone()),
         ..LauncherCallbacks::default()
     };
-    let (handle, _launcher) = open_launcher(cx, Arc::clone(&engine), executor, callbacks);
+    let (handle, launcher) = open_launcher(cx, Arc::clone(&engine), executor, callbacks);
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -866,14 +915,20 @@ fn offline_catalog_and_ai_enrichment_enable_functional_search_in_ui(cx: &mut Tes
         );
         window.press("escape", cx);
 
-        // Open Settings -> AI & Privacy tab -> type fresh API key & click "一键 AI 补全" directly
+        // Open standalone Settings -> AI tab -> type fresh API key & click "一键 AI 补全" directly
         // (regression test for DPAPI save/load race condition).
         window.press("ctrl-,", cx);
-        window.click("settings-tab-ai", cx);
-        window.click("ai-toggle-enabled", cx);
-        window.click("ai-api-key-box", cx);
-        window.input("sk-live-race-free", cx);
-        window.click("ai-run-enrich-btn", cx);
+    })
+    .unwrap();
+
+    let settings_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-tab-ai", cx);
+        swin.click("ai-toggle-enabled", cx);
+        swin.click("ai-api-key-box", cx);
+        swin.input("sk-live-race-free", cx);
+        swin.click("ai-run-enrich-btn", cx);
     })
     .unwrap();
 
@@ -890,8 +945,13 @@ fn offline_catalog_and_ai_enrichment_enable_functional_search_in_ui(cx: &mut Tes
         "AI enrichment must immediately receive the newly entered API key with zero race"
     );
 
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.click("settings-close-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
     cx.update_window(handle, |_, window, cx| {
-        window.click("settings-close-btn", cx);
         // Searching the AI-generated functional keyword now surfaces HexPad immediately!
         window.input("二进制分析", cx);
         assert!(
@@ -949,32 +1009,39 @@ fn language_switching_about_diagnostics_and_portable_onboarding_flow(cx: &mut Te
         window.press("escape", cx);
         assert!(window.try_find("portable-onboarding-banner").is_some());
 
-        // Clicking the onboarding banner opens Settings scrolled straight to Portable App Roots
+        // Clicking the onboarding banner opens standalone Settings directly on the Sources page
         // so the root add button is immediately visible inside the viewport without manual scroll.
         window.click("portable-onboarding-banner", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("settings-modal-card").is_some());
-        let scroll_bounds = window
-            .try_find("settings-scroll-body")
-            .expect("settings-scroll-body")
+    })
+    .unwrap();
+
+    let settings_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-window-root").is_some());
+        let scroll_bounds = swin
+            .try_find("settings-sources-body")
+            .expect("settings-sources-body")
             .bounds();
-        let add_root_bounds = window
+        let add_root_bounds = swin
             .try_find("settings-add-root")
             .expect("settings-add-root")
             .bounds();
         assert!(
             add_root_bounds.bottom() <= scroll_bounds.bottom() + px(4.0)
                 && add_root_bounds.top() >= scroll_bounds.top() - px(4.0),
-            "onboarding banner must scroll Portable App Roots into view: add_root={add_root_bounds:?}, scroll={scroll_bounds:?}"
+            "onboarding banner must land directly on Sources with add-root visible: add_root={add_root_bounds:?}, scroll={scroll_bounds:?}"
         );
 
-        // Language section sits immediately above Portable App Roots; verify switching ZhCn -> EnUs.
-        window.click("lang-zh", cx);
+        // Switch to General tab to verify language switching ZhCn -> EnUs.
+        swin.click("settings-tab-general", cx);
+        swin.render_frame(cx);
+        swin.click("lang-zh", cx);
         assert_eq!(
             launcher.read(cx).resolved_language(),
             sling_core::UiLanguage::ZhCn
         );
-        window.click("lang-en", cx);
+        swin.click("lang-en", cx);
         assert_eq!(
             launcher.read(cx).resolved_language(),
             sling_core::UiLanguage::EnUs
@@ -982,35 +1049,44 @@ fn language_switching_about_diagnostics_and_portable_onboarding_flow(cx: &mut Te
 
         // Switch to About & Diagnostics tab at default 16px: all 3 action buttons are immediately
         // visible without scrolling.
-        window.click("settings-tab-about", cx);
-        assert!(window.try_find("settings-about-body").is_some());
-        window.click("settings-open-data-dir", cx);
-        window.click("settings-open-logs-dir", cx);
-        window.click("settings-copy-diagnostics", cx);
+        swin.click("settings-tab-about", cx);
+        assert!(swin.try_find("settings-about-body").is_some());
+        swin.click("settings-open-data-dir", cx);
+        swin.click("settings-open-logs-dir", cx);
+        swin.click("settings-copy-diagnostics", cx);
+    })
+    .unwrap();
 
-        // At max 22px font size, all 3 Settings tabs remain present and clickable without clipping.
+    cx.update_window(handle, |_, window, cx| {
         launcher.update(cx, |l, cx| l.set_font_size_px(22, window, cx));
-        window.render_frame(cx);
-        let card_bounds = window
-            .try_find("settings-modal-card")
-            .expect("settings-modal-card")
+    })
+    .unwrap();
+
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        // At max 22px font size, all 7 sidebar tabs & close button remain clickable without clipping.
+        let root_bounds = swin
+            .try_find("settings-window-root")
+            .expect("settings-window-root")
             .bounds();
         for tab_id in [
             "settings-tab-general",
+            "settings-tab-appearance",
+            "settings-tab-sources",
+            "settings-tab-categories",
             "settings-tab-extensions",
             "settings-tab-ai",
             "settings-tab-about",
-            "settings-toggle-autostart",
             "settings-close-btn",
         ] {
-            let tab_bounds = window.try_find(tab_id).expect(tab_id).bounds();
+            let tab_bounds = swin.try_find(tab_id).expect(tab_id).bounds();
             assert!(
-                tab_bounds.right() <= card_bounds.right(),
-                "{tab_id} overflowed modal card at 22px: tab={tab_bounds:?}, card={card_bounds:?}"
+                tab_bounds.right() <= root_bounds.right(),
+                "{tab_id} overflowed Settings window at 22px: tab={tab_bounds:?}, root={root_bounds:?}"
             );
         }
-        window.click("settings-tab-general", cx);
-        window.render_frame(cx);
+        swin.click("settings-tab-general", cx);
+        swin.render_frame(cx);
     })
     .unwrap();
 
@@ -1022,8 +1098,8 @@ fn language_switching_about_diagnostics_and_portable_onboarding_flow(cx: &mut Te
         topmost_events.lock().unwrap().contains(&false),
         "opening data/logs folder must temporarily lower always-on-top"
     );
-    cx.update_window(handle, |_, window, cx| {
-        window.click("settings-close-btn", cx);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.click("settings-close-btn", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1220,8 +1296,14 @@ fn backdrop_material_switches_and_settings_tabs_preserve_typing_and_shortcuts(
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.press("ctrl-,", cx);
-        window.render_frame(cx);
+    })
+    .unwrap();
 
+    let sh1 = settings_window_handle(cx, &launcher);
+    cx.update_window(sh1, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-tab-appearance", cx);
+        swin.render_frame(cx);
         for id in [
             "backdrop-blur",
             "backdrop-mica",
@@ -1229,24 +1311,25 @@ fn backdrop_material_switches_and_settings_tabs_preserve_typing_and_shortcuts(
             "backdrop-solid",
             "backdrop-acrylic",
         ] {
-            window.click(id, cx);
+            swin.click(id, cx);
         }
-        launcher.update(cx, |l, cx| l.set_window_opacity_percent(60, window, cx));
-        window.click("backdrop-solid", cx);
-        window.click("settings-close-btn", cx);
-        window.render_frame(cx);
-
-        assert!(window.try_find("settings-modal-backdrop").is_none());
-        assert!(
-            launcher.read(cx).is_search_input_focused(window, cx),
-            "closing Settings via Done after switching materials must focus main search input"
-        );
-        window.input("abc", cx);
-        assert_eq!(launcher.read(cx).query(cx), "abc");
     })
     .unwrap();
-
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.set_window_opacity_percent(60, window, cx));
+    })
+    .unwrap();
+    cx.update_window(sh1, |_, swin, cx| {
+        swin.click("backdrop-solid", cx);
+        swin.click("settings-close-btn", cx);
+    })
+    .unwrap();
     cx.run_until_parked();
+
+    assert!(
+        !cx.read(|cx| launcher.read(cx).is_settings_open()),
+        "closing Settings via Done must destroy standalone Settings window"
+    );
     assert_eq!(
         *backdrop_calls.lock().unwrap(),
         vec![sling_core::BackdropStyle::Solid],
@@ -1257,55 +1340,63 @@ fn backdrop_material_switches_and_settings_tabs_preserve_typing_and_shortcuts(
         "reconciling focus must schedule Win32 keyboard focus guard"
     );
 
-    // 2. Switch material -> close via clicking outside modal backdrop -> typing works immediately.
     cx.update_window(handle, |_, window, cx| {
-        window.press("escape", cx); // clear "abc"
-        window.press("ctrl-,", cx);
         window.render_frame(cx);
-        window.click("backdrop-blur", cx);
-        window.click("backdrop-mica", cx);
-        window.click_at(
-            "settings-modal-backdrop",
-            gpui_kit::point(px(8.0), px(8.0)),
-            cx,
+        assert!(
+            launcher.read(cx).is_search_input_focused(window, cx),
+            "closing Settings via Done after switching materials must focus main search input"
         );
-        window.render_frame(cx);
-
-        assert!(window.try_find("settings-modal-backdrop").is_none());
-        assert!(launcher.read(cx).is_search_input_focused(window, cx));
-        window.input("xyz", cx);
-        assert_eq!(launcher.read(cx).query(cx), "xyz");
+        window.input("abc", cx);
+        assert_eq!(launcher.read(cx).query(cx), "abc");
     })
     .unwrap();
 
-    // 3. Switching to About (input-less) and AI tabs must keep Esc and Ctrl+, alive and restore
+    // 2. Switching to About (input-less) and AI tabs must keep Esc and Ctrl+, alive and restore
     // main search input immediately on close.
     cx.update_window(handle, |_, window, cx| {
-        window.press("escape", cx); // clear "xyz"
+        window.press("escape", cx); // clear "abc"
         window.press("ctrl-,", cx);
+    })
+    .unwrap();
+    let sh2 = settings_window_handle(cx, &launcher);
+    cx.update_window(sh2, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-tab-about", cx);
+        swin.render_frame(cx);
+        swin.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        !cx.read(|cx| launcher.read(cx).is_settings_open()),
+        "Esc on About tab must close Settings instead of dropping into dangling focus"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("settings-tab-about", cx);
-        window.render_frame(cx);
-        window.press("escape", cx);
-        window.render_frame(cx);
-        assert!(
-            window.try_find("settings-modal-backdrop").is_none(),
-            "Esc on About tab must close Settings instead of dropping into dangling focus"
-        );
         window.input("pot", cx);
         assert_eq!(launcher.read(cx).query(cx), "pot");
 
         window.press("escape", cx);
         window.press("ctrl-,", cx);
+    })
+    .unwrap();
+    let sh3 = settings_window_handle(cx, &launcher);
+    cx.update_window(sh3, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-tab-ai", cx);
+        swin.render_frame(cx);
+        swin.press("ctrl-,", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        !cx.read(|cx| launcher.read(cx).is_settings_open()),
+        "Ctrl+, on AI tab must close Settings"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("settings-tab-ai", cx);
-        window.render_frame(cx);
-        window.press("ctrl-,", cx);
-        window.render_frame(cx);
-        assert!(
-            window.try_find("settings-modal-backdrop").is_none(),
-            "Ctrl+, on AI tab must close Settings"
-        );
         window.input("zip", cx);
         assert_eq!(launcher.read(cx).query(cx), "zip");
     })
@@ -1481,15 +1572,24 @@ fn hotkey_recorder_metadata_editor_and_cancelled_uninstall_reconcile_focus(
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.press("ctrl-,", cx);
+    })
+    .unwrap();
+    let settings_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-hotkey-recorder", cx);
+        swin.render_frame(cx);
+        swin.press("escape", cx);
+        swin.render_frame(cx);
+        assert!(launcher.read(cx).is_settings_open());
+        swin.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| launcher.read(cx).is_settings_open()));
+
+    cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("settings-hotkey-recorder", cx);
-        window.render_frame(cx);
-        window.press("escape", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("settings-modal-backdrop").is_some());
-        window.press("escape", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("settings-modal-backdrop").is_none());
         window.input("hi", cx);
         assert_eq!(launcher.read(cx).query(cx), "hi");
 
@@ -1668,23 +1768,28 @@ fn deduplication_policy_selector_persists_triggers_rescan_and_collapses_live_dup
             1
         );
 
-        // 2. Open Settings at Portable Roots and scroll down to reveal Deduplication Policy.
+        // 2. Open Settings directly on Sources page and scroll down to reveal Deduplication Policy.
         window.press("escape", cx);
         launcher.update(cx, |l, cx| l.open_settings_at_roots(window, cx));
-        window.render_frame(cx);
-        window.scroll(
-            "settings-scroll-body",
+    })
+    .unwrap();
+
+    let settings_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.scroll(
+            "settings-sources-body",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-220.0))),
             cx,
         );
-        window.render_frame(cx);
-        assert!(window.try_find("dedup-portable-first").is_some());
-        assert!(window.try_find("dedup-installed-first").is_some());
-        assert!(window.try_find("dedup-exact-path").is_some());
+        swin.render_frame(cx);
+        assert!(swin.try_find("dedup-portable-first").is_some());
+        assert!(swin.try_find("dedup-installed-first").is_some());
+        assert!(swin.try_find("dedup-exact-path").is_some());
 
         // Switch to InstalledFirst -> triggers rescan & updates in-memory policy immediately.
-        window.click("dedup-installed-first", cx);
-        window.render_frame(cx);
+        swin.click("dedup-installed-first", cx);
+        swin.render_frame(cx);
         assert_eq!(
             launcher.read(cx).deduplication_policy(),
             sling_core::DeduplicationPolicy::InstalledFirst
@@ -1709,9 +1814,11 @@ fn deduplication_policy_selector_persists_triggers_rescan_and_collapses_live_dup
         let hits = engine.search("wechat");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].app_id.as_str(), "lnk::wechat");
-
-        window.click("dedup-exact-path", cx);
-        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.click("dedup-exact-path", cx);
+        swin.render_frame(cx);
         assert_eq!(
             launcher.read(cx).deduplication_policy(),
             sling_core::DeduplicationPolicy::ExactPathOnly
@@ -1726,10 +1833,12 @@ fn deduplication_policy_selector_persists_triggers_rescan_and_collapses_live_dup
         launcher.update(cx, |l, cx| l.apply_snapshot(snap_exact, cx));
         window.render_frame(cx);
         assert_eq!(engine.search("wechat").len(), 2);
-
+    })
+    .unwrap();
+    cx.update_window(settings_handle, |_, swin, cx| {
         // Switching back to PortableFirst collapses duplicates again.
-        window.click("dedup-portable-first", cx);
-        window.render_frame(cx);
+        swin.click("dedup-portable-first", cx);
+        swin.render_frame(cx);
         assert_eq!(
             launcher.read(cx).deduplication_policy(),
             sling_core::DeduplicationPolicy::PortableFirst
@@ -1822,16 +1931,24 @@ fn web_search_shortcuts_direct_urls_and_extensions_tab_flow(cx: &mut TestAppCont
         PathBuf::from("https://rust-lang.org")
     );
 
-    // 3. Open Settings -> Extensions tab -> verify controls render & custom shortcut works live.
+    // 3. Open standalone Settings -> Extensions tab -> verify controls render & custom shortcut works live.
     cx.update_window(handle, |_, window, cx| {
         launcher.update(cx, |l, cx| l.open_settings(window, cx));
-        window.render_frame(cx);
-        window.click("settings-tab-extensions", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("settings-toggle-everything").is_some());
-        assert!(window.try_find("settings-toggle-web-shortcuts").is_some());
-        assert!(window.try_find("settings-add-web-shortcut").is_some());
-        window.press("escape", cx);
+    })
+    .unwrap();
+    let settings_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-tab-extensions", cx);
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-toggle-everything").is_some());
+        assert!(swin.try_find("settings-toggle-web-shortcuts").is_some());
+        assert!(swin.try_find("settings-add-web-shortcut").is_some());
+        swin.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(launcher.read(cx).is_search_input_focused(window, cx));
     })
@@ -1981,17 +2098,23 @@ fn dedup_merge_audit_renders_in_settings(cx: &mut TestAppContext) {
 
     cx.update_window(handle, |_, window, cx| {
         launcher.update(cx, |l, cx| l.open_settings(window, cx));
-        window.render_frame(cx);
+    })
+    .unwrap();
+    let settings_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-tab-sources", cx);
+        swin.render_frame(cx);
         // Scroll down to verify the deduplication merge audit list is rendered.
-        window.scroll(
-            "settings-scroll-body",
+        swin.scroll(
+            "settings-sources-body",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-720.0))),
             cx,
         );
-        window.render_frame(cx);
+        swin.render_frame(cx);
         assert!(
-            window.try_find("settings-dedup-merges").is_some(),
-            "merged duplicates audit list must render in Settings"
+            swin.try_find("settings-dedup-merges").is_some(),
+            "merged duplicates audit list must render in Settings -> Sources"
         );
     })
     .unwrap();
@@ -2067,16 +2190,17 @@ fn about_update_check_low_frequency_download_and_skip_flow(cx: &mut TestAppConte
 
     // 2. About tab shows subtle update badge; switching to About renders banner and Download opens
     // the sanitized canonical GitHub Releases tag URL (never the malicious html_url).
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
+    let sh1 = settings_window_handle(cx, &launcher);
+    cx.update_window(sh1, |_, swin, cx| {
+        swin.render_frame(cx);
         assert!(
-            window.try_find("settings-tab-about-badge").is_some(),
+            swin.try_find("settings-tab-about-badge").is_some(),
             "About tab must show subtle update indicator dot when a newer version is available"
         );
-        window.click("settings-tab-about", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("settings-update-banner").is_some());
-        window.click("settings-update-download", cx);
+        swin.click("settings-tab-about", cx);
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-update-banner").is_some());
+        swin.click("settings-update-download", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -2093,10 +2217,18 @@ fn about_update_check_low_frequency_download_and_skip_flow(cx: &mut TestAppConte
     // 3. Reopening Settings within 7 days must NOT re-query GitHub API.
     cx.update_window(handle, |_, window, cx| {
         launcher.update(cx, |l, cx| l.close_settings(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
         launcher.update(cx, |l, cx| l.open_settings(window, cx));
-        window.render_frame(cx);
-        window.click("settings-tab-about", cx);
-        window.render_frame(cx);
+    })
+    .unwrap();
+    let sh2 = settings_window_handle(cx, &launcher);
+    cx.update_window(sh2, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-tab-about", cx);
+        swin.render_frame(cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -2108,20 +2240,20 @@ fn about_update_check_low_frequency_download_and_skip_flow(cx: &mut TestAppConte
 
     // 4. Clicking Skip persists skipped_version and clears both banner and About tab dot;
     // scroll to the Updates card below diagnostics, toggle 7d auto-check, and verify persistence.
-    cx.update_window(handle, |_, window, cx| {
-        window.click("settings-update-skip", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("settings-update-banner").is_none());
-        assert!(window.try_find("settings-tab-about-badge").is_none());
+    cx.update_window(sh2, |_, swin, cx| {
+        swin.click("settings-update-skip", cx);
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-update-banner").is_none());
+        assert!(swin.try_find("settings-tab-about-badge").is_none());
 
-        window.scroll(
+        swin.scroll(
             "settings-about-body",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-220.0))),
             cx,
         );
-        window.render_frame(cx);
-        window.click("settings-update-auto-toggle", cx);
-        window.render_frame(cx);
+        swin.render_frame(cx);
+        swin.click("settings-update-auto-toggle", cx);
+        swin.render_frame(cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -2133,46 +2265,57 @@ fn about_update_check_low_frequency_download_and_skip_flow(cx: &mut TestAppConte
 
     // 5. Manual "Check Now" on a skipped version still surfaces the release immediately,
     // and closing + reopening Settings clears transient state so the skipped version stays quiet.
-    cx.update_window(handle, |_, window, cx| {
-        window.click("settings-update-check-now", cx);
+    cx.update_window(sh2, |_, swin, cx| {
+        swin.click("settings-update-check-now", cx);
     })
     .unwrap();
     cx.run_until_parked();
     assert_eq!(get_calls.load(Ordering::SeqCst), 2);
-    cx.update_window(handle, |_, window, cx| {
-        window.scroll(
+    cx.update_window(sh2, |_, swin, cx| {
+        swin.scroll(
             "settings-about-body",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(220.0))),
             cx,
         );
-        window.render_frame(cx);
+        swin.render_frame(cx);
         assert!(
-            window.try_find("settings-update-banner").is_some(),
+            swin.try_find("settings-update-banner").is_some(),
             "manual check must show latest release even if previously skipped"
         );
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
         launcher.update(cx, |l, cx| l.close_settings(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
         launcher.update(cx, |l, cx| l.open_settings(window, cx));
-        window.render_frame(cx);
+    })
+    .unwrap();
+    let sh3 = settings_window_handle(cx, &launcher);
+    cx.update_window(sh3, |_, swin, cx| {
+        swin.render_frame(cx);
         assert!(
-            window.try_find("settings-tab-about-badge").is_none(),
+            swin.try_find("settings-tab-about-badge").is_none(),
             "reopening Settings must keep skipped version quiet"
         );
-        window.click("settings-tab-about", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("settings-update-banner").is_none());
+        swin.click("settings-tab-about", cx);
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-update-banner").is_none());
     })
     .unwrap();
 
     // 6. HTTP 404 (NoReleasePublished) clears stale cached `last_seen_version`, and UpToDate works.
     *http.payload.lock().unwrap() = Err("HTTP 404: Not Found".to_string());
-    cx.update_window(handle, |_, window, cx| {
-        window.scroll(
+    cx.update_window(sh3, |_, swin, cx| {
+        swin.scroll(
             "settings-about-body",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-220.0))),
             cx,
         );
-        window.render_frame(cx);
-        window.click("settings-update-check-now", cx);
+        swin.render_frame(cx);
+        swin.click("settings-update-check-now", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -2188,22 +2331,22 @@ fn about_update_check_low_frequency_download_and_skip_flow(cx: &mut TestAppConte
         env!("CARGO_PKG_VERSION"),
         env!("CARGO_PKG_VERSION")
     ));
-    cx.update_window(handle, |_, window, cx| {
-        window.click("settings-update-check-now", cx);
+    cx.update_window(sh3, |_, swin, cx| {
+        swin.click("settings-update-check-now", cx);
     })
     .unwrap();
     cx.run_until_parked();
     assert_eq!(get_calls.load(Ordering::SeqCst), 4);
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.try_find("settings-update-banner").is_none());
-        assert!(window.try_find("settings-update-status").is_some());
-        // Clicking update controls must keep Esc alive on the Settings modal.
-        window.press("escape", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("settings-modal-backdrop").is_none());
+    cx.update_window(sh3, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-update-banner").is_none());
+        assert!(swin.try_find("settings-update-status").is_some());
+        // Clicking update controls must keep Esc alive on the Settings window.
+        swin.press("escape", cx);
     })
     .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| launcher.read(cx).is_settings_open()));
 }
 
 #[gpui_kit::test]
@@ -2248,17 +2391,21 @@ fn about_update_in_flight_promotion_en_22px_and_overflow_timestamp_safety(cx: &m
     // without spawning a duplicate request, and rendering i64::MAX never panics.
     cx.update_window(handle, |_, window, cx| {
         launcher.update(cx, |l, cx| l.open_settings(window, cx));
-        window.render_frame(cx);
-        window.click("settings-tab-about", cx);
-        window.scroll(
+    })
+    .unwrap();
+    let settings_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-tab-about", cx);
+        swin.scroll(
             "settings-about-body",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-220.0))),
             cx,
         );
-        window.render_frame(cx);
-        window.click("settings-update-check-now", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("settings-update-status").is_some());
+        swin.render_frame(cx);
+        swin.click("settings-update-check-now", cx);
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-update-status").is_some());
     })
     .unwrap();
 
@@ -2270,41 +2417,47 @@ fn about_update_in_flight_promotion_en_22px_and_overflow_timestamp_safety(cx: &m
     );
 
     // 2. Verify promotion surfaced v9.8.0 (despite skipped_version) AND English 22px max font size
-    // keeps all 4 tabs, badge dot, Esc, and update banner within settings-modal-card bounds.
+    // keeps all 7 sidebar tabs, badge dot, Done button, and update banner within Settings bounds.
     cx.update_window(handle, |_, window, cx| {
         launcher.update(cx, |l, cx| l.set_font_size_px(22, window, cx));
-        window.scroll(
+    })
+    .unwrap();
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.scroll(
             "settings-about-body",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(220.0))),
             cx,
         );
-        window.render_frame(cx);
+        swin.render_frame(cx);
         assert!(
-            window.try_find("settings-tab-about-badge").is_some(),
+            swin.try_find("settings-tab-about-badge").is_some(),
             "promoted manual check must display v9.8.0 update badge"
         );
         assert!(
-            window.try_find("settings-update-banner").is_some(),
+            swin.try_find("settings-update-banner").is_some(),
             "promoted manual check must display v9.8.0 update banner"
         );
 
-        let card_bounds = window
-            .try_find("settings-modal-card")
-            .expect("settings-modal-card")
+        let root_bounds = swin
+            .try_find("settings-window-root")
+            .expect("settings-window-root")
             .bounds();
         for id in [
             "settings-tab-general",
+            "settings-tab-appearance",
+            "settings-tab-sources",
+            "settings-tab-categories",
             "settings-tab-extensions",
             "settings-tab-ai",
             "settings-tab-about",
             "settings-tab-about-badge",
-            "settings-esc-kbd",
+            "settings-close-btn",
             "settings-update-banner",
         ] {
-            let b = window.try_find(id).expect(id).bounds();
+            let b = swin.try_find(id).expect(id).bounds();
             assert!(
-                b.right() <= card_bounds.right() + px(1.0),
-                "{id} overflowed modal card at 22px English with badge: b={b:?}, card={card_bounds:?}"
+                b.right() <= root_bounds.right() + px(1.0),
+                "{id} overflowed Settings window at 22px English with badge: b={b:?}, root={root_bounds:?}"
             );
         }
     })
@@ -2427,6 +2580,11 @@ fn portable_auto_downloads_update_and_prompts_quit_to_install(cx: &mut TestAppCo
     // apply helper and requests clean process exit.
     cx.update_window(handle, |_, window, cx| {
         launcher.update(cx, |l, cx| l.close_settings(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
         launcher.update(cx, |l, cx| l.prepare_for_show(window, cx));
         window.render_frame(cx);
         assert!(
@@ -2434,9 +2592,14 @@ fn portable_auto_downloads_update_and_prompts_quit_to_install(cx: &mut TestAppCo
             "footer must show non-intrusive ready-to-install pill after portable auto-download"
         );
         window.click("footer-update-ready-pill", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("settings-update-install").is_some());
-        window.click("settings-update-install", cx);
+    })
+    .unwrap();
+
+    let about_win = settings_window_handle(cx, &launcher);
+    cx.update_window(about_win, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-update-install").is_some());
+        swin.click("settings-update-install", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -2501,29 +2664,31 @@ fn standard_mode_manual_stage_and_scoop_package_manager_fallback(cx: &mut TestAp
     );
 
     // Click Download -> fails -> Retry button appears -> flip failure off -> succeeds to Quit & Install.
-    cx.update_window(handle, |_, window, cx| {
-        window.click("settings-tab-about", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("settings-update-stage").is_some());
-        window.click("settings-update-stage", cx);
+    let sh1 = settings_window_handle(cx, &launcher);
+    cx.update_window(sh1, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-tab-about", cx);
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-update-stage").is_some());
+        swin.click("settings-update-stage", cx);
     })
     .unwrap();
     cx.run_until_parked();
     assert_eq!(download_calls.load(Ordering::SeqCst), 1);
 
     fail_download.store(false, Ordering::SeqCst);
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.try_find("settings-update-stage").is_some());
-        window.click("settings-update-stage", cx);
+    cx.update_window(sh1, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-update-stage").is_some());
+        swin.click("settings-update-stage", cx);
     })
     .unwrap();
     cx.run_until_parked();
     assert_eq!(download_calls.load(Ordering::SeqCst), 2);
     assert_eq!(portable_flags.lock().unwrap().as_slice(), &[false, false]);
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.try_find("settings-update-install").is_some());
+    cx.update_window(sh1, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-update-install").is_some());
     })
     .unwrap();
 
@@ -2568,13 +2733,15 @@ fn standard_mode_manual_stage_and_scoop_package_manager_fallback(cx: &mut TestAp
     cx.run_until_parked();
     assert_eq!(scoop_dl_calls.load(Ordering::SeqCst), 0);
 
-    cx.update_window(handle2, |_, window, cx| {
-        window.click("settings-tab-about", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("settings-update-copy-cmd").is_some());
-        assert!(window.try_find("settings-update-stage").is_none());
-        assert!(window.try_find("settings-update-install").is_none());
-        window.click("settings-update-copy-cmd", cx);
+    let sh2 = settings_window_handle(cx, &launcher2);
+    cx.update_window(sh2, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-tab-about", cx);
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-update-copy-cmd").is_some());
+        assert!(swin.try_find("settings-update-stage").is_none());
+        assert!(swin.try_find("settings-update-install").is_none());
+        swin.click("settings-update-copy-cmd", cx);
     })
     .unwrap();
 }
@@ -2651,33 +2818,38 @@ fn self_update_edge_cases_apply_failure_recovery_skip_hides_footer_and_auto_off_
 
     // Manually stage v9.5.0 -> Quit & Install fails -> must recover to Retry Download (not trapped)
     // and never leave a phantom footer-update-ready-pill.
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.try_find("settings-update-stage").is_some());
-        window.click("settings-update-stage", cx);
+    let sh1 = settings_window_handle(cx, &launcher);
+    cx.update_window(sh1, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-update-stage").is_some());
+        swin.click("settings-update-stage", cx);
     })
     .unwrap();
     cx.run_until_parked();
     assert_eq!(download_calls.load(Ordering::SeqCst), 1);
 
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.try_find("settings-update-install").is_some());
-        window.click("settings-update-install", cx);
+    cx.update_window(sh1, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-update-install").is_some());
+        swin.click("settings-update-install", cx);
     })
     .unwrap();
     cx.run_until_parked();
     assert_eq!(apply_calls.load(Ordering::SeqCst), 1);
     assert_eq!(quit_calls.load(Ordering::SeqCst), 0);
 
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
+    cx.update_window(sh1, |_, swin, cx| {
+        swin.render_frame(cx);
         assert!(
-            window.try_find("settings-update-stage").is_some(),
+            swin.try_find("settings-update-stage").is_some(),
             "apply failure must transition back to Retry Download button"
         );
-        assert!(window.try_find("settings-update-install").is_none());
-        launcher.update(cx, |l, cx| l.close_settings(window, cx));
+        assert!(swin.try_find("settings-update-install").is_none());
+        swin.click("settings-close-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
         launcher.update(cx, |l, cx| l.prepare_for_show(window, cx));
         window.render_frame(cx);
         assert!(window.try_find("footer-update-ready-pill").is_none());
@@ -2688,26 +2860,35 @@ fn self_update_edge_cases_apply_failure_recovery_skip_hides_footer_and_auto_off_
     fail_apply.store(false, Ordering::SeqCst);
     cx.update_window(handle, |_, window, cx| {
         launcher.update(cx, |l, cx| l.open_settings_at_about(window, cx));
-        window.render_frame(cx);
-        window.click("settings-update-stage", cx);
+    })
+    .unwrap();
+    let sh2 = settings_window_handle(cx, &launcher);
+    cx.update_window(sh2, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-update-stage", cx);
     })
     .unwrap();
     cx.run_until_parked();
 
-    cx.update_window(handle, |_, window, cx| {
-        window.scroll(
+    cx.update_window(sh2, |_, swin, cx| {
+        swin.scroll(
             "settings-about-body",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-220.0))),
             cx,
         );
-        window.render_frame(cx);
-        window.click("settings-update-check-now", cx);
+        swin.render_frame(cx);
+        swin.click("settings-update-check-now", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(sh2, |_, swin, cx| {
+        swin.click("settings-close-btn", cx);
     })
     .unwrap();
     cx.run_until_parked();
 
     cx.update_window(handle, |_, window, cx| {
-        launcher.update(cx, |l, cx| l.close_settings(window, cx));
         launcher.update(cx, |l, cx| l.prepare_for_show(window, cx));
         window.render_frame(cx);
         assert!(
@@ -2919,23 +3100,26 @@ fn six_provider_cards_at_22px_scroll_inside_virtual_list_and_prepare_for_hide_cl
     })
     .unwrap();
 
-    // 2. Opening Settings, arming hotkey recorder, then invoking `prepare_for_hide` must close
-    //    modals, resume global hotkey, and persist config cleanly.
+    // 2. Opening standalone Settings, arming hotkey recorder, then closing Settings must destroy
+    //    the standalone window, resume the global hotkey, and persist config cleanly.
     cx.update_window(handle, |_, window, cx| {
         launcher.update(cx, |l, cx| l.open_settings(window, cx));
-        window.render_frame(cx);
-        assert!(window.try_find("settings-modal-card").is_some());
-        window.click("settings-hotkey-recorder", cx);
-        window.render_frame(cx);
-        launcher.update(cx, |l, cx| l.prepare_for_hide(cx));
-        window.render_frame(cx);
-        assert!(
-            window.try_find("settings-modal-card").is_none(),
-            "prepare_for_hide must drop settings modal so hidden residency stays lean"
-        );
+    })
+    .unwrap();
+    let settings_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-window-root").is_some());
+        swin.click("settings-hotkey-recorder", cx);
+        swin.render_frame(cx);
+        swin.click("settings-close-btn", cx);
     })
     .unwrap();
     cx.run_until_parked();
+    assert!(
+        !cx.read(|cx| launcher.read(cx).is_settings_open()),
+        "closing standalone Settings window must drop its handle so hidden residency stays lean"
+    );
 
     assert_eq!(
         suspended.lock().unwrap().last().copied(),
@@ -2975,42 +3159,50 @@ fn ai_probe_custom_categories_and_category_grid_sidebar_flow(cx: &mut TestAppCon
         ai_http_client: Some(Arc::new(ProbeAndAiHttp)),
         ..LauncherCallbacks::default()
     };
-    let (handle, _launcher) = open_launcher(cx, Arc::clone(&engine), executor, callbacks);
+    let (handle, launcher) = open_launcher(cx, Arc::clone(&engine), executor, callbacks);
 
-    // 1. Open Settings -> AI tab -> apply Magpie preset -> probe /models -> pick model,
-    //    reasoning effort, web lookup mode, and add a custom category group.
+    // 1. Open standalone Settings -> AI tab -> apply Magpie preset -> probe /models -> pick model,
+    //    reasoning effort, web lookup mode, then switch to Categories tab to add a custom group.
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-,", cx);
-        window.click("settings-tab-ai", cx);
-        window.click("ai-preset-magpie", cx);
-        window.click("ai-probe-btn", cx);
+    })
+    .unwrap();
+    let settings_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-tab-ai", cx);
+        swin.click("ai-preset-magpie", cx);
+        swin.click("ai-probe-btn", cx);
     })
     .unwrap();
     cx.run_until_parked();
 
     assert_eq!(engine.config().ai.base_url, "http://127.0.0.1:3425/v1");
 
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
         assert!(
-            window.try_find("ai-probe-status").is_some(),
+            swin.try_find("ai-probe-status").is_some(),
             "probe status banner must appear after /models probe"
         );
         assert!(
-            window.try_find("ai-model-pick-0").is_some(),
+            swin.try_find("ai-model-pick-0").is_some(),
             "discovered models must render as clickable chips"
         );
-        window.click("ai-model-pick-1", cx);
-        window.click("ai-effort-Low", cx);
-        window.click("ai-lookup-GitHubThenBing", cx);
-        window.scroll(
-            "settings-ai-body",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-900.0))),
+        swin.click("ai-model-pick-1", cx);
+        swin.click("ai-effort-Low", cx);
+        swin.click("ai-lookup-GitHubThenBing", cx);
+
+        swin.click("settings-tab-categories", cx);
+        swin.render_frame(cx);
+        swin.scroll(
+            "settings-categories-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-600.0))),
             cx,
         );
-        window.click("cat-name-box", cx);
-        window.input("AI 工具", cx);
-        window.click("cat-add-btn", cx);
+        swin.click("cat-name-box", cx);
+        swin.input("AI 工具", cx);
+        swin.click("cat-add-btn", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -3031,9 +3223,9 @@ fn ai_probe_custom_categories_and_category_grid_sidebar_flow(cx: &mut TestAppCon
 
     // 2. Delete the custom category cleanly, close Settings, switch to Category Grid (`Ctrl+G`),
     //    verify sidebar renders and category filtering + Esc step-back work smoothly.
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click(
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click(
             gpui_kit::SharedString::from(format!("cat-del-{}", custom_cat.id)),
             cx,
         );
@@ -3049,8 +3241,13 @@ fn ai_probe_custom_categories_and_category_grid_sidebar_flow(cx: &mut TestAppCon
         "deleted custom category must be removed from config"
     );
 
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.click("settings-close-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
     cx.update_window(handle, |_, window, cx| {
-        window.click("settings-close-btn", cx);
         window.press("ctrl-g", cx);
         window.render_frame(cx);
         assert!(
@@ -3233,47 +3430,52 @@ fn m69_review_hardening_22px_bounds_enter_category_english_errors_and_alias_lock
         "boilerplate category name must never be stored in user_overrides"
     );
 
-    // 3. Settings -> AI in English mode:
-    //    - Pressing Enter in `cat-name-box` adds the category (does not just save AI settings).
+    // 3. Standalone Settings -> AI & Categories in English mode:
     //    - Enabling web lookup while local_only is on shows `ai-web-lookup-local-warn`.
     //    - Probing a cloud endpoint with local_only=true + newly typed key yields an English error
     //      (zero CJK characters) AND still marks `has_ai_key = true` (revealing `ai-clear-key-btn`).
+    //    - Pressing Enter in `cat-name-box` on Categories tab adds the category.
     cx.update_window(handle, |_, window, cx| {
         window.press("escape", cx); // clear search query
         window.press("ctrl-,", cx);
-        window.click("settings-tab-ai", cx);
-        window.click("ai-preset-openai", cx);
-        window.click("ai-toggle-local-only", cx); // re-lock LLM local-only while URL is api.openai.com
-        window.scroll(
+    })
+    .unwrap();
+    let settings_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-tab-ai", cx);
+        swin.click("ai-preset-openai", cx);
+        swin.click("ai-toggle-local-only", cx); // re-lock LLM local-only while URL is api.openai.com
+        swin.scroll(
             "settings-ai-body",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-220.0))),
             cx,
         );
-        window.click("ai-lookup-GitHubOnly", cx);
-        window.render_frame(cx);
+        swin.click("ai-lookup-GitHubOnly", cx);
+        swin.render_frame(cx);
         assert!(engine.config().ai.local_only);
         assert_eq!(
             engine.config().ai.web_lookup,
             sling_core::AiWebLookupMode::GitHubOnly
         );
         assert!(
-            window.try_find("ai-web-lookup-local-warn").is_some(),
+            swin.try_find("ai-web-lookup-local-warn").is_some(),
             "local_only + network web_lookup must render explicit warning banner"
         );
-        window.click("ai-api-key-box", cx);
-        window.input("sk-test-persist-on-fail", cx);
-        window.scroll(
+        swin.click("ai-api-key-box", cx);
+        swin.input("sk-test-persist-on-fail", cx);
+        swin.scroll(
             "settings-ai-body",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(220.0))),
             cx,
         );
-        window.click("ai-probe-btn", cx);
+        swin.click("ai-probe-btn", cx);
     })
     .unwrap();
     cx.run_until_parked();
 
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
         let err_text = launcher
             .read(cx)
             .ai_probe_error_text()
@@ -3284,24 +3486,26 @@ fn m69_review_hardening_22px_bounds_enter_category_english_errors_and_alias_lock
                 .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
             "English UI probe error must not leak Chinese text: {err_text}"
         );
-        window.scroll(
+        swin.scroll(
             "settings-ai-body",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-260.0))),
             cx,
         );
         assert!(
-            window.try_find("ai-clear-key-btn").is_some(),
+            swin.try_find("ai-clear-key-btn").is_some(),
             "successfully saved API key must surface Clear Key button even when subsequent probe fails"
         );
 
-        window.scroll(
-            "settings-ai-body",
+        swin.click("settings-tab-categories", cx);
+        swin.render_frame(cx);
+        swin.scroll(
+            "settings-categories-body",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-900.0))),
             cx,
         );
-        window.click("cat-name-box", cx);
-        window.input("Audio Lab", cx);
-        window.press("enter", cx);
+        swin.click("cat-name-box", cx);
+        swin.input("Audio Lab", cx);
+        swin.press("enter", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -3324,8 +3528,13 @@ fn m69_review_hardening_22px_bounds_enter_category_english_errors_and_alias_lock
 
     // 4. Category Grid (`Ctrl+G`): selecting a category and then searching for a zero-hit query
     //    must keep that active category visible in the sidebar (never vanish while active).
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.click("settings-close-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
     cx.update_window(handle, |_, window, cx| {
-        window.click("settings-close-btn", cx);
         window.press("ctrl-g", cx);
         window.render_frame(cx);
         // Click a specific category entry (index 1 is after All, or 2 if Pinned exists).
@@ -3385,17 +3594,22 @@ fn probe_cancelled_by_save_does_not_wedge_probe_button(cx: &mut TestAppContext) 
         ai_http_client: Some(Arc::clone(&http) as Arc<dyn sling_core::JsonHttpClient>),
         ..LauncherCallbacks::default()
     };
-    let (handle, _launcher) = open_launcher(cx, Arc::clone(&engine), executor, callbacks);
+    let (handle, launcher) = open_launcher(cx, Arc::clone(&engine), executor, callbacks);
 
     // 1. Start slow probe #1, then click Save while probe #1 is still in flight.
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-,", cx);
-        window.click("settings-tab-ai", cx);
-        window.click("ai-preset-magpie", cx);
-        window.click("ai-probe-btn", cx);
-        window.render_frame(cx);
-        window.click("ai-save-btn", cx);
-        window.render_frame(cx);
+    })
+    .unwrap();
+    let settings_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-tab-ai", cx);
+        swin.click("ai-preset-magpie", cx);
+        swin.click("ai-probe-btn", cx);
+        swin.render_frame(cx);
+        swin.click("ai-save-btn", cx);
+        swin.render_frame(cx);
     })
     .unwrap();
 
@@ -3412,9 +3626,9 @@ fn probe_cancelled_by_save_does_not_wedge_probe_button(cx: &mut TestAppContext) 
     );
 
     // 2. Clicking Probe again must work immediately (not stuck in AiProbeUiState::Probing).
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click("ai-probe-btn", cx);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("ai-probe-btn", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -3532,12 +3746,20 @@ fn fullscreen_launchpad_default_mode_f11_toggle_spotlight_and_backdrop_dismiss(
 
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-,", cx);
-        window.render_frame(cx);
-        window.click("layout-fullscreen", cx);
-        window.render_frame(cx);
+    })
+    .unwrap();
+    let settings_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("layout-fullscreen", cx);
+        swin.render_frame(cx);
         assert!(launcher.read(cx).is_fullscreen());
-        window.click("settings-close-btn", cx);
-        window.render_frame(cx);
+        swin.click("settings-close-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
         // Re-prepare for show: must respect persisted Fullscreen default mode!
         launcher.update(cx, |l, cx| l.prepare_for_show(window, cx));
         window.render_frame(cx);
@@ -3751,16 +3973,17 @@ fn fullscreen_launchpad_everything_spotlight_providers_and_topmost_yield(cx: &mu
     cx.update_window(handle, |_, window, cx| {
         window.press("escape", cx);
         window.press("ctrl-,", cx);
-        window.render_frame(cx);
     })
     .unwrap();
     cx.run_until_parked();
 
-    cx.update_window(handle, |_, window, cx| {
-        window.click("settings-tab-about", cx);
-        window.render_frame(cx);
-        window.click("settings-update-download", cx);
-        window.render_frame(cx);
+    let settings_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-tab-about", cx);
+        swin.render_frame(cx);
+        swin.click("settings-update-download", cx);
+        swin.render_frame(cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -3769,9 +3992,13 @@ fn fullscreen_launchpad_everything_spotlight_providers_and_topmost_yield(cx: &mu
         "open_release_url in Fullscreen must yield HWND_TOPMOST even when always_on_top is false"
     );
 
+    cx.update_window(settings_handle, |_, swin, cx| {
+        swin.click("settings-close-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
     cx.update_window(handle, |_, window, cx| {
-        window.click("settings-close-btn", cx);
-        window.render_frame(cx);
         // Clear toast so footer shows the ready-to-install update pill in Fullscreen Launchpad.
         launcher.update(cx, |l, cx| {
             l.prepare_for_show(window, cx);
@@ -3908,5 +4135,458 @@ fn fullscreen_launchpad_roundtrip_2d_nav_inspector_and_focus_hygiene(cx: &mut Te
         enter_fs_count.load(Ordering::SeqCst),
         before_enter,
         "prepare_for_hide must cancel queued deferred on_enter_fullscreen to prevent hidden VRAM expansion"
+    );
+}
+
+#[gpui_kit::test]
+fn m611_category_reorder_inline_edit_and_live_propagation(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        executor as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "zh-CN".to_string(),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    // 1. Open standalone Settings directly at Categories tab, move category #0 down and #1 up,
+    //    then add a custom category, promote it to top, and edit it in place.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.open_settings_at_categories(window, cx));
+    })
+    .unwrap();
+
+    let swin_handle = settings_window_handle(cx, &launcher);
+    let initial_ids: Vec<String> = engine
+        .config()
+        .categories
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+    assert!(initial_ids.len() >= 3);
+
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-categories-body").is_some());
+        assert!(swin.try_find(("cat-row", 0usize)).is_some());
+
+        // Move index 0 ("dev") down to index 1.
+        swin.click(("cat-down", 0usize), cx);
+        swin.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let after_down: Vec<String> = engine
+        .config()
+        .categories
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+    assert_eq!(after_down[0], initial_ids[1]);
+    assert_eq!(after_down[1], initial_ids[0]);
+
+    // Move index 1 back up to index 0, then add a custom category "下载管理".
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.click(("cat-up", 1usize), cx);
+        swin.render_frame(cx);
+        swin.scroll(
+            "settings-categories-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-800.0))),
+            cx,
+        );
+        swin.click("cat-name-box", cx);
+        swin.input("下载管理", cx);
+        swin.click("cat-hint-box", cx);
+        swin.input("aria2, IDM", cx);
+        swin.click("cat-add-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let added = engine
+        .config()
+        .categories
+        .iter()
+        .find(|c| c.name_zh == "下载管理")
+        .cloned()
+        .expect("custom category must be created");
+    let added_idx = engine
+        .config()
+        .categories
+        .iter()
+        .position(|c| c.id == added.id)
+        .unwrap();
+
+    // Assign PotPlayer to this custom category so we verify in-place edit preserves its mapping.
+    engine
+        .set_app_category(
+            &AppId::new("portable::usb::potplayer/potplayermini64.exe"),
+            Some(&added.id),
+        )
+        .unwrap();
+    let snap = engine.snapshot();
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.apply_snapshot(snap, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    // Open in-place editor for the custom category -> Esc must cancel editing WITHOUT closing Settings.
+    let edit_btn_id = gpui_kit::SharedString::from(format!("cat-edit-{}", added.id));
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click(edit_btn_id.clone(), cx);
+        swin.render_frame(cx);
+        assert!(swin.try_find(("cat-edit-row", added_idx)).is_some());
+        swin.press("escape", cx);
+        swin.render_frame(cx);
+        assert!(
+            launcher.read(cx).is_settings_open(),
+            "Esc while editing a category must cancel edit without closing Settings"
+        );
+        assert!(swin.try_find(("cat-edit-row", added_idx)).is_none());
+
+        // Re-open editor, rename to "下载中心" + new AI hint, and save via cat-edit-save.
+        swin.click(edit_btn_id.clone(), cx);
+        swin.render_frame(cx);
+        swin.click("cat-edit-name-box", cx);
+        swin.press("ctrl-a", cx);
+        swin.input("下载中心", cx);
+        swin.click("cat-edit-hint-box", cx);
+        swin.press("ctrl-a", cx);
+        swin.input("下载器、BT、网盘", cx);
+        swin.click("cat-edit-save", cx);
+        swin.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let updated = engine
+        .config()
+        .categories
+        .iter()
+        .find(|c| c.id == added.id)
+        .cloned()
+        .expect("in-place edit must preserve stable CategoryDef.id");
+    assert_eq!(updated.name_zh, "下载中心");
+    assert_eq!(updated.hint, "下载器、BT、网盘");
+    assert!(
+        engine
+            .snapshot()
+            .entries
+            .iter()
+            .any(|e| e.custom_category.as_deref() == Some(added.id.as_str())),
+        "in-place category edit must preserve existing app manual category overrides"
+    );
+
+    // Promote custom category straight to position 0 via engine reorder, verify case-only rename
+    // (P2-4), duplicate-draft preservation (P3-2), and P1-3 focus recovery when reorder drops edit.
+    let new_idx = engine
+        .config()
+        .categories
+        .iter()
+        .position(|c| c.id == added.id)
+        .unwrap();
+    engine.reorder_category(new_idx, 0).unwrap();
+    engine
+        .update_category(&added.id, "ai tools", "下载器、BT、网盘")
+        .unwrap();
+    engine
+        .update_category(&added.id, "AI Tools", "下载器、BT、网盘")
+        .unwrap();
+    let persisted = sling_core::SlingConfig::load_or_default(&engine.paths().config_file).unwrap();
+    assert_eq!(persisted.categories[0].id, added.id);
+    assert_eq!(
+        persisted.categories[0].name_zh, "AI Tools",
+        "case-only rename must persist cleanly"
+    );
+
+    // Re-open inline edit, attempt duplicate name ("dev") -> draft must stay open (P3-2),
+    // then click ("cat-down", 1) while editing row 0 -> drops editing_category and restores
+    // container focus so pressing Esc closes Settings immediately (P1-3).
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.scroll(
+            "settings-categories-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(800.0))),
+            cx,
+        );
+        swin.render_frame(cx);
+        swin.click(edit_btn_id.clone(), cx);
+        swin.render_frame(cx);
+        swin.click("cat-edit-name-box", cx);
+        swin.press("ctrl-a", cx);
+        swin.input("dev", cx);
+        swin.click("cat-edit-save", cx);
+        swin.render_frame(cx);
+        assert!(
+            swin.try_find(("cat-edit-row", 0usize)).is_some(),
+            "duplicate/invalid category edit must keep inline edit draft open"
+        );
+
+        // Reorder another row while editing row 0 -> must recover container focus so Esc works!
+        swin.click(("cat-down", 1usize), cx);
+        swin.render_frame(cx);
+        assert!(swin.try_find(("cat-edit-row", 0usize)).is_none());
+        swin.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        !cx.read(|cx| launcher.read(cx).is_settings_open()),
+        "Esc must close Settings after reorder drops an active inline category editor"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-g", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("grid-sidebar").is_some());
+        assert!(window.try_find(("grid-nav", 1usize)).is_some());
+        window.press("f11", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("launchpad-category-dock").is_some());
+        assert!(window.try_find(("grid-nav", 1usize)).is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn m611_standalone_settings_window_bounds_persistence_single_instance_and_22px_layout(
+    cx: &mut TestAppContext,
+) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let hide_count = Arc::new(AtomicUsize::new(0));
+    let hide_w = Arc::clone(&hide_count);
+    let focus_settings_count = Arc::new(AtomicUsize::new(0));
+    let focus_w = Arc::clone(&focus_settings_count);
+    let closed_settings_count = Arc::new(AtomicUsize::new(0));
+    let closed_w = Arc::clone(&closed_settings_count);
+    let sw_backdrop_count = Arc::new(AtomicUsize::new(0));
+    let sw_backdrop_w = Arc::clone(&sw_backdrop_count);
+    let reveal_launcher_count = Arc::new(AtomicUsize::new(0));
+    let reveal_w = Arc::clone(&reveal_launcher_count);
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        executor as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "zh-CN".to_string(),
+            on_hide: Arc::new(move || {
+                hide_w.fetch_add(1, Ordering::SeqCst);
+            }),
+            on_settings_window_focus: Some(Arc::new(move || {
+                focus_w.fetch_add(1, Ordering::SeqCst);
+            })),
+            on_settings_window_backdrop: Some(Arc::new(move |_, _| {
+                sw_backdrop_w.fetch_add(1, Ordering::SeqCst);
+                true
+            })),
+            on_settings_window_closed: Some(Arc::new(move || {
+                closed_w.fetch_add(1, Ordering::SeqCst);
+            })),
+            on_reveal_launcher: Some(Arc::new(move || {
+                reveal_w.fetch_add(1, Ordering::SeqCst);
+            })),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    // 1. Opening Settings auto-hides the main Launcher window.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-,", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        hide_count.load(Ordering::SeqCst),
+        1,
+        "opening standalone Settings window must auto-hide the main Launcher window"
+    );
+    let first_handle = settings_window_handle(cx, &launcher);
+
+    // 2. Requesting Settings a second time (at Categories) reuses the exact same window handle,
+    //    invokes on_settings_window_focus, and navigates straight to Categories without duplicating.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.open_settings_at_categories(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        settings_window_handle(cx, &launcher),
+        first_handle,
+        "reopening Settings while open must reuse single-instance window handle"
+    );
+    assert_eq!(focus_settings_count.load(Ordering::SeqCst), 1);
+
+    // 3. Switch to Appearance (verify Light theme & scale sync back to Launcher live with a single
+    //    coalesced Settings backdrop sync), and check 680x500 @ 22px sidebar non-overlap + forms.
+    sw_backdrop_count.store(0, Ordering::SeqCst);
+    cx.update_window(first_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-categories-body").is_some());
+        swin.click("settings-tab-appearance", cx);
+        swin.render_frame(cx);
+        swin.click("theme-light-chip", cx);
+        swin.click("scale-110", cx);
+        swin.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| launcher.read(cx).ui_scale_percent()), 110);
+    assert_eq!(engine.config().theme, sling_core::ThemePreference::Light);
+    assert_eq!(
+        sw_backdrop_count.load(Ordering::SeqCst),
+        1,
+        "theme change in Settings must schedule a single coalesced Settings backdrop sync"
+    );
+
+    // Check 22px layout at minimum width 680x500 across Sidebar + AI/Extensions/Categories/Sources.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.set_font_size_px(22, window, cx));
+    })
+    .unwrap();
+    cx.update_window(first_handle, |_, swin, cx| {
+        swin.resize(size(px(680.0), px(500.0)));
+        swin.render_frame(cx);
+        let root = swin.find("settings-window-root").bounds();
+        let nav_box = swin.find("settings-sidebar-nav").bounds();
+        let storage_box = swin.find("settings-storage-card").bounds();
+        assert!(
+            nav_box.bottom() <= storage_box.top() + px(1.0),
+            "sidebar nav list must never overlap bottom storage card at 680x500 @ 22px: nav={nav_box:?}, storage={storage_box:?}"
+        );
+        for tab_id in [
+            "settings-tab-general",
+            "settings-tab-appearance",
+            "settings-tab-sources",
+            "settings-tab-categories",
+            "settings-tab-extensions",
+            "settings-tab-ai",
+            "settings-tab-about",
+            "settings-close-btn",
+        ] {
+            let b = swin.find(tab_id).bounds();
+            assert!(
+                b.right() <= root.right() + px(1.0) && b.bottom() <= root.bottom() + px(1.0),
+                "{tab_id} clipped at 680x500 with 22px font: b={b:?}, root={root:?}"
+            );
+        }
+
+        // Verify wrapped inner form rows keep usable width (>= 48px) and stay inside 680px right edge.
+        swin.click("settings-tab-ai", cx);
+        swin.render_frame(cx);
+        for id in ["ai-base-url-box", "ai-model-box", "ai-probe-btn"] {
+            let b = swin.find(id).bounds();
+            assert!(
+                f32::from(b.size.width) >= 48.0 && b.right() <= root.right() + px(1.0),
+                "AI form control `{id}` squashed or clipped at 680x500 @ 22px: b={b:?}, root={root:?}"
+            );
+        }
+        swin.click("settings-tab-extensions", cx);
+        swin.render_frame(cx);
+        swin.scroll(
+            "settings-extensions-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-900.0))),
+            cx,
+        );
+        swin.render_frame(cx);
+        for id in ["ext-web-url-box", "settings-add-web-shortcut"] {
+            let b = swin.find(id).bounds();
+            assert!(
+                f32::from(b.size.width) >= 48.0 && b.right() <= root.right() + px(1.0),
+                "Extensions form control `{id}` squashed or clipped at 680x500 @ 22px: b={b:?}, root={root:?}"
+            );
+        }
+        swin.click("settings-tab-categories", cx);
+        swin.render_frame(cx);
+        swin.scroll(
+            "settings-categories-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-900.0))),
+            cx,
+        );
+        swin.render_frame(cx);
+        for id in ["cat-name-box", "cat-add-btn"] {
+            let b = swin.find(id).bounds();
+            assert!(
+                f32::from(b.size.width) >= 48.0 && b.right() <= root.right() + px(1.0),
+                "Categories form control `{id}` squashed or clipped at 680x500 @ 22px: b={b:?}, root={root:?}"
+            );
+        }
+        swin.click("settings-tab-sources", cx);
+        swin.render_frame(cx);
+        for id in ["sources-root-path-box", "settings-add-root"] {
+            let b = swin.find(id).bounds();
+            assert!(
+                f32::from(b.size.width) >= 48.0 && b.right() <= root.right() + px(1.0),
+                "Sources form control `{id}` squashed or clipped at 680x500 @ 22px: b={b:?}, root={root:?}"
+            );
+        }
+
+        swin.resize(size(px(1020.0), px(700.0)));
+        swin.render_frame(cx);
+        swin.click("settings-close-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // 4. Verify zero-residue destruction and persisted 1020x700 bounds in config.toml.
+    assert!(!cx.read(|cx| launcher.read(cx).is_settings_open()));
+    assert!(cx.read(|cx| launcher.read(cx).settings_window_handle().is_none()));
+    assert_eq!(closed_settings_count.load(Ordering::SeqCst), 1);
+
+    let saved = sling_core::SlingConfig::load_or_default(&engine.paths().config_file)
+        .expect("reload config.toml");
+    let bounds = saved
+        .settings_window
+        .expect("closing Settings must persist window bounds to config.toml");
+    assert_eq!(bounds.width, 1020);
+    assert_eq!(bounds.height, 700);
+
+    // 5. Reopening Settings restores persisted 1020x700 dimensions; in OnDemand mode, pressing
+    //    Esc on the main Launcher while Settings is open hides Launcher WITHOUT killing Settings
+    //    (P2-1), and closing Settings afterwards runs prepare_for_show BEFORE on_reveal_launcher (P1-2).
+    cx.update_window(handle, |_, window, cx| {
+        window.input("pot", cx);
+        window.press("ctrl-,", cx);
+    })
+    .unwrap();
+    let reopened = settings_window_handle(cx, &launcher);
+    cx.update_window(reopened, |_, swin, cx| {
+        swin.render_frame(cx);
+        let vp = swin.viewport_size();
+        assert_eq!(f32::from(vp.width).round() as u32, 1020);
+        assert_eq!(f32::from(vp.height).round() as u32, 700);
+        swin.click("residency-ondemand", cx);
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        // Re-summoned Launcher dismissed with Esc in OnDemand while Settings is open must NOT quit.
+        window.press("escape", cx); // clears "pot"
+        window.press("escape", cx); // hides Launcher while Settings remains open
+        window.input("pot", cx);
+    })
+    .unwrap();
+    assert!(
+        cx.read(|cx| launcher.read(cx).is_settings_open()),
+        "dismissing Launcher in OnDemand mode while Settings is open must keep Settings alive"
+    );
+    cx.update_window(reopened, |_, swin, cx| {
+        swin.click("settings-close-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        reveal_launcher_count.load(Ordering::SeqCst),
+        1,
+        "closing Settings in OnDemand mode must reveal Launcher cleanly"
+    );
+    assert_eq!(
+        cx.read(|cx| launcher.read(cx).query(cx)),
+        "",
+        "OnDemand restore must run prepare_for_show to clear stale query before revealing Launcher"
     );
 }

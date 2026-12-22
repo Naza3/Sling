@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added & Changed
+- **Standalone Resizable Settings Window, 7-Section Left Sidebar & Reorderable/Editable Categories (M6.11)**:
+  - **On-Demand Resizable Native Settings Window**: Refactored Settings from an in-launcher modal overlay into a dedicated, freely resizable, movable, minimizable native GPUI window (`SlingSettingsWindow`, default `860×620`, min `680×500`) that auto-hides the main Launcher on open (Raycast behavior), reuses the single active window on repeated `Ctrl+,`/tray invocations, syncs Theme/Scale/Font/Backdrop changes live across both windows, and destroys its swapchain completely on close for zero idle VRAM/RAM.
+  - **Multi-Monitor Size & Position Persistence**: Added `SettingsWindowBounds` (`x`, `y`, `width`, `height`, `maximized`) persisted in `config.toml` via debounced move/resize tracking and final close capture (`sling-win::window_ctrl::settings_placement`), with safe clamping against online monitor work areas and automatic recentering if a previously used external monitor is disconnected.
+  - **Linear × Raycast 7-Section Sidebar Workbench**: Reorganized Settings into 7 focused pages (`General & Hotkey`, `Appearance` with live mini preview, `Sources & Index`, `Categories & Order`, `Extensions & Search`, `AI & Privacy`, `About & Updates`) with 50 selective UI icons and full `12–22px` layout resilience down to `680×500`.
+  - **Drag-to-Reorder, Step Buttons & In-Place Category Editing**: Promoted Categories to a top-level workbench page featuring live per-category app counts, GPUI native drag-and-drop reordering (`GripVertical`), 1-click `↑`/`↓` step buttons, and in-place rename + AI scope-hint editing (`SlingEngine::reorder_category` / `update_category`) that preserves stable `CategoryDef.id` and existing manual app overrides while propagating immediately to `Ctrl+G`, Fullscreen Launchpad, and right-click quick categorization.
+  - **Non-Blocking Async FIFO Secret Queue**: Replaced `Condvar`-based `AiSecretQueue` waiting in `sling-ui` with a cooperative zero-blocking async `Future` FIFO chain so DPAPI secret operations never block executor threads or deadlock deterministic test schedulers.
+
 ## [0.3.1] - 2026-12-22
 
 ### Added

@@ -180,7 +180,7 @@ impl SlingLauncher {
                     .child(self.icon_btn(
                         "btn-settings",
                         IconName::Settings,
-                        self.settings_modal.is_some(),
+                        self.is_settings_open(),
                         p,
                         cx.listener(|this, _, window, cx| {
                             this.open_settings(window, cx);

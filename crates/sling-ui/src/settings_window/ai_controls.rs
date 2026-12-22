@@ -9,21 +9,20 @@ use gpui_kit::{
 use sling_core::{AiConfig, AiReasoningEffort, AiWebLookupMode, UiLanguage};
 use sling_engine::AiEnrichScope;
 
-use super::SettingsModalState;
+use super::SlingSettingsWindow;
 use crate::{
     i18n::strings,
-    launcher::SlingLauncher,
     theme::{Palette, s},
 };
 
 pub(super) fn render_ai_controls_section(
-    state: &SettingsModalState,
+    view: &SlingSettingsWindow,
     ai_cfg: &AiConfig,
     has_ai_key: bool,
     ai_running: bool,
     lang: UiLanguage,
     p: &Palette,
-    cx: &mut Context<SlingLauncher>,
+    cx: &mut Context<SlingSettingsWindow>,
 ) -> impl IntoElement {
     let t = strings(lang);
     let active_effort = ai_cfg.reasoning_effort;
@@ -31,7 +30,7 @@ pub(super) fn render_ai_controls_section(
     let hover_bg = p.pill_hover_bg;
 
     v_flex()
-        .gap(s(7.0))
+        .gap(s(8.0))
         .child(
             h_flex()
                 .flex_wrap()
@@ -57,7 +56,7 @@ pub(super) fn render_ai_controls_section(
         )
         .child(
             v_flex()
-                .gap(s(4.0))
+                .gap(s(4.5))
                 .child(
                     h_flex()
                         .flex_wrap()
@@ -92,10 +91,10 @@ pub(super) fn render_ai_controls_section(
                         div()
                             .id("ai-web-lookup-local-warn")
                             .test_support()
-                            .px(s(7.0))
-                            .py(s(3.5))
-                            .rounded(s(5.0))
-                            .bg(p.card_bg)
+                            .px(s(8.0))
+                            .py(s(4.5))
+                            .rounded(s(6.0))
+                            .bg(p.kbd_bg)
                             .border_1()
                             .border_color(p.accent_border)
                             .text_size(s(9.5))
@@ -115,13 +114,13 @@ pub(super) fn render_ai_controls_section(
                         .flex_1()
                         .min_w_0()
                         .px(s(8.0))
-                        .py(s(3.0))
-                        .rounded(s(6.0))
-                        .bg(p.card_bg)
+                        .py(s(3.5))
+                        .rounded(s(7.0))
+                        .bg(p.kbd_bg)
                         .border_1()
                         .border_color(p.card_border)
                         .child(
-                            Input::new(&state.ai_api_key_input)
+                            Input::new(&view.ai_api_key_input)
                                 .id("ai-api-key-input")
                                 .appearance(false)
                                 .bordered(false)
@@ -137,10 +136,10 @@ pub(super) fn render_ai_controls_section(
                         .test_support()
                         .flex_none()
                         .whitespace_nowrap()
-                        .px(s(9.0))
-                        .py(s(4.5))
-                        .rounded(s(6.0))
-                        .bg(p.card_bg)
+                        .px(s(10.0))
+                        .py(s(5.0))
+                        .rounded(s(7.0))
+                        .bg(p.kbd_bg)
                         .border_1()
                         .border_color(p.card_border)
                         .cursor_pointer()
@@ -159,10 +158,10 @@ pub(super) fn render_ai_controls_section(
                             .test_support()
                             .flex_none()
                             .whitespace_nowrap()
-                            .px(s(8.0))
-                            .py(s(4.5))
-                            .rounded(s(6.0))
-                            .bg(p.card_bg)
+                            .px(s(9.0))
+                            .py(s(5.0))
+                            .rounded(s(7.0))
+                            .bg(p.kbd_bg)
                             .border_1()
                             .border_color(p.card_border)
                             .cursor_pointer()
@@ -187,11 +186,11 @@ pub(super) fn render_ai_controls_section(
                         .test_support()
                         .flex_none()
                         .whitespace_nowrap()
-                        .px(s(10.0))
-                        .py(s(4.5))
-                        .gap(s(4.0))
+                        .px(s(11.0))
+                        .py(s(5.5))
+                        .gap(s(5.0))
                         .items_center()
-                        .rounded(s(6.0))
+                        .rounded(s(7.0))
                         .bg(p.accent_soft)
                         .border_1()
                         .border_color(p.accent_border)
@@ -205,12 +204,12 @@ pub(super) fn render_ai_controls_section(
                         }))
                         .child(
                             Icon::new(IconName::Sparkles)
-                                .size(s(11.0))
+                                .size(s(11.5))
                                 .text_color(p.accent_text),
                         )
                         .child(
                             div()
-                                .text_size(s(10.0))
+                                .text_size(s(10.5))
                                 .font_medium()
                                 .text_color(p.accent_text)
                                 .child(if ai_running {
@@ -226,14 +225,14 @@ pub(super) fn render_ai_controls_section(
                         .test_support()
                         .flex_none()
                         .whitespace_nowrap()
-                        .px(s(9.0))
-                        .py(s(4.5))
-                        .rounded(s(6.0))
-                        .bg(p.card_bg)
+                        .px(s(10.0))
+                        .py(s(5.5))
+                        .rounded(s(7.0))
+                        .bg(p.kbd_bg)
                         .border_1()
                         .border_color(p.card_border)
                         .cursor_pointer()
-                        .text_size(s(10.0))
+                        .text_size(s(10.5))
                         .text_color(p.text_secondary)
                         .hover(move |st| st.bg(hover_bg))
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -269,13 +268,13 @@ pub(super) fn option_pill_owned(
     div()
         .id(id)
         .test_support()
-        .px(s(7.0))
-        .py(s(2.5))
-        .rounded(s(5.0))
+        .px(s(7.5))
+        .py(s(3.0))
+        .rounded(s(5.5))
         .cursor_pointer()
         .border_1()
         .text_size(s(10.0))
-        .bg(if active { p.accent_soft } else { p.card_bg })
+        .bg(if active { p.accent_soft } else { p.kbd_bg })
         .border_color(if active {
             p.accent_border
         } else {

@@ -10,13 +10,14 @@ mod inspector;
 mod launcher;
 mod launchpad_view;
 mod model;
-mod settings_modal;
+mod settings_window;
 mod theme;
 mod widgets;
 
 pub use assets::SlingAssets;
 pub use launcher::{LauncherCallbacks, SlingLauncher, bind_keys};
 pub use model::AppActionKind;
+pub use settings_window::{SettingsTab, SlingSettingsWindow};
 pub use theme::{BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH, compact_bar_logical_height, gpui_backdrop};
 
 #[cfg(test)]

@@ -1,225 +1,211 @@
-use std::path::PathBuf;
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use gpui_kit::{
-    AppContext as _, Context, ScrollHandle, Window,
-    component::{
-        input::InputState,
-        slider::{SliderEvent, SliderState},
-    },
+    AnyWindowHandle, AppContext as _, Bounds, Context, Styled as _, TitlebarOptions, Window,
+    WindowBounds, WindowKind, WindowOptions, point, px, size,
 };
-use sling_core::{SlingConfig, UiLanguage};
+use sling_core::{AppId, BackdropStyle, SettingsWindowBounds, SourceKind};
 
 use super::SlingLauncher;
 use crate::{
-    i18n::{format_root_summary, strings},
-    settings_modal::{SettingsModalState, SettingsTab},
+    i18n::strings,
+    settings_window::{SettingsRenderSnapshot, SettingsTab, SlingSettingsWindow},
+    theme::{effective_settings_backdrop, gpui_backdrop},
 };
 
 impl SlingLauncher {
-    pub fn set_settings_tab(
-        &mut self,
-        tab: SettingsTab,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(modal) = &mut self.settings_modal else {
-            return;
-        };
-        if modal.active_tab == tab {
-            return;
-        }
-        modal.active_tab = tab;
-        self.cancel_hotkey_recording(cx);
-        match tab {
-            SettingsTab::General | SettingsTab::Extensions => {
-                self.focus_modal_container(window, cx);
-            }
-            SettingsTab::About => {
-                self.focus_modal_container(window, cx);
-                self.maybe_auto_check_updates(cx);
-            }
-            SettingsTab::Ai => {
-                if let Some(modal) = &self.settings_modal {
-                    modal
-                        .ai_base_url_input
-                        .update(cx, |input, cx| input.focus(window, cx));
-                }
-                self.schedule_ensure_keyboard_focus(cx);
-            }
-        }
-        cx.notify();
-    }
-
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_settings_inner(SettingsTab::General, false, window, cx);
+        self.open_settings_inner(SettingsTab::General, window, cx);
     }
 
     pub fn open_settings_at_roots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_settings_inner(SettingsTab::General, true, window, cx);
+        self.open_settings_inner(SettingsTab::Sources, window, cx);
+    }
+
+    pub fn open_settings_at_categories(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_inner(SettingsTab::Categories, window, cx);
     }
 
     pub fn open_settings_at_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_settings_inner(SettingsTab::About, false, window, cx);
+        self.open_settings_inner(SettingsTab::About, window, cx);
     }
 
     pub fn open_settings_at_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_settings_inner(SettingsTab::Ai, false, window, cx);
+        self.open_settings_inner(SettingsTab::Ai, window, cx);
     }
 
-    pub(super) fn sync_ai_key_placeholder(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(modal) = &self.settings_modal {
-            let t = strings(self.lang);
-            let ph = if self.has_ai_key {
-                t.ai_key_saved_placeholder
-            } else {
-                t.ai_key_empty_placeholder
-            };
-            modal
-                .ai_api_key_input
-                .update(cx, |i, cx| i.set_placeholder(ph, window, cx));
-        }
-    }
-
-    fn open_settings_inner(
+    /// Opens the dedicated resizable native Settings window on demand (or focuses and navigates
+    /// the existing one), automatically hiding the main Launcher window (Raycast behavior).
+    pub fn open_settings_inner(
         &mut self,
         initial_tab: SettingsTab,
-        scroll_to_roots: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.show_actions = false;
         self.actions_anchor = None;
         self.metadata_editor = None;
-        let cfg = self.engine.config();
-        self.current_hotkey = cfg.hotkey;
-        self.deduplication_policy = cfg.deduplication_policy;
-        let ev_prefix = cfg.everything.prefix;
-        let ai_base_url = cfg.ai.base_url;
-        let ai_model = cfg.ai.model;
-        let has_key_hint = self.has_ai_key;
-        let t = strings(self.lang);
-        let (root_path_input, root_label_input) = (
-            cx.new(|cx| InputState::new(window, cx).placeholder(t.roots_path_placeholder)),
-            cx.new(|cx| InputState::new(window, cx).placeholder(t.roots_label_placeholder)),
-        );
-        let everything_prefix_input = cx.new(|cx| {
-            let mut st =
-                InputState::new(window, cx).placeholder(t.ext_everything_prefix_placeholder);
-            st.set_value(ev_prefix, window, cx);
-            st
-        });
-        let (web_keyword_input, web_name_input, web_url_input) = (
-            cx.new(|cx| InputState::new(window, cx).placeholder(t.ext_web_kw_placeholder)),
-            cx.new(|cx| InputState::new(window, cx).placeholder(t.ext_web_name_placeholder)),
-            cx.new(|cx| InputState::new(window, cx).placeholder(t.ext_web_url_placeholder)),
-        );
-        let ai_base_url_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder(t.ai_url_placeholder);
-            st.set_value(ai_base_url, window, cx);
-            st
-        });
-        let ai_model_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder(t.ai_model_placeholder);
-            st.set_value(ai_model, window, cx);
-            st
-        });
-        let ai_api_key_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder(if has_key_hint {
-                t.ai_key_saved_placeholder
-            } else {
-                t.ai_key_empty_placeholder
-            });
-            st.set_masked(true, window, cx);
-            st
-        });
-        let ai_cat_name_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t.cat_name_placeholder));
-        let ai_cat_hint_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t.cat_scope_placeholder));
-        let opacity_slider = cx.new(|_| {
-            SliderState::new()
-                .min(f32::from(SlingConfig::MIN_OPACITY_PERCENT))
-                .max(f32::from(SlingConfig::MAX_OPACITY_PERCENT))
-                .step(1.0)
-                .default_value(f32::from(self.window_opacity_percent))
-        });
-        let font_size_slider = cx.new(|_| {
-            SliderState::new()
-                .min(f32::from(SlingConfig::MIN_FONT_SIZE_PX))
-                .max(f32::from(SlingConfig::MAX_FONT_SIZE_PX))
-                .step(1.0)
-                .default_value(f32::from(self.font_size_px))
-        });
-        let opacity_sub = cx.subscribe_in(
-            &opacity_slider,
-            window,
-            |this, _, event: &SliderEvent, window, cx| match event {
-                SliderEvent::Change(val) => {
-                    this.set_window_opacity_live(val.start().round() as u8, cx);
-                }
-                SliderEvent::Release(val) => {
-                    this.set_window_opacity_percent(val.start().round() as u8, window, cx);
-                }
-            },
-        );
-        let font_sub = cx.subscribe_in(
-            &font_size_slider,
-            window,
-            |this, _, event: &SliderEvent, window, cx| match event {
-                SliderEvent::Change(val) => {
-                    this.set_font_size_live(val.start().round() as u8, window, cx);
-                }
-                SliderEvent::Release(val) => {
-                    this.set_font_size_px(val.start().round() as u8, window, cx);
-                }
-            },
-        );
-        self.settings_subscriptions = vec![opacity_sub, font_sub];
 
-        let general_scroll_handle = ScrollHandle::new();
-        if scroll_to_roots {
-            // Child 2 in `settings-scroll-body` is `render_portable_roots_section`.
-            general_scroll_handle.scroll_to_item(2);
-            root_path_input.update(cx, |i, cx| i.focus(window, cx));
-        } else {
-            window.focus(&self.modal_focus_handle, cx);
+        // Reuse already-open standalone Settings window (zero duplicate windows, zero re-entrancy).
+        if let Some((handle, weak_view)) = self.settings_window.clone() {
+            let mut was_recording = false;
+            let reuse_snap = self.settings_render_snapshot();
+            let has_native_focus = self.callbacks.on_settings_window_focus.is_some();
+            let still_alive = handle
+                .update(cx, |_, swin, cx| {
+                    if let Some(view) = weak_view.upgrade() {
+                        was_recording = view.update(cx, |s, cx| {
+                            s.switch_tab_local(initial_tab, Some(reuse_snap), swin, cx)
+                        });
+                    }
+                    if !has_native_focus {
+                        swin.activate_window();
+                    }
+                })
+                .is_ok();
+            if still_alive {
+                if was_recording {
+                    self.set_hotkey_suspended(false);
+                }
+                if initial_tab == SettingsTab::About {
+                    self.maybe_auto_check_updates(cx);
+                }
+                self.hide_for_settings(cx);
+                if let Some(focus_cb) = &self.callbacks.on_settings_window_focus {
+                    let cb = Arc::clone(focus_cb);
+                    cx.foreground_executor()
+                        .spawn(async move { (cb)() })
+                        .detach();
+                }
+                cx.notify();
+                return;
+            }
+            self.settings_window = None;
         }
-        self.schedule_ensure_keyboard_focus(cx);
-        self.settings_modal = Some(SettingsModalState {
-            active_tab: initial_tab,
-            general_scroll_handle,
-            extensions_scroll_handle: ScrollHandle::new(),
-            ai_scroll_handle: ScrollHandle::new(),
-            about_scroll_handle: ScrollHandle::new(),
-            recording_hotkey: false,
-            hotkey_hint: None,
-            root_path_input,
-            root_label_input,
-            everything_prefix_input,
-            web_keyword_input,
-            web_name_input,
-            web_url_input,
-            ai_base_url_input,
-            ai_model_input,
-            ai_api_key_input,
-            ai_cat_name_input,
-            ai_cat_hint_input,
-            opacity_slider,
-            font_size_slider,
-        });
-        self.sync_window_size(window, cx);
+
+        let cfg = self.engine.config();
+        self.current_hotkey = cfg.hotkey.clone();
+        self.deduplication_policy = cfg.deduplication_policy;
+        let saved_bounds = cfg.settings_window.map(SettingsWindowBounds::sanitized);
+        let title = strings(self.lang).settings_title;
+        let has_native_reveal = self.callbacks.on_settings_window_reveal.is_some();
+        let initial_bounds = if has_native_reveal {
+            // Native Win32 reveal positions and maximizes using physical screen pixels after creation.
+            WindowBounds::centered(
+                None,
+                size(
+                    px(SettingsWindowBounds::DEFAULT_WIDTH as f32),
+                    px(SettingsWindowBounds::DEFAULT_HEIGHT as f32),
+                ),
+                cx,
+            )
+        } else {
+            saved_bounds.map_or_else(
+                || {
+                    WindowBounds::centered(
+                        None,
+                        size(
+                            px(SettingsWindowBounds::DEFAULT_WIDTH as f32),
+                            px(SettingsWindowBounds::DEFAULT_HEIGHT as f32),
+                        ),
+                        cx,
+                    )
+                },
+                |b| {
+                    let rect = Bounds {
+                        origin: point(px(b.x as f32), px(b.y as f32)),
+                        size: size(px(b.width as f32), px(b.height as f32)),
+                    };
+                    if b.maximized {
+                        WindowBounds::Maximized(rect)
+                    } else {
+                        WindowBounds::Windowed(rect)
+                    }
+                },
+            )
+        };
+
+        let options = WindowOptions {
+            window_bounds: Some(initial_bounds),
+            window_min_size: Some(size(
+                px(SettingsWindowBounds::MIN_WIDTH as f32),
+                px(SettingsWindowBounds::MIN_HEIGHT as f32),
+            )),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.into()),
+                appears_transparent: false,
+                ..Default::default()
+            }),
+            window_background: gpui_backdrop(effective_settings_backdrop(
+                self.backdrop,
+                self.callbacks.settings_glass_supported,
+            )),
+            kind: WindowKind::Normal,
+            is_movable: true,
+            is_resizable: true,
+            is_minimizable: true,
+            focus: !has_native_reveal,
+            show: !has_native_reveal,
+            ..Default::default()
+        };
+
+        let launcher_entity = cx.entity();
+        let launcher_window = window.window_handle();
+        let on_created = self.callbacks.on_settings_window_created.clone();
+        let initial_snapshot = self.settings_render_snapshot();
+        let mut built_settings = None;
+        let Ok(settings_handle) = cx.open_window(options, |swin, cx| {
+            if let Some(cb) = &on_created {
+                (cb)(swin);
+            }
+            let view = cx.new(|cx| {
+                SlingSettingsWindow::new(
+                    launcher_entity,
+                    launcher_window,
+                    initial_tab,
+                    initial_snapshot,
+                    swin,
+                    cx,
+                )
+            });
+            built_settings = Some(view.downgrade());
+            cx.new(|cx| gpui_kit::base::Root::new(view, swin, cx).bg(gpui_kit::transparent_black()))
+        }) else {
+            return;
+        };
+
+        if let Some(weak_view) = built_settings {
+            let any_handle: AnyWindowHandle = settings_handle.into();
+            self.settings_window = Some((any_handle, weak_view));
+        }
+
+        // Auto-hide Launcher window so Settings is never trapped behind Floating/Fullscreen palettes.
+        self.hide_for_settings(cx);
+
+        if let Some(reveal_cb) = &self.callbacks.on_settings_window_reveal {
+            let cb = Arc::clone(reveal_cb);
+            let style = self.backdrop;
+            let dark = self.dark_mode;
+            cx.foreground_executor()
+                .spawn(async move {
+                    (cb)(style, dark, saved_bounds);
+                })
+                .detach();
+        }
+
         self.update_state.clear_transient_status();
         self.maybe_auto_check_updates(cx);
+        self.refresh_ai_key_status_async(cx);
 
-        self.refresh_ai_key_status_async(window, cx);
         let check_autostart = Arc::clone(&self.callbacks.is_autostart_enabled);
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let enabled = cx
                 .background_executor()
                 .spawn(async move { (check_autostart)() })
                 .await;
-            let _ = this.update_in(cx, |view, _, cx| {
+            let _ = this.update(cx, |view, cx| {
                 if view.autostart_enabled != enabled {
                     view.autostart_enabled = enabled;
                     cx.notify();
@@ -231,8 +217,114 @@ impl SlingLauncher {
         cx.notify();
     }
 
-    pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.cancel_hotkey_recording(cx);
+    /// Closes the standalone Settings window if open (destroying its native window & VRAM).
+    pub fn close_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((handle, weak)) = self.settings_window.clone() {
+            cx.spawn(async move |_, cx| {
+                let _ = handle.update(cx, |_, swin, cx| {
+                    if let Some(view) = weak.upgrade() {
+                        view.update(cx, |s, cx| s.close_window(swin, cx));
+                    } else {
+                        swin.remove_window();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Hides the main Launcher window when handing off to the standalone Settings window
+    /// without terminating an `OnDemand` process while Settings is active.
+    pub(super) fn hide_for_settings(&mut self, cx: &mut Context<Self>) {
+        self.prepare_for_hide(cx);
+        let on_hide = Arc::clone(&self.callbacks.on_hide);
+        cx.foreground_executor()
+            .spawn(async move {
+                (on_hide)();
+            })
+            .detach();
+    }
+
+    pub(crate) fn save_settings_window_bounds(
+        &mut self,
+        bounds: SettingsWindowBounds,
+        cx: &mut Context<Self>,
+    ) {
+        let clean = bounds.sanitized();
+        if self.engine.config().settings_window == Some(clean) {
+            return;
+        }
+        self.persist_config_change(|cfg| cfg.settings_window = Some(clean), cx);
+    }
+
+    pub(crate) fn settings_glass_supported(&self) -> bool {
+        self.callbacks.settings_glass_supported
+    }
+
+    pub(crate) fn has_native_settings_bounds_reader(&self) -> bool {
+        self.callbacks.on_settings_window_read_bounds.is_some()
+    }
+
+    pub(crate) fn read_native_settings_bounds(&self) -> Option<SettingsWindowBounds> {
+        self.callbacks
+            .on_settings_window_read_bounds
+            .as_ref()
+            .and_then(|reader| (reader)())
+    }
+
+    pub(crate) fn clear_settings_window_for_quit(&mut self) {
+        self.settings_window = None;
+        if let Some(cb) = &self.callbacks.on_settings_window_closed {
+            (cb)();
+        }
+    }
+
+    pub(super) fn schedule_settings_backdrop_sync_from_launcher(
+        &self,
+        style: BackdropStyle,
+        dark: bool,
+        cx: &Context<Self>,
+    ) {
+        let Some(cb) = self.callbacks.on_settings_window_backdrop.clone() else {
+            return;
+        };
+        let gen_counter = Arc::clone(&self.settings_backdrop_gen);
+        let my_gen = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
+        cx.foreground_executor()
+            .spawn(async move {
+                if gen_counter.load(Ordering::SeqCst) == my_gen {
+                    let _ = (cb)(style, dark);
+                }
+            })
+            .detach();
+    }
+
+    pub(crate) fn schedule_settings_backdrop_sync(
+        &self,
+        style: BackdropStyle,
+        dark: bool,
+        cx: &Context<SlingSettingsWindow>,
+    ) {
+        let Some(cb) = self.callbacks.on_settings_window_backdrop.clone() else {
+            return;
+        };
+        let gen_counter = Arc::clone(&self.settings_backdrop_gen);
+        let my_gen = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
+        cx.foreground_executor()
+            .spawn(async move {
+                if gen_counter.load(Ordering::SeqCst) == my_gen {
+                    let _ = (cb)(style, dark);
+                }
+            })
+            .detach();
+    }
+
+    pub(crate) fn on_settings_window_closed(
+        &mut self,
+        launcher_window: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_window = None;
         self.flush_dirty_config_async(cx);
         if self.topmost_suspended_for_external {
             self.topmost_suspended_for_external = false;
@@ -240,202 +332,114 @@ impl SlingLauncher {
                 self.schedule_always_on_top_sync(true, cx);
             }
         }
-        self.settings_modal = None;
-        self.settings_subscriptions.clear();
-        self.sync_window_size(window, cx);
-        self.reconcile_focus(window, cx);
+        // Clear native Settings HWND slot & backdrop tracker synchronously so an immediate reopen
+        // can never have its fresh handle wiped by a stale async close callback.
+        if let Some(cb) = &self.callbacks.on_settings_window_closed {
+            (cb)();
+        }
+        let reveal_cb = self.callbacks.on_reveal_launcher.clone();
+        let launcher_entity = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let mut should_reveal_ondemand = false;
+            let _ = launcher_window.update(cx, |_, lwin, cx| {
+                if let Some(entity) = launcher_entity.upgrade() {
+                    entity.update(cx, |l, cx| {
+                        if l.is_settings_open() {
+                            return;
+                        }
+                        if !l.residency_mode.stays_resident() {
+                            l.prepare_for_show(lwin, cx);
+                            if !l.is_fullscreen {
+                                let (w, h, _) = l.target_window_geometry(cx);
+                                l.mark_window_size_synced(w, h);
+                            }
+                            should_reveal_ondemand = true;
+                        } else {
+                            l.sync_window_size(lwin, cx);
+                            l.reconcile_focus(lwin, cx);
+                        }
+                    });
+                }
+            });
+            if should_reveal_ondemand && let Some(cb) = reveal_cb {
+                (cb)();
+            }
+        })
+        .detach();
         cx.notify();
     }
 
-    pub fn add_root_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(modal) = &self.settings_modal else {
-            return;
-        };
-        let raw_path = modal.root_path_input.read(cx).value().trim().to_string();
-        let label = modal.root_label_input.read(cx).value().trim().to_string();
-        if raw_path.is_empty() {
-            return;
-        }
-        modal
-            .root_path_input
-            .update(cx, |i, cx| i.set_value("", window, cx));
-        modal
-            .root_label_input
-            .update(cx, |i, cx| i.set_value("", window, cx));
-
-        let engine = Arc::clone(&self.engine);
-        let resolve_serial = Arc::clone(&self.callbacks.resolve_volume_serial);
-        let on_watch_dir = Arc::clone(&self.callbacks.on_watch_dir);
-        let on_rescan = Arc::clone(&self.callbacks.on_rescan);
-
-        enum AddRootError {
-            NotAbsolute(String),
-            NotFound(String),
-            SaveFailed(String),
-        }
-
-        cx.spawn(async move |this, cx| {
-            let outcome = cx
-                .background_executor()
-                .spawn(async move {
-                    let path = PathBuf::from(&raw_path);
-                    if !path.is_absolute() {
-                        return Err(AddRootError::NotAbsolute(raw_path));
+    pub(crate) fn sync_ai_key_placeholder_in_settings(&self, cx: &mut Context<Self>) {
+        if let Some((handle, weak)) = self.settings_window.clone() {
+            cx.spawn(async move |_, cx| {
+                let _ = handle.update(cx, |_, swin, cx| {
+                    if let Some(view) = weak.upgrade() {
+                        view.update(cx, |s, cx| s.sync_ai_key_placeholder(swin, cx));
                     }
-                    if !path.is_dir() {
-                        return Err(AddRootError::NotFound(raw_path));
-                    }
-                    let serial = (resolve_serial)(&path);
-                    let cfg = engine
-                        .add_portable_root(label, path.clone(), serial)
-                        .map_err(|e| AddRootError::SaveFailed(e.to_string()))?;
-                    (on_watch_dir)(&path);
-                    (on_rescan)();
-                    Ok((cfg, raw_path))
-                })
-                .await;
-            let _ = this.update(cx, |view, cx| match outcome {
-                Ok((cfg, added_path)) => {
-                    view.has_portable_roots = !cfg.portable_roots.is_empty();
-                    view.portable_root_label = format_root_summary(&cfg, view.lang);
-                    let msg = match view.lang {
-                        UiLanguage::ZhCn => format!("已添加便携根目录: {added_path}"),
-                        UiLanguage::EnUs => format!("Added portable root: {added_path}"),
-                    };
-                    view.status_toast = Some((msg.into(), true));
-                    cx.notify();
-                }
-                Err(err) => {
-                    let msg = match (view.lang, err) {
-                        (UiLanguage::ZhCn, AddRootError::NotAbsolute(p)) => {
-                            format!("请输入本地盘绝对路径（例如 D:\\Portable）: {p}")
-                        }
-                        (UiLanguage::EnUs, AddRootError::NotAbsolute(p)) => {
-                            format!("Enter an absolute local path (e.g. D:\\Portable): {p}")
-                        }
-                        (UiLanguage::ZhCn, AddRootError::NotFound(p)) => {
-                            format!("目录不存在: {p}")
-                        }
-                        (UiLanguage::EnUs, AddRootError::NotFound(p)) => {
-                            format!("Folder not found: {p}")
-                        }
-                        (UiLanguage::ZhCn, AddRootError::SaveFailed(e)) => {
-                            format!("保存配置失败: {e}")
-                        }
-                        (UiLanguage::EnUs, AddRootError::SaveFailed(e)) => {
-                            format!("Failed to save config: {e}")
-                        }
-                    };
-                    view.status_toast = Some((msg.into(), false));
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    pub fn remove_portable_root_by_id(&mut self, root_id: &str, cx: &mut Context<Self>) {
-        let engine = Arc::clone(&self.engine);
-        let on_rescan = Arc::clone(&self.callbacks.on_rescan);
-        let id = root_id.to_string();
-
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    let cfg = engine.remove_portable_root(&id)?;
-                    (on_rescan)();
-                    Ok::<_, sling_core::SlingError>(cfg)
-                })
-                .await;
-            if let Ok(cfg) = res {
-                let _ = this.update(cx, |view, cx| {
-                    view.has_portable_roots = !cfg.portable_roots.is_empty();
-                    view.portable_root_label = format_root_summary(&cfg, view.lang);
-                    view.status_toast = Some((strings(view.lang).toast_root_removed.into(), true));
-                    cx.notify();
                 });
-            }
-        })
-        .detach();
+            })
+            .detach();
+        }
     }
 
-    pub fn toggle_portable_root_by_id(&mut self, root_id: &str, cx: &mut Context<Self>) {
-        let engine = Arc::clone(&self.engine);
-        let on_watch_dir = Arc::clone(&self.callbacks.on_watch_dir);
-        let on_rescan = Arc::clone(&self.callbacks.on_rescan);
-        let id = root_id.to_string();
-
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    let cfg = engine.toggle_portable_root(&id)?;
-                    if let Some(root) = cfg
-                        .portable_roots
-                        .iter()
-                        .find(|r| r.root_id == id && r.enabled)
-                    {
-                        (on_watch_dir)(&root.path);
+    pub(crate) fn sync_ai_model_in_settings(&self, model: String, cx: &mut Context<Self>) {
+        if let Some((handle, weak)) = self.settings_window.clone() {
+            cx.spawn(async move |_, cx| {
+                let _ = handle.update(cx, |_, swin, cx| {
+                    if let Some(view) = weak.upgrade() {
+                        view.update(cx, |s, cx| s.sync_ai_model_input(model, swin, cx));
                     }
-                    (on_rescan)();
-                    Ok::<_, sling_core::SlingError>(cfg)
-                })
-                .await;
-            if let Ok(cfg) = res {
-                let _ = this.update(cx, |view, cx| {
-                    view.has_portable_roots = !cfg.portable_roots.is_empty();
-                    view.portable_root_label = format_root_summary(&cfg, view.lang);
-                    cx.notify();
                 });
+            })
+            .detach();
+        }
+    }
+
+    pub(crate) fn settings_render_snapshot(&self) -> SettingsRenderSnapshot {
+        let cfg = self.engine.config();
+        let paths = self.engine.paths();
+        let mut category_counts: HashMap<String, usize> = HashMap::new();
+        let mut hidden_items: Vec<(AppId, String)> = Vec::new();
+        for item in &self.items {
+            if item.hidden {
+                hidden_items.push((item.id.clone(), item.name.to_string()));
+            } else if item.source != SourceKind::Command {
+                *category_counts
+                    .entry(item.category_id.to_string())
+                    .or_insert(0) += 1;
             }
-        })
-        .detach();
-    }
-
-    pub fn toggle_autostart(&mut self, cx: &mut Context<Self>) {
-        let next = !self.autostart_enabled;
-        let engine = Arc::clone(&self.engine);
-        let set_autostart = Arc::clone(&self.callbacks.set_autostart_enabled);
-
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    (set_autostart)(next)?;
-                    let _ = engine.update_config(|cfg| cfg.launch_at_startup = next);
-                    Ok::<bool, String>(next)
-                })
-                .await;
-            let _ = this.update(cx, |view, cx| match res {
-                Ok(enabled) => {
-                    view.autostart_enabled = enabled;
-                    let t = strings(view.lang);
-                    view.status_toast = Some((
-                        if enabled {
-                            t.toast_autostart_on
-                        } else {
-                            t.toast_autostart_off
-                        }
-                        .into(),
-                        true,
-                    ));
-                    cx.notify();
-                }
-                Err(err) => {
-                    let msg = match view.lang {
-                        UiLanguage::ZhCn => format!("设置开机自启失败: {err}"),
-                        UiLanguage::EnUs => format!("Failed to update startup setting: {err}"),
-                    };
-                    view.status_toast = Some((msg.into(), false));
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    pub fn toggle_theme_public(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_theme(window, cx);
+        }
+        let has_update_badge = self.update_state.resolved_available(&cfg.update).is_some();
+        SettingsRenderSnapshot {
+            config: cfg,
+            storage_mode: paths.mode,
+            storage_root: paths.root_dir.display().to_string(),
+            log_file_path: paths.log_file().display().to_string(),
+            indexed_count: self.items.len(),
+            is_scanning: self.is_scanning,
+            hidden_items,
+            dedup_merges: self.snapshot.dedup_merges.clone(),
+            category_counts,
+            autostart_on: self.autostart_enabled,
+            dark_mode: self.dark_mode,
+            ui_scale_percent: self.ui_scale_percent,
+            font_size_px: self.font_size_px,
+            always_on_top: self.always_on_top,
+            backdrop: self.backdrop,
+            settings_glass_supported: self.callbacks.settings_glass_supported,
+            window_opacity_percent: self.window_opacity_percent,
+            residency_mode: self.residency_mode,
+            layout_mode: self.layout_mode,
+            deduplication_policy: self.deduplication_policy,
+            language_pref: self.language_pref,
+            lang: self.lang,
+            current_hotkey: self.current_hotkey.clone(),
+            has_ai_key: self.has_ai_key,
+            ai_running: self.ai_running,
+            ai_probe_state: self.ai_probe_state.clone(),
+            update_state: self.update_state.clone(),
+            has_update_badge,
+            status_toast: self.status_toast.clone(),
+        }
     }
 }

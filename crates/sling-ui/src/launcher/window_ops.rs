@@ -15,7 +15,7 @@ use crate::{
 
 /// Synchronizes BOTH `gpui-component`'s global `Theme::font_size` (which `RootPlugin::prepare`
 /// re-applies as `rem_size` every single frame) AND the immediate `Window::set_rem_size`.
-pub(super) fn apply_theme_font_size(
+pub(crate) fn apply_theme_font_size(
     font_size_px: u8,
     ui_scale_percent: u16,
     window: &mut Window,
@@ -40,7 +40,6 @@ impl SlingLauncher {
             && self.query(cx).trim().is_empty()
             && self.view_mode == ViewMode::SearchList
             && self.filter == FilterTab::All
-            && self.settings_modal.is_none()
             && self.metadata_editor.is_none()
             && !self.show_actions
     }
@@ -81,6 +80,7 @@ impl SlingLauncher {
                 }
             })
             .detach();
+        self.schedule_settings_backdrop_sync_from_launcher(style, dark, cx);
     }
 
     /// Defers Win32 `HWND_TOPMOST` / `HWND_NOTOPMOST` z-order updates onto the foreground executor
@@ -252,17 +252,13 @@ impl SlingLauncher {
             .detach();
     }
 
-    /// Clears transient UI overlays/results, restores any suspended hotkey recording, and flushes
-    /// pending config writes whenever the launcher hides via any path (`Esc`, blur, launch, tray
-    /// toggle, or external uninstaller handover).
+    /// Clears transient UI overlays/results and flushes pending config writes whenever the
+    /// launcher hides via any path (`Esc`, blur, launch, tray toggle, or opening Settings).
     pub fn prepare_for_hide(&mut self, cx: &mut Context<Self>) {
-        self.cancel_hotkey_recording(cx);
         self.flush_dirty_config_async(cx);
         self.show_actions = false;
         self.actions_anchor = None;
         self.status_toast = None;
-        self.settings_modal = None;
-        self.settings_subscriptions.clear();
         self.metadata_editor = None;
         self.resize_gen.fetch_add(1, Ordering::SeqCst);
         self.file_search_gen.fetch_add(1, Ordering::SeqCst);
@@ -271,7 +267,6 @@ impl SlingLauncher {
 
     /// Flushes config and truncates the SQLite WAL off the GPUI UI thread before exiting.
     pub(super) fn quit_cleanly(&mut self, cx: &mut Context<Self>) {
-        self.cancel_hotkey_recording(cx);
         self.config_dirty = false;
         let engine = Arc::clone(&self.engine);
         cx.spawn(async move |_, cx| {
@@ -286,10 +281,11 @@ impl SlingLauncher {
         .detach();
     }
 
-    /// Hides the launcher window in resident modes (`Tray` / `BackgroundSilent`), or flushes
-    /// config and exits cleanly when configured for zero-residency `OnDemand` operation.
+    /// Hides the launcher window in resident modes (`Tray` / `BackgroundSilent`) or whenever the
+    /// standalone Settings window is still open, and flushes config before exiting cleanly when
+    /// configured for zero-residency `OnDemand` operation with no Settings window active.
     pub(crate) fn dismiss_or_quit(&mut self, cx: &mut Context<Self>) {
-        if self.residency_mode == ResidencyMode::OnDemand {
+        if self.residency_mode == ResidencyMode::OnDemand && !self.is_settings_open() {
             self.quit_cleanly(cx);
         } else {
             self.prepare_for_hide(cx);
@@ -342,6 +338,39 @@ impl SlingLauncher {
             .into(),
             true,
         ));
+        cx.notify();
+    }
+
+    /// Switches directly into Category Grid mode (used when summoned via tray "Grid" menu).
+    pub fn enter_grid_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.view_mode = sling_core::ViewMode::CategoryGrid;
+        self.show_actions = false;
+        self.actions_anchor = None;
+        self.selected_idx = 0;
+        self.sync_window_size(window, cx);
+        cx.notify();
+    }
+
+    pub fn close_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_actions {
+            self.show_actions = false;
+            self.actions_anchor = None;
+            self.reconcile_focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn quit_app_cleanly(&mut self, cx: &mut Context<Self>) {
+        self.quit_cleanly(cx);
+    }
+
+    pub(crate) fn show_status_toast(
+        &mut self,
+        msg: impl Into<gpui_kit::SharedString>,
+        ok: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.status_toast = Some((msg.into(), ok));
         cx.notify();
     }
 }

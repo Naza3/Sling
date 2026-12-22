@@ -4,36 +4,24 @@ use std::sync::atomic::Ordering;
 use gpui_kit::{App, Context, Focusable as _, Window};
 
 use super::SlingLauncher;
-use crate::settings_modal::SettingsTab;
 
 /// Authoritative focus domain for `SlingLauncher` (Single Focus Authority).
 ///
-/// Every UI state maps deterministically to one domain so GPUI focus and Win32 keyboard focus
-/// (`GetFocus() == hwnd`) never drift into a focus black hole or dangling handle.
+/// Every UI state in the main Launcher window maps deterministically to one domain so GPUI focus
+/// and Win32 keyboard focus (`GetFocus() == hwnd`) never drift into a focus black hole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FocusDomain {
-    /// Main launcher (SearchList or CategoryGrid, Standard or Compact) — `search_input` is the
+    /// Main launcher (SearchList, CategoryGrid, or Fullscreen Launchpad) — `search_input` is the
     /// sole valid keyboard focus owner.
     MainSearch,
-    /// Settings modal active tab (`General` / `Extensions` / `Ai` / `About`).
-    Settings(SettingsTab),
-    /// Settings global-hotkey recorder armed — modal container holds focus so keystrokes never
-    /// leak into text boxes.
-    HotkeyRecorder,
     /// Metadata (aliases / category) editor modal.
     MetadataEditor,
 }
 
 impl SlingLauncher {
-    /// Returns the authoritative focus domain for the current UI mode.
+    /// Returns the authoritative focus domain for the current Launcher UI state.
     pub(super) fn focus_domain(&self) -> FocusDomain {
-        if let Some(modal) = &self.settings_modal {
-            if modal.recording_hotkey {
-                FocusDomain::HotkeyRecorder
-            } else {
-                FocusDomain::Settings(modal.active_tab)
-            }
-        } else if self.metadata_editor.is_some() {
+        if self.metadata_editor.is_some() {
             FocusDomain::MetadataEditor
         } else {
             FocusDomain::MainSearch
@@ -56,8 +44,7 @@ impl SlingLauncher {
         self.schedule_ensure_keyboard_focus(cx);
     }
 
-    /// Focuses the active modal container handle (`modal_focus_handle`) so modal shortcuts (`Esc`,
-    /// `Ctrl+,`) stay alive even on input-less tabs (`About`) or during hotkey recording.
+    /// Focuses the metadata modal container handle so modal shortcuts (`Esc`) stay alive.
     pub(crate) fn focus_modal_container(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.modal_focus_handle.is_focused(window) {
             window.focus(&self.modal_focus_handle, cx);
@@ -66,63 +53,11 @@ impl SlingLauncher {
     }
 
     /// Reconciles GPUI focus with the current `FocusDomain` invariant and verifies Win32 keyboard
-    /// focus. Preserves an already-valid focus inside modals while healing any drift or dangling
-    /// focus (e.g. unmounted tab inputs, disabled sliders, `BaseInput` frame-focus traps, or
-    /// window re-activation).
+    /// focus. Preserves valid focus inside MetadataEditor while healing any drift.
     pub(super) fn reconcile_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         match self.focus_domain() {
             FocusDomain::MainSearch => {
                 self.focus_search_input(window, cx);
-            }
-            FocusDomain::HotkeyRecorder | FocusDomain::Settings(SettingsTab::About) => {
-                self.focus_modal_container(window, cx);
-            }
-            FocusDomain::Settings(SettingsTab::General) => {
-                let valid = self.modal_focus_handle.is_focused(window)
-                    || self.settings_modal.as_ref().is_some_and(|modal| {
-                        modal.root_path_input.focus_handle(cx).is_focused(window)
-                            || modal.root_label_input.focus_handle(cx).is_focused(window)
-                    });
-                if !valid {
-                    window.focus(&self.modal_focus_handle, cx);
-                }
-                self.schedule_ensure_keyboard_focus(cx);
-            }
-            FocusDomain::Settings(SettingsTab::Extensions) => {
-                let valid = self.modal_focus_handle.is_focused(window)
-                    || self.settings_modal.as_ref().is_some_and(|modal| {
-                        modal
-                            .everything_prefix_input
-                            .focus_handle(cx)
-                            .is_focused(window)
-                            || modal.web_keyword_input.focus_handle(cx).is_focused(window)
-                            || modal.web_name_input.focus_handle(cx).is_focused(window)
-                            || modal.web_url_input.focus_handle(cx).is_focused(window)
-                    });
-                if !valid {
-                    window.focus(&self.modal_focus_handle, cx);
-                }
-                self.schedule_ensure_keyboard_focus(cx);
-            }
-            FocusDomain::Settings(SettingsTab::Ai) => {
-                let valid = self.modal_focus_handle.is_focused(window)
-                    || self.settings_modal.as_ref().is_some_and(|modal| {
-                        modal.ai_base_url_input.focus_handle(cx).is_focused(window)
-                            || modal.ai_model_input.focus_handle(cx).is_focused(window)
-                            || modal.ai_api_key_input.focus_handle(cx).is_focused(window)
-                            || modal.ai_cat_name_input.focus_handle(cx).is_focused(window)
-                            || modal.ai_cat_hint_input.focus_handle(cx).is_focused(window)
-                    });
-                if !valid {
-                    if let Some(modal) = &self.settings_modal {
-                        modal
-                            .ai_base_url_input
-                            .update(cx, |input, cx| input.focus(window, cx));
-                    } else {
-                        window.focus(&self.modal_focus_handle, cx);
-                    }
-                }
-                self.schedule_ensure_keyboard_focus(cx);
             }
             FocusDomain::MetadataEditor => {
                 let valid = self.modal_focus_handle.is_focused(window)
@@ -159,8 +94,7 @@ impl SlingLauncher {
             .detach();
     }
 
-    /// Schedules an explicit Win32 foreground + keyboard focus takeover for a visible window
-    /// (e.g. after external folder drop or returning from a cancelled native Windows dialog).
+    /// Schedules an explicit Win32 foreground + keyboard focus takeover for a visible window.
     pub(super) fn schedule_focus_window(&self, cx: &Context<Self>) {
         let cb = Arc::clone(&self.callbacks.on_focus_window);
         cx.foreground_executor()
@@ -172,10 +106,6 @@ impl SlingLauncher {
 
     /// Layered `Esc` step-back handler: modal -> popover -> query -> grid sub-category -> source filter -> hide.
     pub(super) fn handle_escape_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_modal.is_some() {
-            self.close_settings(window, cx);
-            return;
-        }
         if self.metadata_editor.is_some() {
             self.close_metadata_editor(window, cx);
             return;

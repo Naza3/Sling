@@ -3,6 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use raw_window_handle::HasWindowHandle;
 use sling_core::{AppId, FileSearchBackend, JsonHttpClient, SecretStore as _, UpdateInstaller};
 use sling_engine::SlingEngine;
 use sling_ui::LauncherCallbacks;
@@ -45,6 +46,16 @@ pub(crate) fn build_launcher_callbacks(
     let exit_fs_flag = Arc::clone(hwnd_is_fullscreen);
     let ensure_focus_slot = Arc::clone(native_hwnd_slot);
     let focus_window_slot = Arc::clone(native_hwnd_slot);
+    let settings_hwnd_slot: Arc<Mutex<Option<NativeWindowHandle>>> = Arc::new(Mutex::new(None));
+    let sw_created_slot = Arc::clone(&settings_hwnd_slot);
+    let sw_reveal_slot = Arc::clone(&settings_hwnd_slot);
+    let sw_focus_slot = Arc::clone(&settings_hwnd_slot);
+    let sw_backdrop_slot = Arc::clone(&settings_hwnd_slot);
+    let sw_bounds_slot = Arc::clone(&settings_hwnd_slot);
+    let sw_closed_slot = Arc::clone(&settings_hwnd_slot);
+    let sw_closed_launcher_slot = Arc::clone(native_hwnd_slot);
+    let sw_closed_launcher_fs = Arc::clone(hwnd_is_fullscreen);
+    let sw_closed_engine = Arc::clone(engine);
     let host_for_hk = shell_host.clone();
     let host_for_hk_suspend = shell_host.clone();
     let host_for_residency = shell_host.clone();
@@ -142,6 +153,80 @@ pub(crate) fn build_launcher_callbacks(
                 let _ = hwnd.focus_if_visible();
             }
         }),
+        on_settings_window_created: Some(Arc::new(move |window| {
+            if let Ok(raw) = HasWindowHandle::window_handle(window)
+                && let Some(native) = NativeWindowHandle::from_window_handle(raw)
+            {
+                native.apply_app_icon();
+                native.apply_rounded_corners();
+                if let Ok(mut guard) = sw_created_slot.lock() {
+                    *guard = Some(native);
+                }
+            }
+        })),
+        on_settings_window_reveal: Some(Arc::new(move |style, dark, saved_bounds| {
+            if let Ok(guard) = sw_reveal_slot.lock()
+                && let Some(hwnd) = *guard
+            {
+                let _ = hwnd.apply_settings_backdrop(style, dark);
+                hwnd.position_and_show_settings(saved_bounds);
+            }
+        })),
+        on_settings_window_focus: Some(Arc::new(move || {
+            if let Ok(guard) = sw_focus_slot.lock()
+                && let Some(hwnd) = *guard
+            {
+                hwnd.restore_and_focus_settings();
+            }
+        })),
+        on_settings_window_backdrop: Some(Arc::new(move |style, dark| {
+            if let Ok(guard) = sw_backdrop_slot.lock()
+                && let Some(hwnd) = *guard
+            {
+                return hwnd.apply_settings_backdrop(style, dark);
+            }
+            true
+        })),
+        on_settings_window_read_bounds: Some(Arc::new(move || {
+            sw_bounds_slot
+                .lock()
+                .ok()
+                .and_then(|g| *g)
+                .and_then(NativeWindowHandle::capture_settings_bounds)
+        })),
+        on_settings_window_closed: Some(Arc::new(move || {
+            if let Ok(mut guard) = sw_closed_slot.lock()
+                && let Some(hwnd) = guard.take()
+            {
+                hwnd.release_backdrop_state();
+            }
+        })),
+        on_reveal_launcher: Some(Arc::new(move || {
+            if let Ok(guard) = sw_closed_launcher_slot.lock()
+                && let Some(hwnd) = *guard
+                && !hwnd.is_visible()
+            {
+                let cfg = sw_closed_engine.config();
+                let dark = cfg.theme != sling_core::ThemePreference::Light;
+                let _ = hwnd.apply_backdrop(cfg.backdrop, dark);
+                if cfg.layout_mode.is_fullscreen() {
+                    sw_closed_launcher_fs.store(true, Ordering::SeqCst);
+                    hwnd.position_fullscreen_on_cursor_monitor();
+                    hwnd.show_and_focus(true);
+                } else {
+                    sw_closed_launcher_fs.store(false, Ordering::SeqCst);
+                    let (w, h, full_h) = initial_logical_size(&cfg);
+                    hwnd.set_rounded_corners(true);
+                    hwnd.position_and_size_on_cursor_monitor(w, h, full_h, cfg.always_on_top);
+                    hwnd.show_and_focus(cfg.always_on_top);
+                }
+                if hwnd.needs_post_show_backdrop_refresh(cfg.backdrop) {
+                    let _ = hwnd.apply_backdrop_forced(cfg.backdrop, dark);
+                }
+                let _ = hwnd.ensure_keyboard_focus();
+            }
+        })),
+        settings_glass_supported: sling_win::supports_win11_backdrop(),
         on_residency_change: Arc::new(move |mode| {
             if let Some(host) = host_for_residency.as_ref() {
                 host.set_tray_visible(mode.shows_tray());

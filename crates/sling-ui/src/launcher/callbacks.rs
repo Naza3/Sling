@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use sling_core::{
-    AppId, BackdropStyle, FileSearchBackend, JsonHttpClient, ResidencyMode, UiLanguage,
-    UpdateInstaller,
+    AppId, BackdropStyle, FileSearchBackend, JsonHttpClient, ResidencyMode, SettingsWindowBounds,
+    UiLanguage, UpdateInstaller,
 };
 
 /// Volume serial resolver callback injected by `apps/sling`.
@@ -45,6 +45,17 @@ pub type WindowFocusCallback = Arc<dyn Fn() + Send + Sync>;
 /// On-demand background icon extraction request hook injected by `apps/sling`.
 pub type IconRequestCallback = Arc<dyn Fn(Vec<AppId>) + Send + Sync>;
 
+/// Captures the standalone Settings window's native handle on creation (applies icon & rounded corners).
+pub type SettingsWindowCreatedCallback = Arc<dyn Fn(&gpui_kit::Window) + Send + Sync>;
+
+/// Applies DWM backdrop, restores/clamps persisted multi-monitor bounds, and shows the Settings window.
+pub type SettingsWindowRevealCallback =
+    Arc<dyn Fn(BackdropStyle, bool, Option<SettingsWindowBounds>) + Send + Sync>;
+
+/// Reads authoritative physical screen-space bounds (`GetWindowPlacement` / `GetWindowRect`) of
+/// the standalone Settings window for persistence across restarts.
+pub type SettingsWindowBoundsReader = Arc<dyn Fn() -> Option<SettingsWindowBounds> + Send + Sync>;
+
 /// Host callbacks injected by `apps/sling` (keeps `sling-ui` decoupled from `sling-win`).
 pub struct LauncherCallbacks {
     pub system_locale: String,
@@ -59,6 +70,16 @@ pub struct LauncherCallbacks {
     pub on_exit_fullscreen: Option<ExitFullscreenCallback>,
     pub on_ensure_keyboard_focus: WindowFocusCallback,
     pub on_focus_window: WindowFocusCallback,
+    pub on_settings_window_created: Option<SettingsWindowCreatedCallback>,
+    pub on_settings_window_reveal: Option<SettingsWindowRevealCallback>,
+    pub on_settings_window_focus: Option<WindowFocusCallback>,
+    pub on_settings_window_backdrop: Option<BackdropChangeCallback>,
+    pub on_settings_window_read_bounds: Option<SettingsWindowBoundsReader>,
+    pub on_settings_window_closed: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub on_reveal_launcher: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Whether the host OS supports frame-preserving native glass on standard resizable windows
+    /// (Windows 11 22H2+ DWM system backdrops). When `false` (Windows 10), Settings renders opaque.
+    pub settings_glass_supported: bool,
     pub on_residency_change: ResidencyChangeCallback,
     pub on_language_change: LanguageChangeCallback,
     pub is_autostart_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -91,6 +112,14 @@ impl Default for LauncherCallbacks {
             on_exit_fullscreen: None,
             on_ensure_keyboard_focus: Arc::new(|| {}),
             on_focus_window: Arc::new(|| {}),
+            on_settings_window_created: None,
+            on_settings_window_reveal: None,
+            on_settings_window_focus: None,
+            on_settings_window_backdrop: None,
+            on_settings_window_read_bounds: None,
+            on_settings_window_closed: None,
+            on_reveal_launcher: None,
+            settings_glass_supported: true,
             on_residency_change: Arc::new(|_| {}),
             on_language_change: Arc::new(|_| {}),
             is_autostart_enabled: Arc::new(|| false),

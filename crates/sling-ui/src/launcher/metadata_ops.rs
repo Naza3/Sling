@@ -30,7 +30,7 @@ impl SlingLauncher {
     }
 
     /// Handles external folders or `.exe` files dropped onto the Sling window (off the UI thread).
-    pub(super) fn handle_external_drop(
+    pub(crate) fn handle_external_drop(
         &mut self,
         paths: &ExternalPaths,
         window: &mut Window,

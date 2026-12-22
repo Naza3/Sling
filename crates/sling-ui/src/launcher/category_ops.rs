@@ -5,7 +5,7 @@ use sling_core::{AppId, UiLanguage, normalize_category_id};
 
 use super::{SlingLauncher, query::project_items};
 
-/// Active left-sidebar selection inside the Category Grid (`Ctrl+G`).
+/// Active left-sidebar selection inside the Category Grid (`Ctrl+G`) / Launchpad ribbon.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum GridCategoryFilter {
     #[default]
@@ -28,22 +28,15 @@ impl SlingLauncher {
         }
     }
 
-    pub fn add_category_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(modal) = &self.settings_modal else {
-            return;
-        };
-        let name = modal.ai_cat_name_input.read(cx).value().trim().to_string();
-        let hint = modal.ai_cat_hint_input.read(cx).value().trim().to_string();
-        if name.is_empty() {
+    pub(crate) fn add_category_values(
+        &mut self,
+        name: String,
+        hint: String,
+        cx: &mut Context<Self>,
+    ) {
+        if name.trim().is_empty() {
             return;
         }
-        modal
-            .ai_cat_name_input
-            .update(cx, |i, cx| i.set_value("", window, cx));
-        modal
-            .ai_cat_hint_input
-            .update(cx, |i, cx| i.set_value("", window, cx));
-
         let engine = Arc::clone(&self.engine);
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -72,6 +65,80 @@ impl SlingLauncher {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn update_category_values(
+        &mut self,
+        category_id: String,
+        new_name: String,
+        new_hint: String,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = Arc::clone(&self.engine);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { engine.update_category(&category_id, &new_name, &new_hint) })
+                .await;
+            let _ = this.update(cx, |view, cx| match res {
+                Ok((def, cfg)) => {
+                    let label = def.display_name(view.lang).to_string();
+                    view.reproject_items_with_categories(&cfg.categories, cx);
+                    let msg = match view.lang {
+                        UiLanguage::ZhCn => format!("已更新分类「{label}」"),
+                        UiLanguage::EnUs => format!("Updated category \"{label}\""),
+                    };
+                    view.status_toast = Some((msg.into(), true));
+                    cx.notify();
+                }
+                Err(_) => {
+                    let msg = match view.lang {
+                        UiLanguage::ZhCn => "分类名无效或与其他分类重复",
+                        UiLanguage::EnUs => "Category name is invalid or duplicates another group",
+                    };
+                    view.status_toast = Some((msg.into(), false));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn reorder_category_by_index(
+        &mut self,
+        from_idx: usize,
+        to_idx: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if from_idx == to_idx {
+            return;
+        }
+        let mut changed = false;
+        let updated_cfg = self.engine.update_config_in_memory(|cfg| {
+            let len = cfg.categories.len();
+            if from_idx < len && to_idx < len {
+                let item = cfg.categories.remove(from_idx);
+                cfg.categories.insert(to_idx, item);
+                changed = true;
+            }
+        });
+        if !changed {
+            return;
+        }
+        self.reproject_items_with_categories(&updated_cfg.categories, cx);
+        let msg = match self.lang {
+            UiLanguage::ZhCn => "已调整分类顺序",
+            UiLanguage::EnUs => "Updated category order",
+        };
+        self.status_toast = Some((msg.into(), true));
+        self.config_dirty = false;
+        let engine = Arc::clone(&self.engine);
+        cx.background_executor()
+            .spawn(async move {
+                let _ = engine.flush_config();
+            })
+            .detach();
+        cx.notify();
     }
 
     pub fn delete_category_by_id(&mut self, category_id: &str, cx: &mut Context<Self>) {

@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    AppContext as _, ClipboardItem, Context, Focusable as _, SharedString, Window,
+    AppContext as _, ClipboardItem, Context, SharedString, Window,
     component::{Theme, ThemeMode, input::InputState},
 };
 use sling_core::{LaunchSpec, ResidencyMode, SourceKind, ThemePreference, UiLanguage};
@@ -345,33 +345,6 @@ impl SlingLauncher {
     }
 
     pub(super) fn confirm_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(modal) = &self.settings_modal {
-            if modal.recording_hotkey {
-                return;
-            }
-            if modal.active_tab == crate::settings_modal::SettingsTab::Ai {
-                if modal.ai_cat_name_input.focus_handle(cx).is_focused(window)
-                    || modal.ai_cat_hint_input.focus_handle(cx).is_focused(window)
-                {
-                    self.add_category_from_settings(window, cx);
-                } else {
-                    self.save_ai_settings(window, cx);
-                }
-            } else if modal.active_tab == crate::settings_modal::SettingsTab::Extensions {
-                if modal
-                    .everything_prefix_input
-                    .focus_handle(cx)
-                    .is_focused(window)
-                {
-                    self.save_everything_prefix(window, cx);
-                } else {
-                    self.add_web_shortcut_from_settings(window, cx);
-                }
-            } else if modal.active_tab == crate::settings_modal::SettingsTab::General {
-                self.add_root_from_settings(window, cx);
-            }
-            return;
-        }
         if self.metadata_editor.is_some() {
             self.save_metadata_editor(window, cx);
             return;

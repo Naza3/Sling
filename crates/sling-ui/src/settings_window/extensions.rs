@@ -5,40 +5,38 @@ use gpui_kit::{
     component::{Icon, Sizable as _, StyledExt as _, h_flex, input::Input, v_flex},
     div,
     prelude::FluentBuilder as _,
-    px,
 };
 use sling_core::{SlingConfig, UiLanguage};
 
 use super::{
-    SettingsModalState,
-    appearance::{option_chip, section_heading},
+    SlingSettingsWindow,
+    appearance::{option_chip, section_card, section_heading},
 };
 use crate::{
     i18n::strings,
-    launcher::SlingLauncher,
     theme::{Palette, s},
 };
 
 pub(super) fn render_extensions_section(
-    state: &SettingsModalState,
+    view: &SlingSettingsWindow,
     config: &SlingConfig,
     lang: UiLanguage,
     p: &Palette,
-    cx: &mut Context<SlingLauncher>,
-) -> impl IntoElement {
+    cx: &mut Context<SlingSettingsWindow>,
+) -> impl IntoElement + use<> {
     let t = strings(lang);
     let ev = &config.everything;
     let hover_bg = p.pill_hover_bg;
 
     v_flex()
-        .gap(s(10.0))
+        .gap(s(12.0))
         // 1. Everything Instant File Search
         .child(
-            v_flex()
-                .gap(s(6.0))
+            section_card(p)
                 .child(section_heading(t.ext_everything_heading, p))
                 .child(
                     h_flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(s(8.0))
@@ -58,7 +56,7 @@ pub(super) fn render_extensions_section(
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(s(5.0))
+                                .gap(s(6.0))
                                 .child(
                                     div()
                                         .text_size(s(10.5))
@@ -67,15 +65,15 @@ pub(super) fn render_extensions_section(
                                 )
                                 .child(
                                     div()
-                                        .w(s(64.0))
-                                        .px(s(7.0))
-                                        .py(s(3.0))
-                                        .rounded(s(6.0))
-                                        .bg(p.card_bg)
+                                        .w(s(70.0))
+                                        .px(s(8.0))
+                                        .py(s(3.5))
+                                        .rounded(s(6.5))
+                                        .bg(p.kbd_bg)
                                         .border_1()
                                         .border_color(p.card_border)
                                         .child(
-                                            Input::new(&state.everything_prefix_input)
+                                            Input::new(&view.everything_prefix_input)
                                                 .appearance(false)
                                                 .bordered(false)
                                                 .focus_bordered(false)
@@ -87,9 +85,11 @@ pub(super) fn render_extensions_section(
                                     div()
                                         .id("settings-save-ev-prefix")
                                         .test_support()
-                                        .px(s(8.5))
-                                        .py(s(3.5))
-                                        .rounded(s(6.0))
+                                        .flex_none()
+                                        .whitespace_nowrap()
+                                        .px(s(9.5))
+                                        .py(s(4.0))
+                                        .rounded(s(6.5))
                                         .bg(p.accent_soft)
                                         .border_1()
                                         .border_color(p.accent_border)
@@ -106,15 +106,14 @@ pub(super) fn render_extensions_section(
                 .child(
                     div()
                         .text_size(s(10.0))
+                        .line_height(s(14.5))
                         .text_color(p.text_muted)
                         .child(t.ext_everything_hint),
                 ),
         )
-        .child(div().h(px(1.0)).w_full().bg(p.divider))
         // 2. Web Search Shortcuts & Direct URLs
         .child(
-            v_flex()
-                .gap(s(6.0))
+            section_card(p)
                 .child(section_heading(t.ext_web_heading, p))
                 .child(
                     h_flex()
@@ -138,10 +137,12 @@ pub(super) fn render_extensions_section(
                             div()
                                 .id("settings-reset-web-shortcuts")
                                 .test_support()
-                                .px(s(8.0))
-                                .py(s(3.0))
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .px(s(9.0))
+                                .py(s(3.5))
                                 .rounded(s(6.0))
-                                .bg(p.card_bg)
+                                .bg(p.kbd_bg)
                                 .border_1()
                                 .border_color(p.card_border)
                                 .cursor_pointer()
@@ -158,9 +159,9 @@ pub(super) fn render_extensions_section(
                     this.child(
                         div()
                             .px(s(10.0))
-                            .py(s(7.0))
+                            .py(s(8.0))
                             .rounded(s(7.0))
-                            .bg(p.card_bg)
+                            .bg(p.kbd_bg)
                             .border_1()
                             .border_color(p.card_border)
                             .text_size(s(10.5))
@@ -174,10 +175,10 @@ pub(super) fn render_extensions_section(
                     let enabled = sc.enabled;
                     h_flex()
                         .id(SharedString::from(format!("web-sc-{ix}-{}", sc.keyword)))
-                        .px(s(8.5))
-                        .py(s(5.0))
-                        .rounded(s(7.0))
-                        .bg(p.card_bg)
+                        .px(s(9.5))
+                        .py(s(6.0))
+                        .rounded(s(7.5))
+                        .bg(p.kbd_bg)
                         .border_1()
                         .border_color(p.card_border)
                         .items_center()
@@ -188,14 +189,14 @@ pub(super) fn render_extensions_section(
                                 .flex_1()
                                 .min_w_0()
                                 .items_center()
-                                .gap(s(7.0))
+                                .gap(s(8.0))
                                 .child(
                                     div()
                                         .flex_none()
-                                        .px(s(6.0))
-                                        .py(s(1.5))
+                                        .px(s(6.5))
+                                        .py(s(2.0))
                                         .rounded(s(5.0))
-                                        .bg(if enabled { p.accent_soft } else { p.kbd_bg })
+                                        .bg(if enabled { p.accent_soft } else { p.card_bg })
                                         .border_1()
                                         .border_color(if enabled {
                                             p.accent_border
@@ -246,10 +247,10 @@ pub(super) fn render_extensions_section(
                                             "tog-web-{ix}-{}",
                                             sc.keyword
                                         )))
-                                        .px(s(6.5))
-                                        .py(s(2.0))
+                                        .px(s(7.0))
+                                        .py(s(2.5))
                                         .rounded(s(5.0))
-                                        .bg(p.kbd_bg)
+                                        .bg(p.card_bg)
                                         .border_1()
                                         .border_color(p.kbd_border)
                                         .cursor_pointer()
@@ -273,7 +274,7 @@ pub(super) fn render_extensions_section(
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .size(s(21.0))
+                                        .size(s(22.0))
                                         .rounded(s(5.0))
                                         .cursor_pointer()
                                         .hover(|st| st.bg(p.row_hover_bg))
@@ -282,7 +283,7 @@ pub(super) fn render_extensions_section(
                                         }))
                                         .child(
                                             Icon::new(IconName::Trash)
-                                                .size(s(11.5))
+                                                .size(s(12.0))
                                                 .text_color(p.danger),
                                         ),
                                 ),
@@ -290,19 +291,23 @@ pub(super) fn render_extensions_section(
                 }))
                 .child(
                     h_flex()
-                        .gap(s(5.0))
+                        .flex_wrap()
+                        .gap(s(6.0))
                         .items_center()
                         .child(
                             div()
+                                .id("ext-web-kw-box")
+                                .test_support()
                                 .w(s(76.0))
-                                .px(s(7.0))
-                                .py(s(3.5))
+                                .flex_none()
+                                .px(s(7.5))
+                                .py(s(4.0))
                                 .rounded(s(7.0))
-                                .bg(p.card_bg)
+                                .bg(p.kbd_bg)
                                 .border_1()
                                 .border_color(p.card_border)
                                 .child(
-                                    Input::new(&state.web_keyword_input)
+                                    Input::new(&view.web_keyword_input)
                                         .appearance(false)
                                         .bordered(false)
                                         .focus_bordered(false)
@@ -312,15 +317,18 @@ pub(super) fn render_extensions_section(
                         )
                         .child(
                             div()
-                                .w(s(88.0))
-                                .px(s(7.0))
-                                .py(s(3.5))
+                                .id("ext-web-name-box")
+                                .test_support()
+                                .w(s(96.0))
+                                .flex_none()
+                                .px(s(7.5))
+                                .py(s(4.0))
                                 .rounded(s(7.0))
-                                .bg(p.card_bg)
+                                .bg(p.kbd_bg)
                                 .border_1()
                                 .border_color(p.card_border)
                                 .child(
-                                    Input::new(&state.web_name_input)
+                                    Input::new(&view.web_name_input)
                                         .appearance(false)
                                         .bordered(false)
                                         .focus_bordered(false)
@@ -330,16 +338,18 @@ pub(super) fn render_extensions_section(
                         )
                         .child(
                             div()
+                                .id("ext-web-url-box")
+                                .test_support()
                                 .flex_1()
-                                .min_w_0()
-                                .px(s(7.0))
-                                .py(s(3.5))
+                                .min_w(s(140.0))
+                                .px(s(7.5))
+                                .py(s(4.0))
                                 .rounded(s(7.0))
-                                .bg(p.card_bg)
+                                .bg(p.kbd_bg)
                                 .border_1()
                                 .border_color(p.card_border)
                                 .child(
-                                    Input::new(&state.web_url_input)
+                                    Input::new(&view.web_url_input)
                                         .appearance(false)
                                         .bordered(false)
                                         .focus_bordered(false)
@@ -351,9 +361,11 @@ pub(super) fn render_extensions_section(
                             h_flex()
                                 .id("settings-add-web-shortcut")
                                 .test_support()
-                                .h(s(28.0))
-                                .px(s(9.0))
-                                .gap(s(3.5))
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .h(s(30.0))
+                                .px(s(10.0))
+                                .gap(s(4.0))
                                 .items_center()
                                 .rounded(s(7.0))
                                 .bg(p.accent_soft)
@@ -379,6 +391,7 @@ pub(super) fn render_extensions_section(
                 .child(
                     div()
                         .text_size(s(10.0))
+                        .line_height(s(14.5))
                         .text_color(p.text_muted)
                         .child(t.ext_web_hint),
                 ),

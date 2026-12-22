@@ -6,7 +6,7 @@ use sling_engine::{AiEnrichScope, AiProbeResult};
 
 use super::{
     SlingLauncher,
-    ai_secret::{format_enrich_toast, resolve_effective_key, with_secret_ticket},
+    ai_secret::{format_enrich_toast, resolve_effective_key},
 };
 use crate::i18n::{format_ai_error, strings};
 
@@ -41,24 +41,18 @@ impl SlingLauncher {
 
     /// Queries persisted DPAPI key presence through [`AiSecretQueue`] so opening Settings can
     /// never race a subsequent Save / Clear Key action and revert `has_ai_key` to a stale value.
-    pub(super) fn refresh_ai_key_status_async(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn refresh_ai_key_status_async(&mut self, cx: &mut Context<Self>) {
         let check_ai_key = Arc::clone(&self.callbacks.has_ai_key);
-        let (secret_ticket, secret_gate) = self.ai_secret_queue.issue();
-        cx.spawn_in(window, async move |this, cx| {
+        let (secret_ticket, secret_slot) = self.ai_secret_queue.issue();
+        cx.spawn(async move |this, cx| {
             let has_key = cx
                 .background_executor()
-                .spawn(async move {
-                    with_secret_ticket(&secret_gate, secret_ticket, || (check_ai_key)())
-                })
+                .spawn(async move { secret_slot.run(|| (check_ai_key)()).await })
                 .await;
-            let _ = this.update_in(cx, |view, window, cx| {
+            let _ = this.update(cx, |view, cx| {
                 if view.ai_secret_queue.try_apply(secret_ticket) && view.has_ai_key != has_key {
                     view.has_ai_key = has_key;
-                    view.sync_ai_key_placeholder(window, cx);
+                    view.sync_ai_key_placeholder_in_settings(cx);
                     cx.notify();
                 }
             });
@@ -94,21 +88,11 @@ impl SlingLauncher {
         cx.notify();
     }
 
-    pub fn apply_ai_preset(
+    pub(crate) fn apply_ai_preset_values(
         &mut self,
         preset: AiGatewayPreset,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(modal) = &self.settings_modal {
-            modal
-                .ai_base_url_input
-                .update(cx, |i, cx| i.set_value(preset.base_url, window, cx));
-            // Always update model field (clearing stale models when switching to Magpie/LM Studio).
-            modal
-                .ai_model_input
-                .update(cx, |i, cx| i.set_value(preset.default_model, window, cx));
-        }
         self.ai_probe_gen = self.ai_probe_gen.wrapping_add(1);
         self.ai_probe_state = AiProbeUiState::Idle;
         self.persist_config_change(
@@ -143,17 +127,7 @@ impl SlingLauncher {
         cx.notify();
     }
 
-    pub fn select_probed_model(
-        &mut self,
-        model_id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(modal) = &self.settings_modal {
-            modal
-                .ai_model_input
-                .update(cx, |i, cx| i.set_value(model_id.clone(), window, cx));
-        }
+    pub(crate) fn select_probed_model_value(&mut self, model_id: String, cx: &mut Context<Self>) {
         let cloned = model_id.clone();
         self.persist_config_change(|cfg| cfg.ai.model = cloned, cx);
         let msg = match self.lang {
@@ -174,46 +148,69 @@ impl SlingLauncher {
         cx.notify();
     }
 
+    fn flush_ai_endpoint_values(
+        &mut self,
+        base_url: String,
+        model: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.persist_config_change(
+            |cfg| {
+                if !base_url.is_empty() {
+                    cfg.ai.base_url = base_url;
+                }
+                cfg.ai.model = model;
+            },
+            cx,
+        );
+    }
+
     /// Probes `{base_url}/models` off the UI thread, populating discovered models and latency.
-    pub fn probe_ai_endpoint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Returns `true` if the probe was accepted (so callers only clear newly typed keys on accept).
+    pub(crate) fn probe_ai_endpoint_values(
+        &mut self,
+        base_url: String,
+        model: String,
+        pending_key: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if matches!(self.ai_probe_state, AiProbeUiState::Probing) {
-            return;
+            return false;
         }
-        let pending_key = self.capture_ai_inputs_and_flush_config(window, cx);
+        self.flush_ai_endpoint_values(base_url, model, cx);
         let Some(http) = self.callbacks.ai_http_client.clone() else {
             self.ai_probe_state =
                 AiProbeUiState::Failed(strings(self.lang).toast_ai_no_http.into());
             cx.notify();
-            return;
+            return false;
         };
 
         let cfg = self.engine.config();
-        let base_url = cfg.ai.base_url;
+        let eff_url = cfg.ai.base_url;
         let local_only = cfg.ai.local_only;
         let engine = Arc::clone(&self.engine);
         let save_key = Arc::clone(&self.callbacks.save_ai_key);
         let load_key = Arc::clone(&self.callbacks.load_ai_key);
         self.ai_probe_gen = self.ai_probe_gen.wrapping_add(1);
         let probe_gen = self.ai_probe_gen;
-        let (secret_ticket, secret_gate) = self.ai_secret_queue.issue();
+        let (secret_ticket, secret_slot) = self.ai_secret_queue.issue();
         self.ai_probe_state = AiProbeUiState::Probing;
         cx.notify();
 
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let (saved_new_key, outcome) = cx
                 .background_executor()
                 .spawn(async move {
-                    match resolve_effective_key(
-                        &secret_gate,
-                        secret_ticket,
-                        save_key.as_ref(),
-                        load_key.as_ref(),
-                        pending_key,
-                    ) {
+                    match secret_slot
+                        .run(|| {
+                            resolve_effective_key(save_key.as_ref(), load_key.as_ref(), pending_key)
+                        })
+                        .await
+                    {
                         Ok((saved, key)) => (
                             saved,
                             engine.probe_ai_endpoint(
-                                &base_url,
+                                &eff_url,
                                 local_only,
                                 http.as_ref(),
                                 key.as_deref(),
@@ -224,10 +221,10 @@ impl SlingLauncher {
                 })
                 .await;
 
-            let _ = this.update_in(cx, |view, window, cx| {
+            let _ = this.update(cx, |view, cx| {
                 if saved_new_key && view.ai_secret_queue.try_apply(secret_ticket) {
                     view.has_ai_key = true;
-                    view.sync_ai_key_placeholder(window, cx);
+                    view.sync_ai_key_placeholder_in_settings(cx);
                 }
                 if view.ai_probe_gen != probe_gen {
                     cx.notify();
@@ -243,11 +240,7 @@ impl SlingLauncher {
                                 .any(|m| m.id.eq_ignore_ascii_case(&cur_model));
                             if cur_model.trim().is_empty() || !listed {
                                 let picked = first.id.clone();
-                                if let Some(modal) = &view.settings_modal {
-                                    modal.ai_model_input.update(cx, |i, cx| {
-                                        i.set_value(picked.clone(), window, cx)
-                                    });
-                                }
+                                view.sync_ai_model_in_settings(picked.clone(), cx);
                                 view.persist_config_change(|c| c.ai.model = picked, cx);
                             }
                         }
@@ -262,63 +255,38 @@ impl SlingLauncher {
             });
         })
         .detach();
-    }
-
-    fn capture_ai_inputs_and_flush_config(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<String> {
-        let modal = self.settings_modal.as_ref()?;
-        let base_url = modal.ai_base_url_input.read(cx).value().trim().to_string();
-        let model = modal.ai_model_input.read(cx).value().trim().to_string();
-        let raw_key = modal.ai_api_key_input.read(cx).value().trim().to_string();
-        if !raw_key.is_empty() {
-            modal
-                .ai_api_key_input
-                .update(cx, |i, cx| i.set_value("", window, cx));
-        }
-
-        self.persist_config_change(
-            |cfg| {
-                if !base_url.is_empty() {
-                    cfg.ai.base_url = base_url;
-                }
-                cfg.ai.model = model;
-            },
-            cx,
-        );
-
-        (!raw_key.is_empty()).then_some(raw_key)
+        true
     }
 
     /// Saves AI Base URL, Model, and optional API key (encrypted via DPAPI off UI thread).
-    pub fn save_ai_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_modal.is_none() {
-            return;
-        }
+    pub(crate) fn save_ai_settings_values(
+        &mut self,
+        base_url: String,
+        model: String,
+        pending_key: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.ai_probe_gen = self.ai_probe_gen.wrapping_add(1);
         self.ai_probe_state = AiProbeUiState::Idle;
-        let Some(raw_key) = self.capture_ai_inputs_and_flush_config(window, cx) else {
+        self.flush_ai_endpoint_values(base_url, model, cx);
+        let Some(raw_key) = pending_key else {
             self.status_toast = Some((strings(self.lang).toast_ai_saved.into(), true));
             cx.notify();
             return;
         };
 
         let save_key = Arc::clone(&self.callbacks.save_ai_key);
-        let (secret_ticket, secret_gate) = self.ai_secret_queue.issue();
-        cx.spawn_in(window, async move |this, cx| {
+        let (secret_ticket, secret_slot) = self.ai_secret_queue.issue();
+        cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move {
-                    with_secret_ticket(&secret_gate, secret_ticket, || (save_key)(&raw_key))
-                })
+                .spawn(async move { secret_slot.run(|| (save_key)(&raw_key)).await })
                 .await;
-            let _ = this.update_in(cx, |view, window, cx| match res {
+            let _ = this.update(cx, |view, cx| match res {
                 Ok(()) => {
                     if view.ai_secret_queue.try_apply(secret_ticket) {
                         view.has_ai_key = true;
-                        view.sync_ai_key_placeholder(window, cx);
+                        view.sync_ai_key_placeholder_in_settings(cx);
                     }
                     view.status_toast =
                         Some((strings(view.lang).toast_ai_saved_with_key.into(), true));
@@ -337,23 +305,21 @@ impl SlingLauncher {
         .detach();
     }
 
-    pub fn clear_ai_api_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn clear_ai_api_key_async(&mut self, cx: &mut Context<Self>) {
         self.ai_probe_gen = self.ai_probe_gen.wrapping_add(1);
         self.ai_probe_state = AiProbeUiState::Idle;
         let save_key = Arc::clone(&self.callbacks.save_ai_key);
-        let (secret_ticket, secret_gate) = self.ai_secret_queue.issue();
-        cx.spawn_in(window, async move |this, cx| {
-            let res =
-                cx.background_executor()
-                    .spawn(async move {
-                        with_secret_ticket(&secret_gate, secret_ticket, || (save_key)(""))
-                    })
-                    .await;
-            let _ = this.update_in(cx, |view, window, cx| match res {
+        let (secret_ticket, secret_slot) = self.ai_secret_queue.issue();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { secret_slot.run(|| (save_key)("")).await })
+                .await;
+            let _ = this.update(cx, |view, cx| match res {
                 Ok(()) => {
                     if view.ai_secret_queue.try_apply(secret_ticket) {
                         view.has_ai_key = false;
-                        view.sync_ai_key_placeholder(window, cx);
+                        view.sync_ai_key_placeholder_in_settings(cx);
                     }
                     view.status_toast =
                         Some((strings(view.lang).toast_ai_key_cleared.into(), true));
@@ -376,21 +342,34 @@ impl SlingLauncher {
         self.trigger_ai_enrichment_scoped(AiEnrichScope::IncludeLowConfidence, window, cx);
     }
 
-    /// Triggers privacy-sanitized AI classification & summary enrichment off the UI thread.
     pub fn trigger_ai_enrichment_scoped(
         &mut self,
         scope: AiEnrichScope,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let cfg = self.engine.config().ai;
+        let _ = self.trigger_ai_enrichment_values(scope, cfg.base_url, cfg.model, None, cx);
+    }
+
+    /// Triggers privacy-sanitized AI classification & summary enrichment off the UI thread.
+    /// Returns `true` if the run was accepted (callers clear newly typed API key only on accept).
+    pub(crate) fn trigger_ai_enrichment_values(
+        &mut self,
+        scope: AiEnrichScope,
+        base_url: String,
+        model: String,
+        pending_key: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.ai_running {
-            return;
+            return false;
         }
-        let pending_key = self.capture_ai_inputs_and_flush_config(window, cx);
+        self.flush_ai_endpoint_values(base_url, model, cx);
         let Some(http) = self.callbacks.ai_http_client.clone() else {
             self.status_toast = Some((strings(self.lang).toast_ai_no_http.into(), false));
             cx.notify();
-            return;
+            return false;
         };
 
         self.ai_running = true;
@@ -400,18 +379,17 @@ impl SlingLauncher {
         let engine = Arc::clone(&self.engine);
         let save_key = Arc::clone(&self.callbacks.save_ai_key);
         let load_key = Arc::clone(&self.callbacks.load_ai_key);
-        let (secret_ticket, secret_gate) = self.ai_secret_queue.issue();
-        cx.spawn_in(window, async move |this, cx| {
+        let (secret_ticket, secret_slot) = self.ai_secret_queue.issue();
+        cx.spawn(async move |this, cx| {
             let (saved_new_key, outcome) = cx
                 .background_executor()
                 .spawn(async move {
-                    match resolve_effective_key(
-                        &secret_gate,
-                        secret_ticket,
-                        save_key.as_ref(),
-                        load_key.as_ref(),
-                        pending_key,
-                    ) {
+                    match secret_slot
+                        .run(|| {
+                            resolve_effective_key(save_key.as_ref(), load_key.as_ref(), pending_key)
+                        })
+                        .await
+                    {
                         Ok((saved, key)) => (
                             saved,
                             engine.enrich_with_ai_scoped(scope, http.as_ref(), key.as_deref()),
@@ -420,11 +398,11 @@ impl SlingLauncher {
                     }
                 })
                 .await;
-            let _ = this.update_in(cx, |view, window, cx| {
+            let _ = this.update(cx, |view, cx| {
                 view.ai_running = false;
                 if saved_new_key && view.ai_secret_queue.try_apply(secret_ticket) {
                     view.has_ai_key = true;
-                    view.sync_ai_key_placeholder(window, cx);
+                    view.sync_ai_key_placeholder_in_settings(cx);
                 }
                 match outcome {
                     Ok((report, snap)) => {
@@ -439,5 +417,6 @@ impl SlingLauncher {
             });
         })
         .detach();
+        true
     }
 }

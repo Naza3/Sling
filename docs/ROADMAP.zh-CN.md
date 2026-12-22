@@ -122,7 +122,10 @@
 - [x] **M6.10 — 全屏沉浸启动台（覆盖任务栏）与可配置默认启动形态**：
   - **三形态默认启动与多屏贴边定位（`sling-core` / `sling-win`）**：在 `LauncherLayoutMode` 新增 `Fullscreen`（`全屏启动台`），与 `悬浮详情` / `悬浮极简` 并列可自由设为默认启动态；拆分 `sling-win::window_ctrl::placement` 实现覆盖任务栏的 `rcMonitor` 全屏精准贴边定位（`DWMWCP_DONOTROUND` 去圆角、实时客户区边框补偿、跨 DPI 二次校验、资源管理器/卸载弹窗置顶避让）及隐藏自动回缩（`shrink_hidden_to_floating`），确保后台常驻不占用 2K/4K 全屏 Swapchain 显存。
   - **高定毛玻璃画廊与全屏 Spotlight 扩展（`sling-ui::launchpad_view/{mod,header,card}.rs`、`fullscreen_ops.rs`）**：打造覆盖全屏的 macOS Launchpad × Linear 沉浸画布，配备顶部对称来源/工具胶囊、居中悬浮搜索胶囊、水平毛玻璃分类条、自适应 `164×118` 方圆图标光环卡片（图标 + 名称 + AI 一句话功能简介）、完整 `↑↓←→` 二维方向键导航、`F11` 一键实时切换浮窗/全屏、点击空白处即刻隐藏、`Ctrl+I` 可选悬浮检视抽屉以及居中毛玻璃 Spotlight 面板（全屏下无缝支持计算器/网页搜索/扩展 Provider/Everything 文件秒搜）。
+- [x] **M6.11 — 独立可调大小设置窗口（记忆尺寸与位置）、7 分区左侧栏与分类手动排序/原地编辑**：
+  - **独立按需原生设置窗口与几何记忆（`sling-core` / `sling-win` / `sling-ui` / `apps/sling`）**：将原有主浮窗内嵌设置弹窗重构为按需创建、自由缩放/拖动/最小化的独立原生 GPUI 窗口（`SlingSettingsWindow`，默认 `860×620`，最小 `680×500`），打开时自动隐藏主浮窗、重复打开单实例聚焦复切标签、主题/缩放/字号/材质跨窗口实时同步、关闭即彻底销毁零常驻显存，并通过 `SettingsWindowBounds` 与 `sling-win::window_ctrl::settings_placement` 持久化物理屏幕位置、大小及最大化状态（多屏拔出自动居中防丢失）。
+  - **7 分区工作台与分类排序/编辑体验**：重构设置为 7 个清晰专题页（`常规`、`外观` 含实时预览卡片、`来源`、`分类与排序`、`扩展`、`AI`、`关于`），新增 GPUI 原生拖拽手柄排序（`GripVertical`）、`↑`/`↓` 顺序微调、每分组应用数实时徽章以及原地修改名称与 AI 范围提示（`SlingEngine::reorder_category` / `update_category`、`CategoryDef::validate_update`，保持稳定 `id` 与手动分类零丢失）；同步将 `AiSecretQueue` 升级为无阻塞纯异步协作 `Future` FIFO 队列。
 
 ### Milestone 6 自动化验收汇总
 - `pwsh -File scripts/check-guardrails.ps1`：**ALL SLING GUARDRAILS PASSED**（**0 条模块化软告警**、Workspace DAG、全 `unsafe` 隔离于 `sling-win` 且启用 `undocumented_unsafe_blocks = "deny"`、`cargo fmt`、`clippy -D warnings` 全绿）。
-- `cargo test --workspace`：**214 项全通过 / 0 失败**（`app` 1、`core` 33、`portable` 21、`search` 14、`win` 58、`engine` 46、`ui` 10 单元 + 31 无头 GPUI 集成测试）。
+- `cargo test --workspace`：**221 项全通过 / 0 失败**（`app` 1、`core` 35、`portable` 21、`search` 14、`win` 60、`engine` 46、`ui` 11 单元 + 33 无头 GPUI 集成测试）。

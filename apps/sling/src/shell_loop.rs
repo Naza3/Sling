@@ -27,7 +27,6 @@ pub(crate) fn initial_logical_size(cfg: &SlingConfig) -> (f32, f32, f32) {
 pub(crate) enum RevealIntent {
     Default,
     ToggleGrid,
-    OpenSettings,
 }
 
 /// Coalesces shell commands queued by early hotkey registration before the window finished
@@ -92,7 +91,12 @@ pub(crate) async fn run_shell_command_loop(
             ShellCommand::ToggleWindow => {
                 if let Some(hwnd) = native {
                     if hwnd.is_visible() {
-                        if engine.config().residency_mode == ResidencyMode::OnDemand {
+                        let settings_open = weak_view
+                            .read_with(cx, |view, _| view.is_settings_open())
+                            .unwrap_or(false);
+                        if engine.config().residency_mode == ResidencyMode::OnDemand
+                            && !settings_open
+                        {
                             let eng = Arc::clone(&engine);
                             cx.background_executor()
                                 .spawn(async move {
@@ -156,19 +160,14 @@ pub(crate) async fn run_shell_command_loop(
                 }
             }
             ShellCommand::OpenSettings => {
-                if let Some(hwnd) = native {
-                    idle_trim.cancel();
-                    let cfg = engine.config();
-                    show_launcher_window(
-                        hwnd,
-                        &hwnd_is_fullscreen,
-                        &cfg,
-                        RevealIntent::OpenSettings,
-                        window_handle,
-                        &weak_view,
-                        cx,
-                    );
-                }
+                idle_trim.cancel();
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    if let Some(view) = weak_view.upgrade() {
+                        view.update(cx, |launcher, cx| {
+                            launcher.open_settings(window, cx);
+                        });
+                    }
+                });
             }
             ShellCommand::Rescan => {
                 manual_rescan.store(true, Ordering::SeqCst);
@@ -227,9 +226,6 @@ pub(crate) fn show_launcher_window(
                         } else {
                             launcher.enter_grid_mode(window, cx);
                         }
-                    }
-                    RevealIntent::OpenSettings => {
-                        launcher.open_settings(window, cx);
                     }
                 }
                 want_fullscreen = launcher.is_fullscreen();

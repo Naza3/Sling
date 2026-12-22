@@ -1,14 +1,13 @@
 use std::sync::Arc;
 
-use gpui_kit::{Context, Window};
-use sling_core::{AppId, UiLanguage, WebShortcutError, validate_web_shortcut};
+use gpui_kit::Context;
+use sling_core::{UiLanguage, WebShortcutError, validate_web_shortcut};
 
 use super::SlingLauncher;
 use crate::{
     actions_popover::render_actions_popover,
     editor_modal::render_metadata_editor,
     model::{ActionEntry, UiItem},
-    settings_modal::{SettingsModalProps, SettingsModalState, render_settings_modal},
     theme::Palette,
 };
 
@@ -68,53 +67,6 @@ impl SlingLauncher {
         )
     }
 
-    pub(super) fn render_settings_overlay(
-        &self,
-        modal: &SettingsModalState,
-        p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> impl gpui_kit::IntoElement + use<> {
-        let cfg = self.engine.config();
-        let paths = self.engine.paths();
-        let storage_root = paths.root_dir.display().to_string();
-        let log_file_path = paths.log_file().display().to_string();
-        let hidden_items: Vec<(AppId, String)> = self
-            .items
-            .iter()
-            .filter(|i| i.hidden)
-            .map(|i| (i.id.clone(), i.name.to_string()))
-            .collect();
-        let props = SettingsModalProps {
-            config: &cfg,
-            storage_mode: paths.mode,
-            storage_root: &storage_root,
-            log_file_path: &log_file_path,
-            indexed_count: self.items.len(),
-            is_scanning: self.is_scanning,
-            hidden_items: &hidden_items,
-            dedup_merges: &self.snapshot.dedup_merges,
-            autostart_on: self.autostart_enabled,
-            dark_mode: self.dark_mode,
-            ui_scale_percent: self.ui_scale_percent,
-            font_size_px: self.font_size_px,
-            always_on_top: self.always_on_top,
-            backdrop: self.backdrop,
-            window_opacity_percent: self.window_opacity_percent,
-            residency_mode: self.residency_mode,
-            layout_mode: self.layout_mode,
-            deduplication_policy: self.deduplication_policy,
-            language_pref: self.language_pref,
-            lang: self.lang,
-            current_hotkey: &self.current_hotkey,
-            has_ai_key: self.has_ai_key,
-            ai_running: self.ai_running,
-            ai_probe_state: &self.ai_probe_state,
-            update_state: &self.update_state,
-            has_update_badge: self.update_state.resolved_available(&cfg.update).is_some(),
-        };
-        render_settings_modal(modal, &self.modal_focus_handle, &props, p, cx)
-    }
-
     pub fn toggle_everything_enabled(&mut self, cx: &mut Context<Self>) {
         let next = !self.engine.config().everything.enabled;
         self.persist_config_change(|cfg| cfg.everything.enabled = next, cx);
@@ -130,16 +82,11 @@ impl SlingLauncher {
         cx.notify();
     }
 
-    pub fn save_everything_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(modal) = &self.settings_modal else {
-            return;
-        };
-        let raw = modal
-            .everything_prefix_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_ascii_lowercase();
+    pub(crate) fn save_everything_prefix_value(
+        &mut self,
+        raw: String,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
         if raw.is_empty()
             || raw.len() > 16
             || !raw.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -152,7 +99,7 @@ impl SlingLauncher {
             };
             self.status_toast = Some((msg.into(), false));
             cx.notify();
-            return;
+            return None;
         }
         let collides_web = self
             .engine
@@ -160,9 +107,6 @@ impl SlingLauncher {
             .web_shortcuts
             .iter()
             .any(|s| s.enabled && s.keyword.eq_ignore_ascii_case(&raw));
-        modal
-            .everything_prefix_input
-            .update(cx, |i, cx| i.set_value(raw.clone(), window, cx));
         let saved = raw.clone();
         self.persist_config_change(|cfg| cfg.everything.prefix = saved, cx);
         let q = self.query(cx);
@@ -179,6 +123,7 @@ impl SlingLauncher {
         };
         self.status_toast = Some((msg.into(), true));
         cx.notify();
+        Some(raw)
     }
 
     pub fn toggle_web_shortcuts_enabled(&mut self, cx: &mut Context<Self>) {
@@ -194,16 +139,15 @@ impl SlingLauncher {
         cx.notify();
     }
 
-    pub fn add_web_shortcut_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(modal) = &self.settings_modal else {
-            return;
-        };
-        let kw = modal.web_keyword_input.read(cx).value().to_string();
-        let name = modal.web_name_input.read(cx).value().to_string();
-        let url = modal.web_url_input.read(cx).value().to_string();
-
+    pub(crate) fn add_web_shortcut_values(
+        &mut self,
+        kw: String,
+        name: String,
+        url: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if kw.trim().is_empty() && url.trim().is_empty() {
-            return;
+            return false;
         }
         let shortcut = match validate_web_shortcut(&kw, &name, &url) {
             Ok(s) => s,
@@ -224,22 +168,12 @@ impl SlingLauncher {
                 };
                 self.status_toast = Some((msg.into(), false));
                 cx.notify();
-                return;
+                return false;
             }
         };
         let ev_cfg = self.engine.config().everything;
         let collides_ev =
             ev_cfg.enabled && ev_cfg.prefix.trim().eq_ignore_ascii_case(&shortcut.keyword);
-
-        modal
-            .web_keyword_input
-            .update(cx, |i, cx| i.set_value("", window, cx));
-        modal
-            .web_name_input
-            .update(cx, |i, cx| i.set_value("", window, cx));
-        modal
-            .web_url_input
-            .update(cx, |i, cx| i.set_value("", window, cx));
 
         let engine = Arc::clone(&self.engine);
         let label = format!("{} ({})", shortcut.name, shortcut.keyword);
@@ -274,6 +208,7 @@ impl SlingLauncher {
             });
         })
         .detach();
+        true
     }
 
     pub fn toggle_web_shortcut_by_keyword(&mut self, keyword: &str, cx: &mut Context<Self>) {

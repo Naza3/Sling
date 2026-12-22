@@ -52,6 +52,19 @@ pub fn gpui_backdrop(style: BackdropStyle) -> WindowBackgroundAppearance {
     }
 }
 
+/// Resolves the effective backdrop material for the standalone resizable Settings window
+/// (matching `sling-win::window_ctrl::backdrop::effective_frame_preserving_backdrop`): Win11
+/// 22H2+ supports native DWM `Acrylic`/`Mica`/`MicaAlt`/`Solid`, while Win10 and classic `Blur`
+/// render strictly opaque (`BackdropStyle::Solid`) so the DirectComposition swapchain never
+/// composites unblurred translucent pixels over background windows.
+pub fn effective_settings_backdrop(style: BackdropStyle, glass_supported: bool) -> BackdropStyle {
+    if !glass_supported || style == BackdropStyle::Blur {
+        BackdropStyle::Solid
+    } else {
+        style
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct BadgeColors {
     pub bg: Hsla,
@@ -439,6 +452,43 @@ mod tests {
         assert_eq!(
             gpui_backdrop(BackdropStyle::Solid),
             WindowBackgroundAppearance::Opaque
+        );
+    }
+
+    #[test]
+    fn settings_backdrop_falls_back_to_opaque_solid_on_win10_and_blur() {
+        for style in BackdropStyle::ALL {
+            let eff_win10 = effective_settings_backdrop(style, false);
+            assert_eq!(eff_win10, BackdropStyle::Solid);
+            assert_eq!(gpui_backdrop(eff_win10), WindowBackgroundAppearance::Opaque);
+            for dark in [false, true] {
+                let p = Palette::for_appearance(dark, eff_win10, 0.15);
+                assert_eq!(
+                    p.shell_bg.a, 1.0,
+                    "Win10 Settings shell must stay fully opaque (dark={dark}, style={style:?})"
+                );
+            }
+        }
+
+        let eff_blur_win11 = effective_settings_backdrop(BackdropStyle::Blur, true);
+        assert_eq!(eff_blur_win11, BackdropStyle::Solid);
+        assert_eq!(
+            gpui_backdrop(eff_blur_win11),
+            WindowBackgroundAppearance::Opaque
+        );
+        assert_eq!(
+            Palette::for_appearance(false, eff_blur_win11, 0.15)
+                .shell_bg
+                .a,
+            1.0
+        );
+        assert_eq!(
+            effective_settings_backdrop(BackdropStyle::Acrylic, true),
+            BackdropStyle::Acrylic
+        );
+        assert_eq!(
+            gpui_backdrop(effective_settings_backdrop(BackdropStyle::Mica, true)),
+            WindowBackgroundAppearance::MicaBackdrop
         );
     }
 }

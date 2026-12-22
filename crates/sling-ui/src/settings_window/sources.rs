@@ -10,39 +10,57 @@ use sling_core::{AppId, DeduplicationPolicy, SlingConfig, UiLanguage};
 use sling_engine::DedupMergeRecord;
 
 use super::{
-    SettingsModalState,
-    appearance::{option_chip, section_heading},
+    SlingSettingsWindow,
+    appearance::{option_chip, section_card, section_heading},
 };
 use crate::{
     i18n::strings,
-    launcher::SlingLauncher,
     theme::{Palette, s},
 };
 
-pub(super) fn render_portable_roots_section(
-    state: &SettingsModalState,
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_sources_section(
+    view: &SlingSettingsWindow,
+    config: &SlingConfig,
+    policy: DeduplicationPolicy,
+    dedup_merges: &[DedupMergeRecord],
+    hidden_items: &[(AppId, String)],
+    is_scanning: bool,
+    lang: UiLanguage,
+    p: &Palette,
+    cx: &mut Context<SlingSettingsWindow>,
+) -> impl IntoElement + use<> {
+    v_flex()
+        .gap(s(12.0))
+        .child(render_portable_roots_card(view, config, lang, p, cx))
+        .child(render_dedup_card(
+            policy,
+            dedup_merges,
+            is_scanning,
+            lang,
+            p,
+            cx,
+        ))
+        .child(render_hidden_items_card(hidden_items, lang, p, cx))
+}
+
+fn render_portable_roots_card(
+    view: &SlingSettingsWindow,
     config: &SlingConfig,
     lang: UiLanguage,
     p: &Palette,
-    cx: &mut Context<SlingLauncher>,
+    cx: &mut Context<SlingSettingsWindow>,
 ) -> impl IntoElement {
     let t = strings(lang);
-    v_flex()
-        .gap(s(7.0))
-        .child(
-            div()
-                .text_size(s(11.0))
-                .font_semibold()
-                .text_color(p.text_secondary)
-                .child(t.roots_heading),
-        )
+    section_card(p)
+        .child(section_heading(t.roots_heading, p))
         .when(config.portable_roots.is_empty(), |this| {
             this.child(
                 div()
                     .px(s(10.0))
                     .py(s(8.0))
                     .rounded(s(7.0))
-                    .bg(p.card_bg)
+                    .bg(p.kbd_bg)
                     .border_1()
                     .border_color(p.card_border)
                     .text_size(s(11.0))
@@ -56,10 +74,10 @@ pub(super) fn render_portable_roots_section(
             let enabled = root.enabled;
             h_flex()
                 .id(SharedString::from(format!("root-{}", root.root_id)))
-                .px(s(9.0))
-                .py(s(6.0))
-                .rounded(s(7.0))
-                .bg(p.card_bg)
+                .px(s(10.0))
+                .py(s(7.0))
+                .rounded(s(7.5))
+                .bg(p.kbd_bg)
                 .border_1()
                 .border_color(p.card_border)
                 .items_center()
@@ -96,14 +114,15 @@ pub(super) fn render_portable_roots_section(
                 )
                 .child(
                     h_flex()
-                        .gap(s(4.0))
+                        .flex_none()
+                        .gap(s(5.0))
                         .child(
                             div()
                                 .id(SharedString::from(format!("tog-{}", root.root_id)))
-                                .px(s(7.0))
-                                .py(s(2.5))
-                                .rounded(s(5.0))
-                                .bg(p.kbd_bg)
+                                .px(s(8.0))
+                                .py(s(3.0))
+                                .rounded(s(5.5))
+                                .bg(p.card_bg)
                                 .border_1()
                                 .border_color(p.kbd_border)
                                 .cursor_pointer()
@@ -124,8 +143,8 @@ pub(super) fn render_portable_roots_section(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .size(s(22.0))
-                                .rounded(s(5.0))
+                                .size(s(24.0))
+                                .rounded(s(5.5))
                                 .cursor_pointer()
                                 .hover(|st| st.bg(p.row_hover_bg))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -133,7 +152,7 @@ pub(super) fn render_portable_roots_section(
                                 }))
                                 .child(
                                     Icon::new(IconName::Trash)
-                                        .size(s(12.0))
+                                        .size(s(12.5))
                                         .text_color(p.danger),
                                 ),
                         ),
@@ -141,19 +160,23 @@ pub(super) fn render_portable_roots_section(
         }))
         .child(
             h_flex()
+                .flex_wrap()
                 .gap(s(6.0))
                 .items_center()
                 .child(
                     div()
+                        .id("sources-root-path-box")
+                        .test_support()
                         .flex_1()
+                        .min_w(s(150.0))
                         .px(s(8.0))
-                        .py(s(3.5))
+                        .py(s(4.0))
                         .rounded(s(7.0))
-                        .bg(p.card_bg)
+                        .bg(p.kbd_bg)
                         .border_1()
                         .border_color(p.card_border)
                         .child(
-                            Input::new(&state.root_path_input)
+                            Input::new(&view.root_path_input)
                                 .appearance(false)
                                 .bordered(false)
                                 .focus_bordered(false)
@@ -163,15 +186,18 @@ pub(super) fn render_portable_roots_section(
                 )
                 .child(
                     div()
-                        .w(s(110.0))
+                        .id("sources-root-label-box")
+                        .test_support()
+                        .flex_1()
+                        .min_w(s(96.0))
                         .px(s(8.0))
-                        .py(s(3.5))
+                        .py(s(4.0))
                         .rounded(s(7.0))
-                        .bg(p.card_bg)
+                        .bg(p.kbd_bg)
                         .border_1()
                         .border_color(p.card_border)
                         .child(
-                            Input::new(&state.root_label_input)
+                            Input::new(&view.root_label_input)
                                 .appearance(false)
                                 .bordered(false)
                                 .focus_bordered(false)
@@ -183,8 +209,10 @@ pub(super) fn render_portable_roots_section(
                     h_flex()
                         .id("settings-add-root")
                         .test_support()
-                        .h(s(28.0))
-                        .px(s(10.0))
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .h(s(30.0))
+                        .px(s(11.0))
                         .gap(s(4.0))
                         .items_center()
                         .rounded(s(7.0))
@@ -210,13 +238,13 @@ pub(super) fn render_portable_roots_section(
         )
 }
 
-pub(super) fn render_deduplication_section(
+fn render_dedup_card(
     policy: DeduplicationPolicy,
     dedup_merges: &[DedupMergeRecord],
     is_scanning: bool,
     lang: UiLanguage,
     p: &Palette,
-    cx: &mut Context<SlingLauncher>,
+    cx: &mut Context<SlingSettingsWindow>,
 ) -> impl IntoElement {
     let t = strings(lang);
     let hint = match policy {
@@ -228,13 +256,12 @@ pub(super) fn render_deduplication_section(
         UiLanguage::ZhCn => format!("本次扫描跨来源合并明细 ({} 项)", dedup_merges.len()),
         UiLanguage::EnUs => format!("Merged Duplicates in Latest Scan ({})", dedup_merges.len()),
     };
-    v_flex()
-        .gap(s(5.0))
+    section_card(p)
         .child(section_heading(t.app_dedup_heading, p))
         .child(
             h_flex()
                 .flex_wrap()
-                .gap(s(5.0))
+                .gap(s(6.0))
                 .children(DeduplicationPolicy::ALL.into_iter().map(|opt| {
                     let active = policy == opt;
                     option_chip(
@@ -251,17 +278,18 @@ pub(super) fn render_deduplication_section(
         .child(
             div()
                 .text_size(s(10.0))
+                .line_height(s(14.5))
                 .text_color(p.text_muted)
                 .child(hint),
         )
         .child(
             v_flex()
                 .mt(s(2.0))
-                .px(s(8.0))
-                .py(s(6.0))
+                .px(s(9.0))
+                .py(s(7.0))
                 .gap(s(4.0))
-                .rounded(s(7.0))
-                .bg(p.card_bg)
+                .rounded(s(7.5))
+                .bg(p.kbd_bg)
                 .border_1()
                 .border_color(p.card_border)
                 .child(
@@ -285,7 +313,7 @@ pub(super) fn render_deduplication_section(
                         v_flex()
                             .id("settings-dedup-merges")
                             .test_support()
-                            .max_h(s(76.0))
+                            .max_h(s(110.0))
                             .overflow_y_scroll()
                             .gap(s(3.0))
                             .children(dedup_merges.iter().enumerate().map(|(ix, rec)| {
@@ -308,34 +336,19 @@ pub(super) fn render_deduplication_section(
         )
 }
 
-fn dedup_dom_id(policy: DeduplicationPolicy) -> &'static str {
-    match policy {
-        DeduplicationPolicy::PortableFirst => "dedup-portable-first",
-        DeduplicationPolicy::InstalledFirst => "dedup-installed-first",
-        DeduplicationPolicy::ExactPathOnly => "dedup-exact-path",
-    }
-}
-
-pub(super) fn render_hidden_items_section(
+fn render_hidden_items_card(
     hidden_items: &[(AppId, String)],
     lang: UiLanguage,
     p: &Palette,
-    cx: &mut Context<SlingLauncher>,
+    cx: &mut Context<SlingSettingsWindow>,
 ) -> impl IntoElement {
     let t = strings(lang);
     let heading = match lang {
         UiLanguage::ZhCn => format!("已隐藏黑名单 ({} 项)", hidden_items.len()),
         UiLanguage::EnUs => format!("Hidden Apps ({})", hidden_items.len()),
     };
-    v_flex()
-        .gap(s(6.0))
-        .child(
-            div()
-                .text_size(s(11.0))
-                .font_semibold()
-                .text_color(p.text_secondary)
-                .child(heading),
-        )
+    section_card(p)
+        .child(section_heading(heading, p))
         .when(hidden_items.is_empty(), |this| {
             this.child(
                 div()
@@ -348,7 +361,7 @@ pub(super) fn render_hidden_items_section(
             this.child(
                 div()
                     .id("settings-hidden-list")
-                    .max_h(s(88.0))
+                    .max_h(s(120.0))
                     .overflow_y_scroll()
                     .child(
                         h_flex()
@@ -359,11 +372,11 @@ pub(super) fn render_hidden_items_section(
                                 let name_clone = name.clone();
                                 h_flex()
                                     .id(SharedString::from(format!("unhide-{}", app_id.as_str())))
-                                    .px(s(8.0))
-                                    .py(s(3.0))
+                                    .px(s(8.5))
+                                    .py(s(3.5))
                                     .gap(s(5.0))
-                                    .rounded(s(6.0))
-                                    .bg(p.card_bg)
+                                    .rounded(s(6.5))
+                                    .bg(p.kbd_bg)
                                     .border_1()
                                     .border_color(p.card_border)
                                     .items_center()
@@ -391,4 +404,12 @@ pub(super) fn render_hidden_items_section(
                     ),
             )
         })
+}
+
+fn dedup_dom_id(policy: DeduplicationPolicy) -> &'static str {
+    match policy {
+        DeduplicationPolicy::PortableFirst => "dedup-portable-first",
+        DeduplicationPolicy::InstalledFirst => "dedup-installed-first",
+        DeduplicationPolicy::ExactPathOnly => "dedup-exact-path",
+    }
 }

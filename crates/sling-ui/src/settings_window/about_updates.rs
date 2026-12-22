@@ -11,25 +11,21 @@ use sling_core::{
     GITHUB_RELEASES_PAGE_URL, StorageMode, UiLanguage, UpdateConfig, format_utc_timestamp,
 };
 
-use super::about::diag_action_btn;
+use super::{SlingSettingsWindow, about::diag_action_btn};
 use crate::{
     i18n::strings,
-    launcher::{
-        SlingLauncher, UpdateCheckStatus, UpdateInstallState, UpdateUiState, format_update_error,
-    },
+    launcher::{UpdateCheckStatus, UpdateInstallState, UpdateUiState, format_update_error},
     theme::{Palette, s},
     widgets::flag_chip,
 };
 
-/// Renders the highlighted "New version available / Ready to install" banner right under the
-/// About header when an unskipped update (or explicit manual check result) is available.
 pub(super) fn render_update_banner_if_available(
     storage_mode: StorageMode,
     update_cfg: &UpdateConfig,
     update_state: &UpdateUiState,
     lang: UiLanguage,
     p: &Palette,
-    cx: &mut Context<SlingLauncher>,
+    cx: &mut Context<SlingSettingsWindow>,
 ) -> Option<impl IntoElement + use<>> {
     let info = update_state.resolved_available(update_cfg)?;
     let t = strings(lang);
@@ -187,16 +183,16 @@ pub(super) fn render_update_banner_if_available(
             .id("settings-update-banner")
             .test_support()
             .gap(s(6.0))
-            .p(s(9.0))
-            .rounded(s(8.0))
+            .p(s(12.0))
+            .rounded(s(10.0))
             .bg(p.accent_soft)
             .border_1()
             .border_color(p.accent_border)
             .child(title_row)
             .child(
                 div()
-                    .text_size(s(10.0))
-                    .line_height(s(14.5))
+                    .text_size(s(10.5))
+                    .line_height(s(15.0))
                     .text_color(if is_failed {
                         p.danger
                     } else {
@@ -208,13 +204,12 @@ pub(super) fn render_update_banner_if_available(
     )
 }
 
-/// Renders the compact, non-intrusive Updates control card below the primary diagnostics row.
 pub(super) fn render_updates_card(
     update_cfg: &UpdateConfig,
     update_state: &UpdateUiState,
     lang: UiLanguage,
     p: &Palette,
-    cx: &mut Context<SlingLauncher>,
+    cx: &mut Context<SlingSettingsWindow>,
 ) -> impl IntoElement + use<> {
     let t = strings(lang);
     let is_checking = matches!(update_state.status, UpdateCheckStatus::Checking);
@@ -249,9 +244,9 @@ pub(super) fn render_updates_card(
     v_flex()
         .id("settings-update-card")
         .test_support()
-        .gap(s(6.0))
-        .p(s(9.0))
-        .rounded(s(8.0))
+        .gap(s(8.0))
+        .p(s(12.0))
+        .rounded(s(10.0))
         .bg(p.card_bg)
         .border_1()
         .border_color(p.card_border)
@@ -265,9 +260,9 @@ pub(super) fn render_updates_card(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(s(11.0))
+                        .text_size(s(11.5))
                         .font_semibold()
-                        .text_color(p.text_secondary)
+                        .text_color(p.text_primary)
                         .child(t.about_update_heading),
                 )
                 .child(
@@ -276,13 +271,13 @@ pub(super) fn render_updates_card(
                         .test_support()
                         .flex_none()
                         .whitespace_nowrap()
-                        .px(s(8.0))
-                        .py(s(2.5))
+                        .px(s(8.5))
+                        .py(s(3.0))
                         .rounded(s(6.0))
                         .cursor_pointer()
                         .border_1()
                         .text_size(s(10.0))
-                        .bg(if auto_on { p.accent_soft } else { p.card_bg })
+                        .bg(if auto_on { p.accent_soft } else { p.kbd_bg })
                         .border_color(if auto_on {
                             p.accent_border
                         } else {
@@ -305,15 +300,15 @@ pub(super) fn render_updates_card(
                 .flex_wrap()
                 .justify_between()
                 .items_center()
-                .gap(s(6.0))
+                .gap(s(8.0))
                 .child(
                     div()
                         .id("settings-update-status")
                         .test_support()
                         .flex_1()
                         .min_w_0()
-                        .text_size(s(10.0))
-                        .line_height(s(14.0))
+                        .text_size(s(10.5))
+                        .line_height(s(14.5))
                         .text_color(status_color)
                         .child(status_text),
                 )

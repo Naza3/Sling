@@ -19,6 +19,7 @@ mod metadata_ops;
 mod provider_cards;
 mod query;
 mod render;
+mod roots_ops;
 mod settings_ops;
 mod update_install_ops;
 mod update_ops;
@@ -30,8 +31,8 @@ use std::sync::atomic::AtomicU64;
 use std::time::Instant;
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, Pixels, Point, ScrollHandle,
-    SharedString, Subscription, Window,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Pixels, Point,
+    ScrollHandle, SharedString, Subscription, WeakEntity, Window,
     base::VirtualListScrollHandle,
     component::input::{InputEvent, InputState},
 };
@@ -52,11 +53,12 @@ use self::query::project_items;
 pub(crate) use self::update_ops::{
     UpdateCheckStatus, UpdateInstallState, UpdateUiState, format_update_error,
 };
+pub(crate) use self::window_ops::apply_theme_font_size;
 use crate::{
     editor_modal::MetadataEditorState,
     i18n::{format_root_summary, strings},
     model::{FilterTab, UiItem},
-    settings_modal::SettingsModalState,
+    settings_window::SlingSettingsWindow,
     theme::{BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH, compact_bar_logical_height},
 };
 
@@ -106,7 +108,7 @@ pub struct SlingLauncher {
     actions_anchor: Option<Point<Pixels>>,
     action_idx: usize,
     metadata_editor: Option<MetadataEditorState>,
-    settings_modal: Option<SettingsModalState>,
+    settings_window: Option<(AnyWindowHandle, WeakEntity<SlingSettingsWindow>)>,
     dark_mode: bool,
     ui_scale_percent: u16,
     font_size_px: u8,
@@ -124,6 +126,7 @@ pub struct SlingLauncher {
     last_window_size: (u32, u32),
     resize_gen: Arc<AtomicU64>,
     backdrop_gen: Arc<AtomicU64>,
+    settings_backdrop_gen: Arc<AtomicU64>,
     topmost_gen: Arc<AtomicU64>,
     focus_gen: Arc<AtomicU64>,
     autostart_enabled: bool,
@@ -134,8 +137,6 @@ pub struct SlingLauncher {
     ai_probe_state: AiProbeUiState,
     update_state: UpdateUiState,
     status_toast: Option<(SharedString, bool)>,
-    hotkey_capture_sub: Option<Subscription>,
-    settings_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -200,9 +201,6 @@ impl SlingLauncher {
         });
 
         let modal_focus_handle = cx.focus_handle();
-        let modal_blur_sub = cx.on_blur(&modal_focus_handle, window, |this, _, cx| {
-            this.cancel_hotkey_recording(cx);
-        });
 
         let blur_sub = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -215,15 +213,19 @@ impl SlingLauncher {
                 this.reconcile_focus(window, cx);
                 return;
             }
-            this.cancel_hotkey_recording(cx);
             let blur_suppressed = this.native_dialog_count > 0
                 || this
                     .suppress_blur_until
                     .is_some_and(|until| Instant::now() < until);
-            if this.metadata_editor.is_none() && this.settings_modal.is_none() && !blur_suppressed {
+            if this.metadata_editor.is_none() && !blur_suppressed {
                 this.show_actions = false;
                 this.actions_anchor = None;
-                this.dismiss_or_quit(cx);
+                if this.is_settings_open() {
+                    // Settings window owns the user session; hide Launcher without quitting OnDemand.
+                    this.hide_for_settings(cx);
+                } else {
+                    this.dismiss_or_quit(cx);
+                }
             }
         });
 
@@ -291,7 +293,7 @@ impl SlingLauncher {
             actions_anchor: None,
             action_idx: 0,
             metadata_editor: None,
-            settings_modal: None,
+            settings_window: None,
             dark_mode: cfg.theme != ThemePreference::Light,
             ui_scale_percent,
             font_size_px,
@@ -312,6 +314,7 @@ impl SlingLauncher {
             last_window_size: (init_w.round() as u32, init_h.round() as u32),
             resize_gen: Arc::new(AtomicU64::new(0)),
             backdrop_gen: Arc::new(AtomicU64::new(0)),
+            settings_backdrop_gen: Arc::new(AtomicU64::new(0)),
             topmost_gen: Arc::new(AtomicU64::new(0)),
             focus_gen: Arc::new(AtomicU64::new(0)),
             autostart_enabled: cfg.launch_at_startup,
@@ -322,13 +325,10 @@ impl SlingLauncher {
             ai_probe_state: AiProbeUiState::Idle,
             update_state: UpdateUiState::default(),
             status_toast: None,
-            hotkey_capture_sub: None,
-            settings_subscriptions: Vec::new(),
             _subscriptions: vec![
                 sub,
                 search_blur_sub,
                 focus_lost_sub,
-                modal_blur_sub,
                 blur_sub,
                 appearance_sub,
             ],
@@ -336,12 +336,9 @@ impl SlingLauncher {
     }
 
     pub fn prepare_for_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.cancel_hotkey_recording(cx);
         self.flush_dirty_config_async(cx);
         self.show_actions = false;
         self.actions_anchor = None;
-        self.settings_modal = None;
-        self.settings_subscriptions.clear();
         self.metadata_editor = None;
         self.status_toast = None;
         self.filter = FilterTab::All;
@@ -369,25 +366,6 @@ impl SlingLauncher {
         cx.notify();
     }
 
-    /// Switches directly into Category Grid mode (used when summoned via tray "Grid" menu).
-    pub fn enter_grid_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.view_mode = ViewMode::CategoryGrid;
-        self.show_actions = false;
-        self.actions_anchor = None;
-        self.selected_idx = 0;
-        self.sync_window_size(window, cx);
-        cx.notify();
-    }
-
-    pub fn close_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.show_actions {
-            self.show_actions = false;
-            self.actions_anchor = None;
-            self.reconcile_focus(window, cx);
-            cx.notify();
-        }
-    }
-
     pub fn view_mode(&self) -> ViewMode {
         self.view_mode
     }
@@ -396,8 +374,28 @@ impl SlingLauncher {
         self.is_fullscreen
     }
 
+    pub fn is_settings_open(&self) -> bool {
+        self.settings_window.is_some()
+    }
+
+    pub fn settings_window_handle(&self) -> Option<AnyWindowHandle> {
+        self.settings_window.as_ref().map(|(h, _)| *h)
+    }
+
+    pub(crate) fn engine_config(&self) -> SlingConfig {
+        self.engine.config()
+    }
+
+    pub(crate) fn dark_mode(&self) -> bool {
+        self.dark_mode
+    }
+
+    pub(crate) fn has_ai_key(&self) -> bool {
+        self.has_ai_key
+    }
+
     pub(crate) fn has_open_overlay(&self) -> bool {
-        self.show_actions || self.settings_modal.is_some() || self.metadata_editor.is_some()
+        self.show_actions || self.metadata_editor.is_some()
     }
 
     pub(super) fn persist_config_change(

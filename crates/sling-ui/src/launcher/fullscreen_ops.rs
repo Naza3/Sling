@@ -236,7 +236,7 @@ impl SlingLauncher {
                 ai_enabled,
                 ai_running: self.ai_running,
                 show_inspector: self.fullscreen_show_inspector,
-                settings_open: self.settings_modal.is_some(),
+                settings_open: self.is_settings_open(),
                 dark_mode: self.dark_mode,
                 selected_idx: sel_idx,
                 is_scanning: self.is_scanning,

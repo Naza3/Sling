@@ -141,7 +141,7 @@ impl SlingLauncher {
                     Ok(staged) => {
                         let ready_ver = staged.version.clone();
                         view.update_state.install_state = UpdateInstallState::ReadyToInstall(staged);
-                        if view.settings_modal.is_some() || manual {
+                        if view.is_settings_open() || manual {
                             let msg = match view.lang {
                                 UiLanguage::ZhCn => {
                                     format!(

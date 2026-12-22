@@ -1,16 +1,75 @@
-use std::sync::{Arc, Condvar, Mutex};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll, Waker};
 
 use gpui_kit::SharedString;
 use sling_core::{SlingError, UiLanguage};
 
 use crate::i18n::{format_ai_error_text, strings};
 
-/// Strict FIFO ticket queue serializing DPAPI secret writes/reads/deletes across background
-/// tasks so rapid `Save -> Probe / Enrich / Clear` actions always execute in submission order.
+struct SignalState {
+    done: bool,
+    waker: Option<Waker>,
+}
+
+struct SignalSender(Arc<Mutex<SignalState>>);
+
+impl Drop for SignalSender {
+    fn drop(&mut self) {
+        let waker = {
+            let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            st.done = true;
+            st.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+struct SignalWaiter(Arc<Mutex<SignalState>>);
+
+impl Future for SignalWaiter {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<()> {
+        let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if st.done {
+            Poll::Ready(())
+        } else {
+            st.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+/// Non-blocking cooperative FIFO turn token for DPAPI secret operations.
+pub(super) struct SecretSlot {
+    prev: Option<SignalWaiter>,
+    done: SignalSender,
+}
+
+impl SecretSlot {
+    /// Cooperatively awaits prior secret operations (never blocking an executor thread), runs
+    /// `f`, and releases the next queued operation on return or unwind.
+    pub(super) async fn run<T>(self, f: impl FnOnce() -> T) -> T {
+        let Self { prev, done } = self;
+        if let Some(waiter) = prev {
+            waiter.await;
+        }
+        let _guard = done;
+        f()
+    }
+}
+
+/// Strict async FIFO queue serializing DPAPI secret writes/reads/deletes across background
+/// tasks so rapid `Save -> Probe / Enrich / Clear` actions always execute in submission order
+/// without blocking executor threads.
 pub(super) struct AiSecretQueue {
     next_ticket: u64,
     applied_ticket: Option<u64>,
-    gate: Arc<(Mutex<u64>, Condvar)>,
+    tail: Option<SignalWaiter>,
 }
 
 impl AiSecretQueue {
@@ -18,14 +77,26 @@ impl AiSecretQueue {
         Self {
             next_ticket: 0,
             applied_ticket: None,
-            gate: Arc::new((Mutex::new(0), Condvar::new())),
+            tail: None,
         }
     }
 
-    pub(super) fn issue(&mut self) -> (u64, Arc<(Mutex<u64>, Condvar)>) {
+    pub(super) fn issue(&mut self) -> (u64, SecretSlot) {
         let ticket = self.next_ticket;
         self.next_ticket = self.next_ticket.wrapping_add(1);
-        (ticket, Arc::clone(&self.gate))
+        let prev = self.tail.take();
+        let state = Arc::new(Mutex::new(SignalState {
+            done: false,
+            waker: None,
+        }));
+        self.tail = Some(SignalWaiter(Arc::clone(&state)));
+        (
+            ticket,
+            SecretSlot {
+                prev,
+                done: SignalSender(state),
+            },
+        )
     }
 
     pub(super) fn try_apply(&mut self, ticket: u64) -> bool {
@@ -37,45 +108,17 @@ impl AiSecretQueue {
     }
 }
 
-struct SecretTicketGuard<'a>(&'a (Mutex<u64>, Condvar));
-
-impl Drop for SecretTicketGuard<'_> {
-    fn drop(&mut self) {
-        let mut cur = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
-        *cur = cur.wrapping_add(1);
-        self.0.1.notify_all();
-    }
-}
-
-pub(super) fn with_secret_ticket<T>(
-    gate: &(Mutex<u64>, Condvar),
-    ticket: u64,
-    f: impl FnOnce() -> T,
-) -> T {
-    let mut cur = gate.0.lock().unwrap_or_else(|e| e.into_inner());
-    while *cur != ticket {
-        cur = gate.1.wait(cur).unwrap_or_else(|e| e.into_inner());
-    }
-    drop(cur);
-    let _advance = SecretTicketGuard(gate);
-    f()
-}
-
 pub(super) fn resolve_effective_key(
-    gate: &(Mutex<u64>, Condvar),
-    ticket: u64,
     save_key: &dyn Fn(&str) -> Result<(), String>,
     load_key: &dyn Fn() -> Option<String>,
     pending_key: Option<String>,
 ) -> Result<(bool, Option<String>), SlingError> {
-    with_secret_ticket(gate, ticket, || {
-        if let Some(new_key) = pending_key {
-            (save_key)(&new_key).map_err(SlingError::Platform)?;
-            Ok((true, Some(new_key)))
-        } else {
-            Ok((false, (load_key)()))
-        }
-    })
+    if let Some(new_key) = pending_key {
+        (save_key)(&new_key).map_err(SlingError::Platform)?;
+        Ok((true, Some(new_key)))
+    } else {
+        Ok((false, (load_key)()))
+    }
 }
 
 pub(super) fn format_enrich_toast(

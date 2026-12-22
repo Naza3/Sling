@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-22
+
 ### Added & Changed
 - **Standalone Resizable Settings Window, 7-Section Left Sidebar & Reorderable/Editable Categories (M6.11)**:
   - **On-Demand Resizable Native Settings Window**: Refactored Settings from an in-launcher modal overlay into a dedicated, freely resizable, movable, minimizable native GPUI window (`SlingSettingsWindow`, default `860×620`, min `680×500`) that auto-hides the main Launcher on open (Raycast behavior), reuses the single active window on repeated `Ctrl+,`/tray invocations, syncs Theme/Scale/Font/Backdrop changes live across both windows, and destroys its swapchain completely on close for zero idle VRAM/RAM.

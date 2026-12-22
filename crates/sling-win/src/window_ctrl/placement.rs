@@ -190,7 +190,7 @@ fn live_client_insets(hwnd: HWND) -> (i32, i32, i32, i32) {
     (0, 0, 0, 0)
 }
 
-fn query_cursor_monitor_info(fallback_hwnd: HWND) -> Option<(HMONITOR, MONITORINFO)> {
+pub(super) fn query_cursor_monitor_info(fallback_hwnd: HWND) -> Option<(HMONITOR, MONITORINFO)> {
     // SAFETY: Standard Win32 cursor & monitor info queries with window-monitor fallback.
     unsafe {
         let mut cursor = POINT::default();

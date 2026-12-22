@@ -1,12 +1,14 @@
 mod backdrop;
+mod backdrop_state;
 mod focus;
 mod frame;
 mod placement;
+mod settings_placement;
 
 use std::ffi::c_void;
 use std::mem::size_of;
 
-use sling_core::BackdropStyle;
+use sling_core::{BackdropStyle, SettingsWindowBounds};
 use windows::Win32::Foundation::{ERROR_SUCCESS, GetLastError, HWND, SetLastError};
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
@@ -23,6 +25,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// preserving DirectComposition, topmost, and frame bits.
 pub(crate) fn apply_tool_window_ex_style_bits(ex_style: u32) -> u32 {
     (ex_style & !WS_EX_APPWINDOW.0) | WS_EX_TOOLWINDOW.0
+}
+
+/// Returns `true` on Windows 11 22H2+ where native DWM system backdrops (`Acrylic`/`Mica`/`MicaAlt`)
+/// can be applied to standard resizable windows while preserving `WS_CAPTION | WS_THICKFRAME`.
+pub fn supports_win11_backdrop() -> bool {
+    backdrop::is_win11_backdrop_supported()
 }
 
 /// Send/Sync wrapper around a Win32 `HWND` for cursor-monitor positioning and fast show/hide.
@@ -107,18 +115,37 @@ impl NativeWindowHandle {
     /// Applies OS-appropriate native frosted glass (`Acrylic` / `Mica` / `MicaAlt` / `Blur` / `Solid`),
     /// skipping redundant Win11 DWM IPC when the exact state is already active on this HWND.
     pub fn apply_backdrop(self, style: BackdropStyle, dark_mode: bool) -> bool {
-        self.apply_backdrop_inner(style, dark_mode, false)
+        self.apply_backdrop_inner(style, dark_mode, false, false)
     }
 
     /// Forces a full Win32 backdrop application (bypassing the Win11 DWM cache) for explicit
     /// material/theme transitions and OS `WM_SETTINGCHANGE` appearance resyncs.
     pub fn apply_backdrop_forced(self, style: BackdropStyle, dark_mode: bool) -> bool {
-        self.apply_backdrop_inner(style, dark_mode, true)
+        self.apply_backdrop_inner(style, dark_mode, true, false)
     }
 
-    fn apply_backdrop_inner(self, style: BackdropStyle, dark_mode: bool, force: bool) -> bool {
+    /// Applies backdrop & dark/light titlebar theming to a standard resizable window (e.g.
+    /// standalone Settings) while strictly preserving its native `WS_CAPTION | WS_THICKFRAME`
+    /// chrome and Aero Snap behavior across Windows 10 and Windows 11.
+    pub fn apply_settings_backdrop(self, style: BackdropStyle, dark_mode: bool) -> bool {
+        self.apply_backdrop_inner(style, dark_mode, true, true)
+    }
+
+    /// Prunes cached per-HWND WCA/DWM backdrop state when a transient window (Settings) closes.
+    pub fn release_backdrop_state(self) {
+        backdrop_state::release_hwnd_backdrop_state(self.hwnd());
+    }
+
+    fn apply_backdrop_inner(
+        self,
+        style: BackdropStyle,
+        dark_mode: bool,
+        force: bool,
+        preserve_native_frame: bool,
+    ) -> bool {
         let hwnd = self.hwnd();
-        let outcome = backdrop::apply_backdrop_to_hwnd(hwnd, style, dark_mode, force);
+        let outcome =
+            backdrop::apply_backdrop_to_hwnd(hwnd, style, dark_mode, force, preserve_native_frame);
         if outcome.frame_changed {
             crate::app_icon::apply_window_app_icon(hwnd);
         }
@@ -246,6 +273,22 @@ impl NativeWindowHandle {
         focus::show_and_focus_hwnd(self.hwnd(), always_on_top);
     }
 
+    /// Positions and reveals the standalone resizable Settings window using persisted bounds
+    /// (clamped onto online monitors) or centered default dimensions on the cursor monitor.
+    pub fn position_and_show_settings(self, saved: Option<SettingsWindowBounds>) {
+        settings_placement::position_and_show_settings_window(self.hwnd(), saved);
+    }
+
+    /// Reads the standalone Settings window's physical screen-space normal rect + maximized state.
+    pub fn capture_settings_bounds(self) -> Option<SettingsWindowBounds> {
+        settings_placement::capture_settings_window_bounds(self.hwnd())
+    }
+
+    /// Restores (if minimized) and brings an already-open Settings window to the foreground.
+    pub fn restore_and_focus_settings(self) {
+        settings_placement::restore_and_focus_settings_window(self.hwnd());
+    }
+
     pub fn hide(self) {
         // SAFETY: Standard Win32 ShowWindow(SW_HIDE).
         unsafe {
@@ -266,14 +309,16 @@ mod tests {
     use super::apply_tool_window_ex_style_bits;
     use super::backdrop::{
         ACCENT_DISABLED, ACCENT_ENABLE_ACRYLICBLURBEHIND, ACCENT_ENABLE_BLURBEHIND,
-        backdrop_uses_stripped_frame, requires_post_show_backdrop_refresh,
-        should_skip_redundant_win11_dwm, win10_accent_policy,
+        backdrop_uses_stripped_frame, effective_frame_preserving_backdrop,
+        requires_post_show_backdrop_refresh, should_skip_redundant_win11_dwm, win10_accent_policy,
     };
+    use super::backdrop_state::BackdropStateTracker;
     use super::frame::{restore_frame_style_bits, strip_frame_style_bits};
     use super::placement::{
         compute_bounded_client_insets, compute_bounded_frame_insets, compute_fullscreen_outer_rect,
         compute_physical_outer_size, compute_window_position,
     };
+    use super::settings_placement::clamp_settings_window_rect;
 
     #[test]
     fn win11_dwm_material_switches_do_not_strip_frame_or_require_post_show_refresh() {
@@ -509,6 +554,92 @@ mod tests {
         assert_eq!(
             compute_bounded_client_insets(-500, -500, 2000, 2000, 0, 0, 800, 600),
             (64, 64, 64, 64)
+        );
+    }
+
+    #[test]
+    fn settings_window_bounds_preserve_visible_position_and_recenter_unplugged_monitors() {
+        // Normal visible placement on primary 1920x1040 work area stays exact.
+        assert_eq!(
+            clamp_settings_window_rect(320, 140, 900, 640, 680, 500, 0, 0, 1920, 1040),
+            (320, 140, 900, 640)
+        );
+        // Saved on unplugged right-side monitor (x=2800) recenters cleanly onto 1920x1040 work area.
+        assert_eq!(
+            clamp_settings_window_rect(2800, 140, 900, 640, 680, 500, 0, 0, 1920, 1040),
+            (510, 200, 900, 640)
+        );
+        // Saved size smaller than minimum or larger than small 1280x680 laptop screen clamps safely.
+        assert_eq!(
+            clamp_settings_window_rect(100, 60, 400, 300, 680, 500, 0, 0, 1280, 680),
+            (100, 60, 680, 500)
+        );
+        assert_eq!(
+            clamp_settings_window_rect(100, 60, 2200, 1400, 680, 500, 0, 0, 1280, 680),
+            (0, 0, 1280, 680)
+        );
+        // Negative secondary monitor coordinates preserved cleanly.
+        assert_eq!(
+            clamp_settings_window_rect(-1600, 120, 860, 620, 680, 500, -1920, 0, 0, 1040),
+            (-1600, 120, 860, 620)
+        );
+    }
+
+    #[test]
+    fn settings_backdrop_preserves_native_frame_and_tracker_isolates_multiple_hwnds() {
+        // Win11 keeps native DWM Acrylic/Mica/MicaAlt/Solid and maps Blur -> Solid (never strips).
+        assert_eq!(
+            effective_frame_preserving_backdrop(BackdropStyle::Acrylic, true),
+            BackdropStyle::Acrylic
+        );
+        assert_eq!(
+            effective_frame_preserving_backdrop(BackdropStyle::Mica, true),
+            BackdropStyle::Mica
+        );
+        assert_eq!(
+            effective_frame_preserving_backdrop(BackdropStyle::MicaAlt, true),
+            BackdropStyle::MicaAlt
+        );
+        assert_eq!(
+            effective_frame_preserving_backdrop(BackdropStyle::Blur, true),
+            BackdropStyle::Solid
+        );
+        // Win10 maps every backdrop on a standard resizable Settings window to Solid so
+        // WS_CAPTION | WS_THICKFRAME are never stripped.
+        for style in BackdropStyle::ALL {
+            assert_eq!(
+                effective_frame_preserving_backdrop(style, false),
+                BackdropStyle::Solid
+            );
+        }
+
+        // Per-HWND tracker keeps Launcher (0x1001) and Settings (0x2002) completely isolated.
+        let mut tracker = BackdropStateTracker::default();
+        tracker.set_wca_active(0x1001, true);
+        tracker.set_wca_active(0x2002, true);
+        assert!(tracker.take_wca_active(0x1001));
+        assert!(!tracker.is_wca_active(0x1001));
+        assert!(
+            tracker.is_wca_active(0x2002),
+            "clearing WCA on HWND A must not clear WCA active state on HWND B"
+        );
+        assert!(tracker.take_wca_active(0x2002));
+
+        tracker.set_win11_cache(0x1001, Some((BackdropStyle::Acrylic, true)));
+        tracker.set_win11_cache(0x2002, Some((BackdropStyle::Mica, false)));
+        assert_eq!(
+            tracker.cached_win11(0x1001),
+            Some((0x1001, BackdropStyle::Acrylic, true))
+        );
+        assert_eq!(
+            tracker.cached_win11(0x2002),
+            Some((0x2002, BackdropStyle::Mica, false))
+        );
+        tracker.release(0x2002);
+        assert!(tracker.cached_win11(0x2002).is_none());
+        assert_eq!(
+            tracker.cached_win11(0x1001),
+            Some((0x1001, BackdropStyle::Acrylic, true))
         );
     }
 }

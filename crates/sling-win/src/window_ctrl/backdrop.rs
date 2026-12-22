@@ -1,7 +1,6 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use sling_core::BackdropStyle;
 use windows::Win32::Foundation::HWND;
@@ -13,6 +12,7 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::core::{s, w};
 
+use super::backdrop_state::BACKDROP_TRACKER;
 use super::frame::{restore_win32_standard_frame, strip_win32_nonclient_frame};
 
 const WCA_ACCENT_POLICY: u32 = 19;
@@ -20,10 +20,6 @@ pub(crate) const ACCENT_DISABLED: u32 = 0;
 pub(crate) const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
 pub(crate) const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
 const WIN11_22H2_BUILD: u32 = 22621;
-
-static WCA_ACCENT_ACTIVE: AtomicBool = AtomicBool::new(false);
-static LAST_WIN11_DWM_BACKDROP: parking_lot::Mutex<Option<(isize, BackdropStyle, bool)>> =
-    parking_lot::Mutex::new(None);
 
 #[repr(C)]
 struct DwmMargins {
@@ -136,12 +132,29 @@ pub(crate) fn win10_accent_policy(style: BackdropStyle, dark_mode: bool) -> (u32
 }
 
 /// Returns `true` when the given backdrop style uses the WCA stripped-frame path (`Blur` on all
-/// Windows builds, or glass styles on Windows 10 before 22H2's `DWMWA_SYSTEMBACKDROP_TYPE`).
+/// Windows builds, or glass styles on Windows 10 before 22H2's `DWMWA_SYSTEMBACKDROP_TYPE`)
+/// for frameless non-resizable palettes (`preserve_native_frame == false`). Standard resizable
+/// windows (e.g. standalone Settings) NEVER strip `WS_CAPTION | WS_THICKFRAME`.
 pub(crate) fn backdrop_uses_stripped_frame(style: BackdropStyle, win11_supported: bool) -> bool {
     match style {
         BackdropStyle::Solid => false,
         BackdropStyle::Blur => true,
         BackdropStyle::Acrylic | BackdropStyle::Mica | BackdropStyle::MicaAlt => !win11_supported,
+    }
+}
+
+/// Resolves the effective native backdrop style for a standard resizable frame-preserving window
+/// (`WS_CAPTION | WS_THICKFRAME`, e.g. standalone Settings): Win11 22H2+ uses native DWM
+/// `Acrylic`/`Mica`/`MicaAlt`/`Solid`, while Win10 and classic `Blur` fall back cleanly to
+/// `Solid` + dark/light titlebar so native resizing, Aero Snap, and caption buttons stay intact.
+pub(crate) fn effective_frame_preserving_backdrop(
+    style: BackdropStyle,
+    win11_supported: bool,
+) -> BackdropStyle {
+    if !win11_supported || style == BackdropStyle::Blur {
+        BackdropStyle::Solid
+    } else {
+        style
     }
 }
 
@@ -177,13 +190,15 @@ fn apply_win10_accent(hwnd: HWND, state: u32, flags: u32, gradient_color: u32) {
 }
 
 fn clear_wca_accent_if_active(hwnd: HWND) {
-    if WCA_ACCENT_ACTIVE.swap(false, Ordering::AcqRel) {
+    if BACKDROP_TRACKER.lock().take_wca_active(hwnd.0 as isize) {
         apply_win10_accent(hwnd, ACCENT_DISABLED, 0, 0);
     }
 }
 
 fn set_wca_accent(hwnd: HWND, state: u32, flags: u32, gradient_color: u32) {
-    WCA_ACCENT_ACTIVE.store(state != ACCENT_DISABLED, Ordering::Release);
+    BACKDROP_TRACKER
+        .lock()
+        .set_wca_active(hwnd.0 as isize, state != ACCENT_DISABLED);
     apply_win10_accent(hwnd, state, flags, gradient_color);
 }
 
@@ -205,33 +220,46 @@ pub(crate) fn should_skip_redundant_win11_dwm(
 }
 
 /// Applies OS-appropriate native frosted glass (`Acrylic` / `Mica` / `MicaAlt` / `Blur` / `Solid`).
-/// On Win11 (22H2+), transitions among `Acrylic`/`Mica`/`MicaAlt`/`Solid` avoid redundant
-/// `SetWindowLongW`, `SWP_FRAMECHANGED`, and WCA calls, touching only pure DWM attributes.
-/// When `force` is `false` (used by repeated show paths), skips redundant DWM IPC if the exact
-/// `(hwnd, style, dark_mode)` is already cached active; explicit style switches and OS theme
-/// resyncs pass `force = true` to override any external DWM writes by `gpui-fast-windows`.
+/// When `preserve_native_frame` is `true` (used by standard resizable windows such as standalone
+/// Settings), Win32 `WS_CAPTION | WS_THICKFRAME` styles are NEVER stripped or rewritten: Win11
+/// 22H2+ applies pure DWM backdrop attributes while Win10 / `Blur` fall back cleanly to `Solid`
+/// with immersive dark/light titlebar theming.
 pub(super) fn apply_backdrop_to_hwnd(
     hwnd: HWND,
     style: BackdropStyle,
     dark_mode: bool,
     force: bool,
+    preserve_native_frame: bool,
 ) -> BackdropApplyOutcome {
     let hwnd_raw = hwnd.0 as isize;
     let win11 = is_win11_backdrop_supported();
-    if !force
-        && should_skip_redundant_win11_dwm(
-            *LAST_WIN11_DWM_BACKDROP.lock(),
-            hwnd_raw,
-            style,
-            dark_mode,
-            WCA_ACCENT_ACTIVE.load(Ordering::Acquire),
-            win11,
-        )
-    {
-        return BackdropApplyOutcome {
-            dwm_supported: true,
-            frame_changed: false,
+    let effective_style = if preserve_native_frame {
+        effective_frame_preserving_backdrop(style, win11)
+    } else {
+        style
+    };
+
+    if !force {
+        let (cached, wca_active) = {
+            let tracker = BACKDROP_TRACKER.lock();
+            (
+                tracker.cached_win11(hwnd_raw),
+                tracker.is_wca_active(hwnd_raw),
+            )
         };
+        if should_skip_redundant_win11_dwm(
+            cached,
+            hwnd_raw,
+            effective_style,
+            dark_mode,
+            wca_active,
+            win11,
+        ) {
+            return BackdropApplyOutcome {
+                dwm_supported: true,
+                frame_changed: false,
+            };
+        }
     }
 
     let dark_val: i32 = i32::from(dark_mode);
@@ -259,9 +287,13 @@ pub(super) fn apply_backdrop_to_hwnd(
         .is_ok()
     };
 
-    if style == BackdropStyle::Solid {
+    if effective_style == BackdropStyle::Solid {
         clear_wca_accent_if_active(hwnd);
-        let frame_changed = restore_win32_standard_frame(hwnd);
+        let frame_changed = if preserve_native_frame {
+            false
+        } else {
+            restore_win32_standard_frame(hwnd)
+        };
         let none_backdrop = DWMSBT_NONE;
         // SAFETY: Resets DWM client glass margins and system backdrop on valid HWND.
         let (margins_ok, backdrop_ok) = unsafe {
@@ -275,16 +307,18 @@ pub(super) fn apply_backdrop_to_hwnd(
             .is_ok();
             (m_ok, b_ok)
         };
-        *LAST_WIN11_DWM_BACKDROP.lock() =
-            (win11 && dark_ok && margins_ok && backdrop_ok).then_some((hwnd_raw, style, dark_mode));
+        BACKDROP_TRACKER.lock().set_win11_cache(
+            hwnd_raw,
+            (win11 && dark_ok && margins_ok && backdrop_ok).then_some((effective_style, dark_mode)),
+        );
         return BackdropApplyOutcome {
-            dwm_supported: true,
+            dwm_supported: win11 || style == BackdropStyle::Solid,
             frame_changed,
         };
     }
 
-    if style == BackdropStyle::Blur {
-        *LAST_WIN11_DWM_BACKDROP.lock() = None;
+    if effective_style == BackdropStyle::Blur {
+        BACKDROP_TRACKER.lock().set_win11_cache(hwnd_raw, None);
         let none_backdrop = DWMSBT_NONE;
         // SAFETY: Resets Win11 system backdrop & DWM margins before engaging classic BlurBehind.
         unsafe {
@@ -297,7 +331,7 @@ pub(super) fn apply_backdrop_to_hwnd(
             let _ = DwmExtendFrameIntoClientArea(hwnd.0, &zero_margins);
         }
         let frame_changed = strip_win32_nonclient_frame(hwnd);
-        let (state, flags, abgr) = win10_accent_policy(style, dark_mode);
+        let (state, flags, abgr) = win10_accent_policy(effective_style, dark_mode);
         set_wca_accent(hwnd, state, flags, abgr);
         return BackdropApplyOutcome {
             dwm_supported: true,
@@ -305,7 +339,7 @@ pub(super) fn apply_backdrop_to_hwnd(
         };
     }
 
-    let dwm_backdrop: DWM_SYSTEMBACKDROP_TYPE = match style {
+    let dwm_backdrop: DWM_SYSTEMBACKDROP_TYPE = match effective_style {
         BackdropStyle::Acrylic => DWMSBT_TRANSIENTWINDOW,
         BackdropStyle::Mica => DWMSBT_MAINWINDOW,
         BackdropStyle::MicaAlt => DWMSBT_TABBEDWINDOW,
@@ -314,7 +348,11 @@ pub(super) fn apply_backdrop_to_hwnd(
 
     if win11 {
         clear_wca_accent_if_active(hwnd);
-        let frame_changed = restore_win32_standard_frame(hwnd);
+        let frame_changed = if preserve_native_frame {
+            false
+        } else {
+            restore_win32_standard_frame(hwnd)
+        };
         // SAFETY: Win11 22H2+ native sheet-of-glass extension followed by DWMWA_SYSTEMBACKDROP_TYPE last.
         let (margins_ok, ok) = unsafe {
             let m_ok = DwmExtendFrameIntoClientArea(hwnd.0, &full_margins) == 0;
@@ -328,25 +366,38 @@ pub(super) fn apply_backdrop_to_hwnd(
             (m_ok, b_ok)
         };
         if ok {
-            *LAST_WIN11_DWM_BACKDROP.lock() =
-                (dark_ok && margins_ok).then_some((hwnd_raw, style, dark_mode));
+            BACKDROP_TRACKER.lock().set_win11_cache(
+                hwnd_raw,
+                (dark_ok && margins_ok).then_some((effective_style, dark_mode)),
+            );
             return BackdropApplyOutcome {
                 dwm_supported: true,
                 frame_changed,
             };
         }
+        if preserve_native_frame {
+            BACKDROP_TRACKER.lock().set_win11_cache(hwnd_raw, None);
+            // SAFETY: Revert margins cleanly if DWM backdrop failed on a standard framed window.
+            unsafe {
+                let _ = DwmExtendFrameIntoClientArea(hwnd.0, &zero_margins);
+            }
+            return BackdropApplyOutcome {
+                dwm_supported: false,
+                frame_changed: false,
+            };
+        }
     }
 
-    *LAST_WIN11_DWM_BACKDROP.lock() = None;
+    BACKDROP_TRACKER.lock().set_win11_cache(hwnd_raw, None);
 
-    // Windows 10 path: keep zero frame margins (avoiding white titlebar/ghost `×`) AND
-    // strip the invisible 8px L/R/B non-client border so Acrylic doesn't bleed outside.
+    // Windows 10 frameless launcher path: keep zero frame margins (avoiding white titlebar/ghost `×`)
+    // AND strip the invisible 8px L/R/B non-client border so Acrylic doesn't bleed outside.
     // SAFETY: Valid HWND and stack-allocated zero DwmMargins.
     unsafe {
         let _ = DwmExtendFrameIntoClientArea(hwnd.0, &zero_margins);
     }
     let frame_changed = strip_win32_nonclient_frame(hwnd);
-    let (state, flags, abgr) = win10_accent_policy(style, dark_mode);
+    let (state, flags, abgr) = win10_accent_policy(effective_style, dark_mode);
     set_wca_accent(hwnd, state, flags, abgr);
     BackdropApplyOutcome {
         dwm_supported: false,

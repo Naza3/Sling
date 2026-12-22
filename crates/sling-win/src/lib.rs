@@ -45,7 +45,7 @@ pub use updater::{
     cleanup::cleanup_post_update_artifacts,
 };
 pub use volume::{enumerate_drive_volumes, volume_serial_for_path};
-pub use window_ctrl::NativeWindowHandle;
+pub use window_ctrl::{NativeWindowHandle, supports_win11_backdrop};
 
 /// RAII guard that lowers the current OS thread to Windows background CPU, memory-page, and
 /// `Very Low` disk I/O priority (`THREAD_MODE_BACKGROUND_BEGIN`), automatically restoring normal

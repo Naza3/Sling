@@ -1,87 +1,22 @@
 mod backdrop;
 mod focus;
 mod frame;
+mod placement;
 
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::OnceLock;
 
 use sling_core::BackdropStyle;
-use windows::Win32::Foundation::{ERROR_SUCCESS, GetLastError, HWND, POINT, RECT, SetLastError};
+use windows::Win32::Foundation::{ERROR_SUCCESS, GetLastError, HWND, SetLastError};
 use windows::Win32::Graphics::Dwm::{
-    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     DwmSetWindowAttribute,
 };
-use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
-};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetClientRect, GetCursorPos, GetWindowLongW, GetWindowRect, HWND_NOTOPMOST,
-    HWND_TOPMOST, IsWindowVisible, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW, SetWindowPos, ShowWindow, WS_EX_APPWINDOW,
-    WS_EX_TOOLWINDOW,
+    GWL_EXSTYLE, GetWindowLongW, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, SW_HIDE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW,
+    SetWindowPos, ShowWindow, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
-use windows::core::{s, w};
-
-type GetDpiForMonitorFn = unsafe extern "system" fn(HMONITOR, u32, *mut u32, *mut u32) -> i32;
-
-fn query_monitor_dpi(hmon: HMONITOR, fallback_hwnd: HWND) -> u32 {
-    static FN: OnceLock<Option<GetDpiForMonitorFn>> = OnceLock::new();
-    let func = *FN.get_or_init(|| {
-        // SAFETY: `shcore.dll` is a standard Windows 8.1+ system library; `GetDpiForMonitor`
-        // (MDT_EFFECTIVE_DPI = 0) queries per-monitor DPI cleanly without mutating window state.
-        unsafe {
-            let shcore = LoadLibraryW(w!("shcore.dll")).ok()?;
-            let proc = GetProcAddress(shcore, s!("GetDpiForMonitor"))?;
-            Some(std::mem::transmute::<
-                unsafe extern "system" fn() -> isize,
-                GetDpiForMonitorFn,
-            >(proc))
-        }
-    });
-    if let Some(get_mon_dpi) = func {
-        let mut dpi_x = 0u32;
-        let mut dpi_y = 0u32;
-        // SAFETY: Stack-allocated `dpi_x`/`dpi_y` out-params passed to `GetDpiForMonitor`.
-        if unsafe { get_mon_dpi(hmon, 0, &mut dpi_x, &mut dpi_y) } == 0 && dpi_x > 0 {
-            return dpi_x;
-        }
-    }
-    frame::query_window_dpi(fallback_hwnd)
-}
-
-/// Computes physical outer window `(width, height)` from logical client size, monitor DPI,
-/// and live `(GetWindowRect - GetClientRect)` non-client frame insets.
-pub(crate) fn compute_physical_outer_size(
-    logical_w: f32,
-    logical_h: f32,
-    dpi: u32,
-    frame_w: i32,
-    frame_h: i32,
-) -> (i32, i32) {
-    let scale = (dpi.max(96) as f32) / 96.0;
-    let phys_client_w = (logical_w.max(320.0) * scale).round() as i32;
-    let phys_client_h = (logical_h.max(44.0) * scale).round() as i32;
-    (
-        phys_client_w + frame_w.max(0),
-        phys_client_h + frame_h.max(0),
-    )
-}
-
-fn live_frame_insets(hwnd: HWND) -> (i32, i32) {
-    // SAFETY: Standard Win32 geometry queries on valid HWND.
-    unsafe {
-        let mut wr = RECT::default();
-        let mut cr = RECT::default();
-        if GetWindowRect(hwnd, &mut wr).is_ok() && GetClientRect(hwnd, &mut cr).is_ok() {
-            let fw = ((wr.right - wr.left) - (cr.right - cr.left)).max(0);
-            let fh = ((wr.bottom - wr.top) - (cr.bottom - cr.top)).max(0);
-            return (fw, fh);
-        }
-    }
-    (0, 0)
-}
 
 /// Converts a standard window's `GWL_EXSTYLE` into a floating launcher tool window by clearing
 /// `WS_EX_APPWINDOW` and setting `WS_EX_TOOLWINDOW` (hidden from Taskbar and Alt+Tab) while
@@ -140,9 +75,14 @@ impl NativeWindowHandle {
         }
     }
 
-    /// Requests native Windows 11 rounded corners for our frameless floating launcher.
-    pub fn apply_rounded_corners(self) {
-        let pref: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+    /// Toggles Windows 11 native DWM rounded corners (`DWMWCP_ROUND` for floating palettes,
+    /// `DWMWCP_DONOTROUND` for edge-to-edge fullscreen Launchpad).
+    pub fn set_rounded_corners(self, rounded: bool) {
+        let pref: DWM_WINDOW_CORNER_PREFERENCE = if rounded {
+            DWMWCP_ROUND
+        } else {
+            DWMWCP_DONOTROUND
+        };
         // SAFETY: Valid HWND and stack-allocated DWM_WINDOW_CORNER_PREFERENCE.
         unsafe {
             let _ = DwmSetWindowAttribute(
@@ -152,6 +92,11 @@ impl NativeWindowHandle {
                 size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
             );
         }
+    }
+
+    /// Requests native Windows 11 rounded corners for our frameless floating launcher.
+    pub fn apply_rounded_corners(self) {
+        self.set_rounded_corners(true);
     }
 
     /// Assigns the embedded multi-size Sling icon to the window's Taskbar & Alt+Tab slots.
@@ -227,21 +172,7 @@ impl NativeWindowHandle {
     /// `(GetWindowRect - GetClientRect)` insets (bypassing GPUI's stale cached `border_offset`).
     pub fn resize_client_logical(self, logical_w: f32, logical_h: f32) {
         let hwnd = self.hwnd();
-        let dpi = frame::query_window_dpi(hwnd);
-        let (fw, fh) = live_frame_insets(hwnd);
-        let (outer_w, outer_h) = compute_physical_outer_size(logical_w, logical_h, dpi, fw, fh);
-        // SAFETY: Standard Win32 resize on valid HWND.
-        unsafe {
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                0,
-                0,
-                outer_w,
-                outer_h,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
+        placement::resize_client_logical(hwnd, logical_w, logical_h);
         let _ = focus::ensure_keyboard_focus(hwnd);
     }
 
@@ -255,145 +186,59 @@ impl NativeWindowHandle {
         anchor_full_h: f32,
         always_on_top: bool,
     ) {
-        let z_insert = if always_on_top {
-            HWND_TOPMOST
-        } else {
-            HWND_NOTOPMOST
-        };
+        placement::position_and_size_on_cursor_monitor(
+            self.hwnd(),
+            logical_w,
+            logical_h,
+            anchor_full_h,
+            always_on_top,
+        );
+    }
+
+    /// Expands the launcher edge-to-edge across the cursor monitor (`rcMonitor`, covering the
+    /// taskbar cleanly with zero rounded corners) for Fullscreen Launchpad mode.
+    pub fn position_fullscreen_on_cursor_monitor(self) {
+        self.set_rounded_corners(false);
         let hwnd = self.hwnd();
-        // SAFETY: Standard Win32 cursor/monitor/window geometry queries and placement.
-        unsafe {
-            let mut cursor = POINT::default();
-            if GetCursorPos(&mut cursor).is_err() {
-                return;
-            }
-            let hmon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if !GetMonitorInfoW(hmon, &mut info).as_bool() {
-                return;
-            }
-            let dpi = query_monitor_dpi(hmon, hwnd);
-            let (fw, fh) = live_frame_insets(hwnd);
-            let (width_px, height_px) =
-                compute_physical_outer_size(logical_w, logical_h, dpi, fw, fh);
-            let (_, anchor_height_px) =
-                compute_physical_outer_size(logical_w, anchor_full_h.max(logical_h), dpi, fw, fh);
+        placement::position_fullscreen_on_cursor_monitor(hwnd);
+        let _ = focus::ensure_keyboard_focus(hwnd);
+    }
 
-            let work = info.rcWork;
-            let (x, clamped_y) = compute_window_position(
-                work.left,
-                work.top,
-                work.right,
-                work.bottom,
-                width_px,
-                anchor_height_px,
-            );
-            let _ = SetWindowPos(
-                hwnd,
-                Some(z_insert),
-                x,
-                clamped_y,
-                width_px,
-                height_px,
-                SWP_NOACTIVATE,
-            );
+    /// Restores rounded corners and positions the launcher back in floating palette geometry
+    /// on the cursor monitor when exiting Fullscreen Launchpad mode.
+    pub fn restore_floating_on_cursor_monitor(
+        self,
+        logical_w: f32,
+        logical_h: f32,
+        anchor_full_h: f32,
+        always_on_top: bool,
+    ) {
+        self.set_rounded_corners(true);
+        let hwnd = self.hwnd();
+        placement::position_and_size_on_cursor_monitor(
+            hwnd,
+            logical_w,
+            logical_h,
+            anchor_full_h,
+            always_on_top,
+        );
+        let _ = focus::ensure_keyboard_focus(hwnd);
+    }
 
-            // Cross-DPI protection: when moving to a monitor with a different DPI, Windows fires
-            // `WM_DPICHANGED` synchronously and GPUI applies the OS `suggested_rect` (scaled from
-            // the window's *previous* height, e.g. 548px instead of Compact 58px). Re-verify using
-            // post-move DPI & frame insets and snap back once if stomped.
-            let post_dpi = query_monitor_dpi(hmon, hwnd);
-            let (post_fw, post_fh) = live_frame_insets(hwnd);
-            let (final_w, final_h) =
-                compute_physical_outer_size(logical_w, logical_h, post_dpi, post_fw, post_fh);
-            let (_, final_anchor_h) = compute_physical_outer_size(
-                logical_w,
-                anchor_full_h.max(logical_h),
-                post_dpi,
-                post_fw,
-                post_fh,
-            );
-            let (final_x, final_y) = compute_window_position(
-                work.left,
-                work.top,
-                work.right,
-                work.bottom,
-                final_w,
-                final_anchor_h,
-            );
-            let mut actual = RECT::default();
-            if GetWindowRect(hwnd, &mut actual).is_ok()
-                && (actual.left != final_x
-                    || actual.top != final_y
-                    || (actual.right - actual.left) != final_w
-                    || (actual.bottom - actual.top) != final_h)
-            {
-                let _ = SetWindowPos(
-                    hwnd,
-                    Some(z_insert),
-                    final_x,
-                    final_y,
-                    final_w,
-                    final_h,
-                    SWP_NOACTIVATE,
-                );
-            }
+    /// While hidden in tray residency, shrinks a previously fullscreen HWND back to compact
+    /// floating bounds so DirectComposition releases full-monitor 2K/4K swapchain memory.
+    pub fn shrink_hidden_to_floating(self, logical_w: f32, logical_h: f32) {
+        if self.is_visible() {
+            return;
         }
+        self.set_rounded_corners(true);
+        placement::resize_client_logical(self.hwnd(), logical_w, logical_h);
     }
 
     /// Positions the launcher horizontally centered and at Raycast's golden upper-third (`26%`)
     /// on the cursor monitor using its current physical window dimensions.
     pub fn position_on_cursor_monitor(self, always_on_top: bool) {
-        let z_insert = if always_on_top {
-            HWND_TOPMOST
-        } else {
-            HWND_NOTOPMOST
-        };
-        // SAFETY: Standard Win32 cursor/monitor/window rect geometry queries.
-        unsafe {
-            let mut cursor = POINT::default();
-            if GetCursorPos(&mut cursor).is_err() {
-                return;
-            }
-            let mut rect = RECT::default();
-            if GetWindowRect(self.hwnd(), &mut rect).is_err() {
-                return;
-            }
-            let width_px = (rect.right - rect.left).max(400);
-            let height_px = (rect.bottom - rect.top).max(300);
-
-            let hmon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if !GetMonitorInfoW(hmon, &mut info).as_bool() {
-                return;
-            }
-
-            let work = info.rcWork;
-            let (x, clamped_y) = compute_window_position(
-                work.left,
-                work.top,
-                work.right,
-                work.bottom,
-                width_px,
-                height_px,
-            );
-
-            let _ = SetWindowPos(
-                self.hwnd(),
-                Some(z_insert),
-                x,
-                clamped_y,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-        }
+        placement::position_on_cursor_monitor(self.hwnd(), always_on_top);
     }
 
     /// Instant show + optional topmost + reliable foreground and Win32 keyboard focus takeover.
@@ -414,41 +259,20 @@ impl NativeWindowHandle {
     }
 }
 
-/// Computes horizontally centered, upper-third (`26%`) window origin on a monitor's
-/// work area without ever panicking when `height_px` exceeds the work area (e.g. high DPI).
-pub(crate) fn compute_window_position(
-    work_left: i32,
-    work_top: i32,
-    work_right: i32,
-    work_bottom: i32,
-    width_px: i32,
-    height_px: i32,
-) -> (i32, i32) {
-    let work_w = (work_right - work_left).max(0);
-    let work_h = (work_bottom - work_top).max(0);
-    let x = work_left + ((work_w - width_px).max(0)) / 2;
-
-    if work_h <= height_px {
-        return (x, work_top);
-    }
-    let raw_y = work_top + ((work_h - height_px) as f32 * 0.26) as i32;
-    let max_y = work_bottom - height_px;
-    let min_y = (work_top + 16).min(max_y);
-    (x, raw_y.clamp(min_y, max_y))
-}
-
 #[cfg(test)]
 mod tests {
     use sling_core::BackdropStyle;
 
+    use super::apply_tool_window_ex_style_bits;
     use super::backdrop::{
         ACCENT_DISABLED, ACCENT_ENABLE_ACRYLICBLURBEHIND, ACCENT_ENABLE_BLURBEHIND,
         backdrop_uses_stripped_frame, requires_post_show_backdrop_refresh,
         should_skip_redundant_win11_dwm, win10_accent_policy,
     };
     use super::frame::{restore_frame_style_bits, strip_frame_style_bits};
-    use super::{
-        apply_tool_window_ex_style_bits, compute_physical_outer_size, compute_window_position,
+    use super::placement::{
+        compute_bounded_client_insets, compute_bounded_frame_insets, compute_fullscreen_outer_rect,
+        compute_physical_outer_size, compute_window_position,
     };
 
     #[test]
@@ -473,7 +297,6 @@ mod tests {
             BackdropStyle::Blur,
             true
         ));
-        // On Windows 10, all glass backdrops use stripped WCA frame + post-show refresh.
         for style in [
             BackdropStyle::Acrylic,
             BackdropStyle::Mica,
@@ -501,7 +324,6 @@ mod tests {
             false,
             true
         ));
-        // Must NOT skip if dark mode, style, or HWND changed, or if WCA / Win10 / Blur is used.
         assert!(!should_skip_redundant_win11_dwm(
             cached,
             0x1234,
@@ -554,18 +376,13 @@ mod tests {
 
     #[test]
     fn tool_window_ex_style_clears_appwindow_and_sets_toolwindow_across_frame_changes() {
-        let initial_ex = 0x0024_0108; // NOREDIRECTIONBITMAP | APPWINDOW | WINDOWEDGE | TOPMOST
+        let initial_ex = 0x0024_0108;
         let tool_ex = apply_tool_window_ex_style_bits(initial_ex);
         assert_eq!(tool_ex & 0x0004_0000, 0, "WS_EX_APPWINDOW must be cleared");
         assert_ne!(tool_ex & 0x0000_0080, 0, "WS_EX_TOOLWINDOW must be set");
-        assert_eq!(
-            tool_ex & 0x0020_0108,
-            0x0020_0108,
-            "unrelated ex-style bits must be preserved"
-        );
+        assert_eq!(tool_ex & 0x0020_0108, 0x0020_0108);
         assert_eq!(apply_tool_window_ex_style_bits(tool_ex), tool_ex);
 
-        // Backdrop strip/restore on Win10/Win11 must preserve WS_EX_TOOLWINDOW and keep APPWINDOW off.
         let (_, stripped_ex) = strip_frame_style_bits(0x14C8_0000, tool_ex);
         assert_ne!(stripped_ex & 0x0000_0080, 0);
         assert_eq!(stripped_ex & 0x0004_0000, 0);
@@ -606,10 +423,26 @@ mod tests {
             compute_physical_outer_size(820.0, 548.0, 96, 16, 8),
             (836, 556)
         );
-        // Compact single-bar height (~58px) must NOT be clamped up to 240px.
         assert_eq!(
             compute_physical_outer_size(820.0, 58.0, 96, 0, 0),
             (820, 58)
+        );
+    }
+
+    #[test]
+    fn fullscreen_outer_rect_covers_full_monitor_and_compensates_frame_insets() {
+        assert_eq!(
+            compute_fullscreen_outer_rect(0, 0, 1920, 1080, 0, 0, 0, 0),
+            (0, 0, 1920, 1080)
+        );
+        assert_eq!(
+            compute_fullscreen_outer_rect(0, 0, 2560, 1440, 8, 0, 8, 8),
+            (-8, 0, 2576, 1448)
+        );
+        // Secondary monitor to the left with negative coordinates.
+        assert_eq!(
+            compute_fullscreen_outer_rect(-1920, -120, 0, 960, 7, 0, 7, 7),
+            (-1927, -120, 1934, 1087)
         );
     }
 
@@ -656,5 +489,26 @@ mod tests {
         let (x, y) = compute_window_position(-1920, -200, 0, 840, 820, 548);
         assert_eq!(x, -1370);
         assert!((-184..=292).contains(&y));
+    }
+
+    #[test]
+    fn bounded_insets_reject_minimized_rects_and_clamp_implausible_edges() {
+        // Minimized (`IsIconic`) HWND reports (-32000, -32000) window rect with 0x0 client rect.
+        assert_eq!(
+            compute_bounded_client_insets(-32000, -32000, -31840, -31972, 0, 0, 0, 0),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(compute_bounded_frame_insets(160, 28, 0, 0), (0, 0));
+        // Typical Win11 invisible resize border (8px left/right/bottom, 0px top) passes intact.
+        assert_eq!(
+            compute_bounded_client_insets(100, 100, 936, 656, 108, 100, 820, 548),
+            (8, 0, 8, 8)
+        );
+        assert_eq!(compute_bounded_frame_insets(836, 556, 820, 548), (16, 8));
+        // Implausibly large transient offsets are clamped cleanly to <= 64px per edge.
+        assert_eq!(
+            compute_bounded_client_insets(-500, -500, 2000, 2000, 0, 0, 800, 600),
+            (64, 64, 64, 64)
+        );
     }
 }

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-22
+
 ### Added
 - **Fullscreen Launchpad Mode & Configurable Default Launch State (M6.10)**:
   - **Edge-to-Edge macOS Launchpad Aesthetic Covering the Taskbar**: Added `LauncherLayoutMode::Fullscreen` (`全屏启动台` / `Fullscreen`) alongside `Standard` (Floating) and `Compact`, letting users choose Floating or Fullscreen as their default launch state in Settings → General & UI and live-toggle anytime via **`F11`** or the header expand/collapse button.

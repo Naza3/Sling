@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
 ### Added & Changed
 - **AI Gateway Workbench, Customizable Category Groups & Sidebar Category Grid (M6.9)**:
   - **Gateway Presets, `/models` Probe & Reasoning Effort**: Upgraded Settings → AI with one-click presets (`Magpie`/`Ollama`/`LM Studio`/`DeepSeek`/`OpenAI`), live `GET /models` connectivity + model capability discovery (clickable model chips), configurable `reasoning_effort` (`Auto`/`Off`/`Low`/`Medium`/`High`) with automatic HTTP 400/422 fallback, and `60s` default batch timeout.

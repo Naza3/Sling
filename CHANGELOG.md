@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Fullscreen Launchpad Mode & Configurable Default Launch State (M6.10)**:
+  - **Edge-to-Edge macOS Launchpad Aesthetic Covering the Taskbar**: Added `LauncherLayoutMode::Fullscreen` (`全屏启动台` / `Fullscreen`) alongside `Standard` (Floating) and `Compact`, letting users choose Floating or Fullscreen as their default launch state in Settings → General & UI and live-toggle anytime via **`F11`** or the header expand/collapse button.
+  - **Bespoke Glass Gallery & Spotlight Overlay**: Built `sling-ui::launchpad_view` (`{mod,header,card}.rs`) with a centered floating command capsule, symmetrical source-filter & utility docks, horizontal glass category ribbon (`Pinned` / `All` / custom groups / `Needs Review`), responsive `164×118` hero cards with `48×48` frosted squircle icon halos and 1-line AI functional summaries, full 2D arrow navigation (`↑↓←→`), click-empty-backdrop dismissal, optional `Ctrl+I` right glass Inspector drawer, and a centered frosted Spotlight panel so inline Calculator, Web Search, Custom Providers, and Everything File Search work seamlessly inside Fullscreen.
+  - **Zero-Idle-VRAM Shrink & Multi-Monitor Precision**: Added `sling-win::window_ctrl::placement` (`rcMonitor` full-monitor placement with exact client-inset compensation, `DWMWCP_DONOTROUND` edge-to-edge corners, `HWND_TOPMOST` taskbar coverage with automatic topmost yield for native Explorer/uninstaller dialogs) and automatic hidden-HWND shrink-back on hide (`shrink_hidden_to_floating`) so 2K/4K fullscreen swapchains are released while idle in tray.
+
 ## [0.3.0] - 2026-12-22
 
 ### Added & Changed

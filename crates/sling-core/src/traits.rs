@@ -271,11 +271,21 @@ pub trait JsonHttpClient: Send + Sync {
         timeout_ms: u32,
     ) -> SlingResult<String>;
 
-    /// Issues an HTTPS/HTTP GET request expecting a JSON response body (no auth header, no redirects).
+    /// Issues an HTTPS/HTTP GET request expecting a JSON/text response body (no auth header, no redirects).
     fn get_json(&self, _url: &str, _timeout_ms: u32) -> SlingResult<String> {
         Err(SlingError::Platform(
             "HTTP GET transport is not supported by this client".into(),
         ))
+    }
+
+    /// Issues an HTTPS/HTTP GET request with an optional Bearer token (used by `/v1/models` probes).
+    fn get_json_with_auth(
+        &self,
+        url: &str,
+        _bearer_token: Option<&str>,
+        timeout_ms: u32,
+    ) -> SlingResult<String> {
+        self.get_json(url, timeout_ms)
     }
 }
 

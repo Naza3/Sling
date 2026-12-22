@@ -108,6 +108,39 @@ impl SlingLauncher {
         .detach();
     }
 
+    pub fn set_metadata_category_draft(
+        &mut self,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = &mut self.metadata_editor {
+            let text = label.to_string();
+            editor
+                .category_input
+                .update(cx, |i, cx| i.set_value(text, window, cx));
+            // Explicit click on a quick-pick pill confirms user intent to set/lock this category.
+            editor.initial_category_text.clear();
+            let cfg = self.engine.config();
+            if let Some(id) = sling_core::normalize_category_id(label, &cfg.categories) {
+                editor.current_category_id = id.into();
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn reset_metadata_category(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.metadata_editor {
+            editor
+                .category_input
+                .update(cx, |i, cx| i.set_value("", window, cx));
+            editor.has_manual_category = false;
+            editor.initial_category_text.clear();
+            editor.current_category_id = sling_core::UNCATEGORIZED_ID.into();
+            cx.notify();
+        }
+    }
+
     pub fn close_metadata_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.metadata_editor = None;
         self.sync_window_size(window, cx);
@@ -126,32 +159,44 @@ impl SlingLauncher {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
-        let category = {
-            let trimmed = category_raw.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
-        };
 
         let engine = Arc::clone(&self.engine);
         let app_id = editor.app_id;
         let app_name = editor.app_name;
+        let keep_auto_category = !editor.has_manual_category
+            && !editor.initial_category_text.is_empty()
+            && category_raw.trim() == editor.initial_category_text.trim();
 
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    engine.update_alias_and_category(&app_id, &aliases, category.as_deref())
+                    let resolved_cat = if keep_auto_category {
+                        None
+                    } else {
+                        SlingLauncher::resolve_or_create_category_sync(&engine, &category_raw)
+                    };
+                    engine.update_alias_and_category(&app_id, &aliases, resolved_cat.as_deref())
                 })
                 .await;
-            if let Ok(snap) = res {
-                let _ = this.update(cx, |view, cx| {
+            let _ = this.update(cx, |view, cx| match res {
+                Ok(snap) => {
                     let msg = match view.lang {
                         UiLanguage::ZhCn => format!("已保存 {app_name} 的别名与分类"),
                         UiLanguage::EnUs => format!("Saved aliases & category for {app_name}"),
                     };
                     view.status_toast = Some((msg.into(), true));
                     view.apply_snapshot(snap, cx);
-                });
-            }
+                }
+                Err(err) => {
+                    let msg = match view.lang {
+                        UiLanguage::ZhCn => format!("保存元数据失败: {err}"),
+                        UiLanguage::EnUs => format!("Failed to save metadata: {err}"),
+                    };
+                    view.status_toast = Some((msg.into(), false));
+                    cx.notify();
+                }
+            });
         })
         .detach();
 

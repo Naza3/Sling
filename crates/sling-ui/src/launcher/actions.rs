@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    AppContext as _, ClipboardItem, Context, Focusable as _, Window,
+    AppContext as _, ClipboardItem, Context, Focusable as _, SharedString, Window,
     component::{Theme, ThemeMode, input::InputState},
 };
 use sling_core::{LaunchSpec, ResidencyMode, SourceKind, ThemePreference, UiLanguage};
@@ -190,7 +190,13 @@ impl SlingLauncher {
             AppActionKind::EditMetadata => {
                 let t = strings(self.lang);
                 let initial_aliases = item.custom_aliases.join(", ");
-                let initial_category = item.category.clone();
+                let initial_category = if item.category_id.as_ref() == sling_core::UNCATEGORIZED_ID
+                {
+                    SharedString::new_static("")
+                } else {
+                    item.category.clone()
+                };
+                let initial_category_text = initial_category.to_string();
                 let aliases_input = cx.new(|cx| {
                     let mut st =
                         InputState::new(window, cx).placeholder(t.meta_aliases_placeholder);
@@ -211,8 +217,12 @@ impl SlingLauncher {
                 self.metadata_editor = Some(MetadataEditorState {
                     app_id: item.id,
                     app_name: item.name,
+                    has_manual_category: item.has_manual_category,
+                    current_category_id: item.category_id,
+                    initial_category_text,
                     aliases_input,
                     category_input,
+                    body_scroll_handle: gpui_kit::ScrollHandle::new(),
                 });
                 self.sync_window_size(window, cx);
                 cx.notify();
@@ -337,7 +347,13 @@ impl SlingLauncher {
                 return;
             }
             if modal.active_tab == crate::settings_modal::SettingsTab::Ai {
-                self.save_ai_settings(window, cx);
+                if modal.ai_cat_name_input.focus_handle(cx).is_focused(window)
+                    || modal.ai_cat_hint_input.focus_handle(cx).is_focused(window)
+                {
+                    self.add_category_from_settings(window, cx);
+                } else {
+                    self.save_ai_settings(window, cx);
+                }
             } else if modal.active_tab == crate::settings_modal::SettingsTab::Extensions {
                 if modal
                     .everything_prefix_input

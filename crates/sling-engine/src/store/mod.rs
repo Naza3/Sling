@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, params};
-use sling_core::{AppEntry, AppId, IconKey, ScoreBreakdown, SlingError, SlingResult, SourceKind};
+use sling_core::{
+    AiConfidence, AppEntry, AppId, IconKey, ScoreBreakdown, SlingError, SlingResult, SourceKind,
+};
 
 /// Structured offline-catalog or AI enrichment persisted separately from `user_overrides`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,6 +18,7 @@ pub struct AiEnrichmentRecord {
     pub summary: String,
     pub keywords: Vec<String>,
     pub source_model: String,
+    pub confidence: AiConfidence,
 }
 
 /// Merged view of an indexed application combining discovered metadata,
@@ -31,6 +34,7 @@ pub struct IndexedApp {
     pub ai_summary: Option<String>,
     pub ai_keywords: Vec<String>,
     pub ai_source_model: Option<String>,
+    pub ai_confidence: Option<AiConfidence>,
     pub pinned: bool,
     pub hidden: bool,
     pub launch_count: u32,
@@ -116,8 +120,8 @@ impl Store {
                         app_id, source_kind, name, subtitle, description,
                         target_path, working_dir, version, aliases_json,
                         category, tags_json, icon_key, pe_score_json,
-                        usb_relative, last_seen_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                        usb_relative, resolved_target, last_seen_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 )
                 .map_err(db_err)?;
 
@@ -126,6 +130,10 @@ impl Store {
                     serde_json::to_string(&e.aliases).unwrap_or_else(|_| "[]".into());
                 let tags_json = serde_json::to_string(&e.tags).unwrap_or_else(|_| "[]".into());
                 let pe_score_json = e.score.as_ref().and_then(|s| serde_json::to_string(s).ok());
+                let resolved_target = e
+                    .resolved_target
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned());
                 stmt.execute(params![
                     e.id.as_str(),
                     source_to_str(e.source),
@@ -141,6 +149,7 @@ impl Store {
                     e.icon_key.as_ref().map(|k| k.0.as_str()),
                     pe_score_json.as_deref(),
                     i64::from(e.usb_relative),
+                    resolved_target.as_deref(),
                     now,
                 ])
                 .map_err(db_err)?;
@@ -162,8 +171,8 @@ impl Store {
             let mut stmt = tx
                 .prepare(
                     "INSERT OR REPLACE INTO ai_enrichment (
-                        app_id, category, summary, keywords_json, source_model, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        app_id, category, summary, keywords_json, source_model, confidence, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 )
                 .map_err(db_err)?;
             for row in rows {
@@ -175,6 +184,7 @@ impl Store {
                     &row.summary,
                     keywords_json,
                     &row.source_model,
+                    row.confidence.as_str(),
                     now,
                 ])
                 .map_err(db_err)?;
@@ -202,8 +212,8 @@ impl Store {
             let mut stmt = tx
                 .prepare(
                     "INSERT OR IGNORE INTO ai_enrichment (
-                        app_id, category, summary, keywords_json, source_model, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        app_id, category, summary, keywords_json, source_model, confidence, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 )
                 .map_err(db_err)?;
             for row in rows {
@@ -215,6 +225,7 @@ impl Store {
                     &row.summary,
                     keywords_json,
                     &row.source_model,
+                    row.confidence.as_str(),
                     now,
                 ])
                 .map_err(db_err)?;
@@ -236,7 +247,8 @@ impl Store {
                     o.custom_name, o.aliases_json, o.category, o.custom_cwd,
                     COALESCE(o.pinned, 0), COALESCE(o.hidden, 0),
                     COALESCE(u.launch_count, 0), u.last_launched_at, COALESCE(u.frecency_score, 0.0),
-                    a.category, a.summary, a.keywords_json, a.source_model
+                    a.category, a.summary, a.keywords_json, a.source_model, a.confidence,
+                    d.resolved_target
                 FROM discovered_apps d
                 LEFT JOIN user_overrides o ON d.app_id = o.app_id
                 LEFT JOIN usage_stats u ON d.app_id = u.app_id
@@ -266,6 +278,8 @@ impl Store {
                 let ai_summary: Option<String> = row.get(24)?;
                 let ai_keywords_raw: Option<String> = row.get(25)?;
                 let ai_source_model: Option<String> = row.get(26)?;
+                let ai_confidence_raw: Option<String> = row.get(27)?;
+                let resolved_target_raw: Option<String> = row.get(28)?;
 
                 let entry = AppEntry {
                     id: AppId::new(id),
@@ -284,7 +298,9 @@ impl Store {
                         .as_deref()
                         .and_then(|raw| serde_json::from_str::<ScoreBreakdown>(raw).ok()),
                     usb_relative: usb_rel != 0,
-                    resolved_target: None,
+                    resolved_target: resolved_target_raw
+                        .filter(|s| !s.is_empty())
+                        .map(PathBuf::from),
                     distinct_instance: false,
                 };
 
@@ -304,6 +320,7 @@ impl Store {
                         .and_then(|raw| serde_json::from_str(raw).ok())
                         .unwrap_or_default(),
                     ai_source_model,
+                    ai_confidence: ai_confidence_raw.as_deref().map(AiConfidence::parse_str),
                     pinned: pinned != 0,
                     hidden: hidden != 0,
                     launch_count: launch_count.max(0) as u32,
@@ -434,6 +451,7 @@ mod tests {
                     summary: "旧错误分类".into(),
                     keywords: vec!["截图".into()],
                     source_model: "offline-catalog".into(),
+                    confidence: AiConfidence::High,
                 },
                 AiEnrichmentRecord {
                     app_id: removed_match.id.clone(),
@@ -441,6 +459,7 @@ mod tests {
                     summary: "已移除词条".into(),
                     keywords: vec!["截图".into()],
                     source_model: "offline-catalog".into(),
+                    confidence: AiConfidence::High,
                 },
                 AiEnrichmentRecord {
                     app_id: llm_app.id.clone(),
@@ -448,6 +467,7 @@ mod tests {
                     summary: "LLM 生成简介".into(),
                     keywords: vec!["定制".into()],
                     source_model: "gpt-4o-mini".into(),
+                    confidence: AiConfidence::Medium,
                 },
             ])
             .unwrap();
@@ -460,6 +480,7 @@ mod tests {
                     summary: "极速轻量看图工具".into(),
                     keywords: vec!["看图".into()],
                     source_model: "offline-catalog".into(),
+                    confidence: AiConfidence::High,
                 },
                 AiEnrichmentRecord {
                     app_id: llm_app.id.clone(),
@@ -467,6 +488,7 @@ mod tests {
                     summary: "不应覆盖 LLM".into(),
                     keywords: vec![],
                     source_model: "offline-catalog".into(),
+                    confidence: AiConfidence::High,
                 },
             ])
             .unwrap();
@@ -511,10 +533,10 @@ mod tests {
         {
             let store = Store::open(&db).unwrap();
             assert_eq!(store.load_indexed_apps().unwrap().len(), 1);
-            // Simulate a corrupted legacy DB with user_version=4 and a missing table.
+            // Simulate a corrupted legacy DB with user_version=9 and a missing table.
             store
                 .conn
-                .execute_batch("DROP TABLE ai_enrichment; PRAGMA user_version = 4;")
+                .execute_batch("DROP TABLE ai_enrichment; PRAGMA user_version = 9;")
                 .unwrap();
         }
         let healed = Store::open(&db).unwrap();
@@ -523,7 +545,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version;", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 4, "schema self-heal must not downgrade user_version");
+        assert_eq!(ver, 9, "schema self-heal must not downgrade user_version");
     }
 
     #[test]
@@ -550,6 +572,7 @@ mod tests {
                             product_name: Some("Demo".into()),
                             file_description: Some("Demo Tool".into()),
                             file_version: Some("1.2.3".into()),
+                            company_name: Some("Demo Corp".into()),
                         },
                     }),
                 },
@@ -598,5 +621,122 @@ mod tests {
         assert_eq!(neg.file_size, 12);
         assert_eq!(neg.mtime_ms, 1_700_000_000_456);
         assert!(neg.metadata.is_none());
+    }
+
+    #[test]
+    fn v3_database_upgrades_losslessly_to_v4_and_invalidates_stale_pe_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("legacy_v3.db");
+
+        // Build an exact user_version = 3 database lacking `ai_enrichment.confidence` and `pe_cache.company_name`.
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE portable_roots (
+                    root_id TEXT PRIMARY KEY,
+                    label TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    volume_serial TEXT,
+                    max_depth INTEGER NOT NULL DEFAULT 3,
+                    enabled INTEGER NOT NULL DEFAULT 1
+                );
+                CREATE TABLE discovered_apps (
+                    app_id TEXT PRIMARY KEY,
+                    source_kind TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    subtitle TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    target_path TEXT NOT NULL,
+                    working_dir TEXT NOT NULL,
+                    version TEXT,
+                    aliases_json TEXT NOT NULL,
+                    category TEXT,
+                    tags_json TEXT NOT NULL,
+                    icon_key TEXT,
+                    pe_score_json TEXT,
+                    usb_relative INTEGER NOT NULL DEFAULT 0,
+                    last_seen_at INTEGER NOT NULL
+                );
+                CREATE TABLE user_overrides (
+                    app_id TEXT PRIMARY KEY,
+                    custom_name TEXT,
+                    aliases_json TEXT NOT NULL DEFAULT '[]',
+                    category TEXT,
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    custom_args_json TEXT,
+                    custom_cwd TEXT,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    hidden INTEGER NOT NULL DEFAULT 0,
+                    sort_order INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE usage_stats (
+                    app_id TEXT PRIMARY KEY,
+                    launch_count INTEGER NOT NULL DEFAULT 0,
+                    last_launched_at INTEGER,
+                    frecency_score REAL NOT NULL DEFAULT 0.0
+                );
+                CREATE TABLE query_memory (
+                    normalized_query TEXT NOT NULL,
+                    app_id TEXT NOT NULL,
+                    hit_count INTEGER NOT NULL DEFAULT 1,
+                    last_used_at INTEGER NOT NULL,
+                    PRIMARY KEY (normalized_query, app_id)
+                );
+                CREATE TABLE ai_enrichment (
+                    app_id TEXT PRIMARY KEY,
+                    category TEXT,
+                    summary TEXT NOT NULL,
+                    keywords_json TEXT NOT NULL DEFAULT '[]',
+                    source_model TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE pe_cache (
+                    path_key TEXT PRIMARY KEY,
+                    file_size INTEGER NOT NULL,
+                    mtime_ms INTEGER NOT NULL,
+                    valid_pe INTEGER NOT NULL,
+                    arch_u16 INTEGER NOT NULL,
+                    subsystem_u16 INTEGER NOT NULL,
+                    has_icon INTEGER NOT NULL,
+                    product_name TEXT,
+                    file_description TEXT,
+                    file_version TEXT
+                );
+                INSERT INTO discovered_apps (app_id, source_kind, name, subtitle, description, target_path, working_dir, aliases_json, tags_json, last_seen_at)
+                    VALUES ('portable::r1::pot/pot.exe', 'portable', 'PotPlayer', 'D:\\P\\pot.exe', 'Player', 'D:\\P\\pot.exe', 'D:\\P', '[]', '[]', 1700000000);
+                INSERT INTO user_overrides (app_id, pinned, category, aliases_json)
+                    VALUES ('portable::r1::pot/pot.exe', 1, 'media', '[\"pot\"]');
+                INSERT INTO ai_enrichment (app_id, category, summary, keywords_json, source_model, updated_at)
+                    VALUES ('portable::r1::pot/pot.exe', '影音媒体', '本地视频播放器', '[\"播放\"]', 'qwen', 1700000000);
+                INSERT INTO pe_cache (path_key, file_size, mtime_ms, valid_pe, arch_u16, subsystem_u16, has_icon, product_name)
+                    VALUES ('d:\\p\\pot.exe', 1024, 1700000000, 1, 34404, 2, 1, 'PotPlayer');
+                PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        }
+
+        let store = Store::open(&db).unwrap();
+        let ver: i64 = store
+            .conn
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, 5, "v3 DB must upgrade cleanly to user_version = 5");
+
+        let apps = store.load_indexed_apps().unwrap();
+        assert_eq!(apps.len(), 1);
+        let pot = &apps[0];
+        assert!(pot.pinned, "user pin must survive v3->v4 upgrade");
+        assert_eq!(pot.custom_category.as_deref(), Some("media"));
+        assert_eq!(pot.ai_summary.as_deref(), Some("本地视频播放器"));
+        assert_eq!(
+            pot.ai_confidence,
+            Some(AiConfidence::High),
+            "legacy v3 ai_enrichment rows must default to High confidence"
+        );
+        assert_eq!(
+            store.load_pe_cache().unwrap().len(),
+            0,
+            "stale v3 pe_cache rows lacking company_name must be invalidated on v4 migration"
+        );
     }
 }

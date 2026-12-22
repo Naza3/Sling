@@ -2949,3 +2949,480 @@ fn six_provider_cards_at_22px_scroll_inside_virtual_list_and_prepare_for_hide_cl
         22
     );
 }
+
+#[gpui_kit::test]
+fn ai_probe_custom_categories_and_category_grid_sidebar_flow(cx: &mut TestAppContext) {
+    struct ProbeAndAiHttp;
+    impl sling_core::JsonHttpClient for ProbeAndAiHttp {
+        fn post_json(
+            &self,
+            _url: &str,
+            _bearer_token: Option<&str>,
+            _body_json: &str,
+            _timeout_ms: u32,
+        ) -> sling_core::SlingResult<String> {
+            Ok(r#"{"choices":[{"message":{"content":"{\"items\":[{\"idx\":0,\"category\":\"dev\",\"summary\":\"十六进制查看工具\",\"keywords\":[\"十六进制\"],\"confidence\":\"high\"}]}"}}]}"#.into())
+        }
+
+        fn get_json(&self, _url: &str, _timeout_ms: u32) -> sling_core::SlingResult<String> {
+            Ok(r#"{"data":[{"id":"workbuddy/deepseek-v4.1-flash","display_name":"DeepSeek V4.1 Flash","reasoning":true,"reasoning_levels":["none","low","high"]},{"id":"qwen2.5:7b"}]}"#.into())
+        }
+    }
+
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let callbacks = LauncherCallbacks {
+        ai_http_client: Some(Arc::new(ProbeAndAiHttp)),
+        ..LauncherCallbacks::default()
+    };
+    let (handle, _launcher) = open_launcher(cx, Arc::clone(&engine), executor, callbacks);
+
+    // 1. Open Settings -> AI tab -> apply Magpie preset -> probe /models -> pick model,
+    //    reasoning effort, web lookup mode, and add a custom category group.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-,", cx);
+        window.click("settings-tab-ai", cx);
+        window.click("ai-preset-magpie", cx);
+        window.click("ai-probe-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(engine.config().ai.base_url, "http://127.0.0.1:3425/v1");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("ai-probe-status").is_some(),
+            "probe status banner must appear after /models probe"
+        );
+        assert!(
+            window.try_find("ai-model-pick-0").is_some(),
+            "discovered models must render as clickable chips"
+        );
+        window.click("ai-model-pick-1", cx);
+        window.click("ai-effort-Low", cx);
+        window.click("ai-lookup-GitHubThenBing", cx);
+        window.scroll(
+            "settings-ai-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-900.0))),
+            cx,
+        );
+        window.click("cat-name-box", cx);
+        window.input("AI 工具", cx);
+        window.click("cat-add-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let cfg = engine.config();
+    assert_eq!(cfg.ai.model, "workbuddy/deepseek-v4.1-flash");
+    assert_eq!(cfg.ai.reasoning_effort, sling_core::AiReasoningEffort::Low);
+    assert_eq!(
+        cfg.ai.web_lookup,
+        sling_core::AiWebLookupMode::GitHubThenBing
+    );
+    let custom_cat = cfg
+        .categories
+        .iter()
+        .find(|c| c.name_zh == "AI 工具")
+        .cloned()
+        .expect("custom category must be added to config.categories");
+
+    // 2. Delete the custom category cleanly, close Settings, switch to Category Grid (`Ctrl+G`),
+    //    verify sidebar renders and category filtering + Esc step-back work smoothly.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(
+            gpui_kit::SharedString::from(format!("cat-del-{}", custom_cat.id)),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        !engine
+            .config()
+            .categories
+            .iter()
+            .any(|c| c.id == custom_cat.id),
+        "deleted custom category must be removed from config"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-close-btn", cx);
+        window.press("ctrl-g", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("grid-sidebar").is_some(),
+            "Category Grid must render the left category navigation sidebar"
+        );
+        // Click a sidebar nav item, then step back to All via Esc.
+        window.click(("grid-nav", 1usize), cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        // Open `Ctrl+E` metadata editor, quick-pick category pill #0 (`dev`), and save!
+        window.press("ctrl-e", cx);
+        window.render_frame(cx);
+        window.click(("meta-cat-pill", 0usize), cx);
+        window.click("meta-save-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        engine
+            .snapshot()
+            .entries
+            .iter()
+            .any(|a| a.custom_category.as_deref() == Some("dev")),
+        "quick-pick category pill in Ctrl+E must persist manual category override"
+    );
+}
+
+#[gpui_kit::test]
+fn m69_review_hardening_22px_bounds_enter_category_english_errors_and_alias_lock(
+    cx: &mut TestAppContext,
+) {
+    struct FailingCloudHttp;
+    impl sling_core::JsonHttpClient for FailingCloudHttp {
+        fn post_json(
+            &self,
+            _url: &str,
+            _bearer_token: Option<&str>,
+            _body_json: &str,
+            _timeout_ms: u32,
+        ) -> sling_core::SlingResult<String> {
+            Err(sling_core::SlingError::Platform("HTTP 500: boom".into()))
+        }
+
+        fn get_json(&self, _url: &str, _timeout_ms: u32) -> sling_core::SlingResult<String> {
+            Err(sling_core::SlingError::Platform("HTTP 500: boom".into()))
+        }
+    }
+
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let saved_keys = Arc::new(Mutex::new(Vec::<String>::new()));
+    let saved_keys_w = Arc::clone(&saved_keys);
+    let callbacks = LauncherCallbacks {
+        system_locale: "en-US".to_string(),
+        ai_http_client: Some(Arc::new(FailingCloudHttp)),
+        save_ai_key: Arc::new(move |k| {
+            saved_keys_w.lock().unwrap().push(k.to_string());
+            Ok(())
+        }),
+        ..LauncherCallbacks::default()
+    };
+    let (handle, launcher) = open_launcher(cx, Arc::clone(&engine), executor, callbacks);
+
+    // 1. At max 22px font size, Ctrl+K popover, cursor-anchored right-click popover, and Ctrl+E
+    //    metadata editor Save/Cancel footer must all remain inside viewport bounds.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.set_font_size_px(22, window, cx));
+        window.render_frame(cx);
+        let vp = window.viewport_size();
+
+        // Ctrl+K bottom-docked actions popover
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        let pop = window.find("actions-popover").bounds();
+        assert!(
+            f32::from(pop.top()) >= 0.0 && pop.bottom() <= vp.height && pop.right() <= vp.width,
+            "Ctrl+K popover clipped viewport at 22px: pop={pop:?}, vp={vp:?}"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // Right-click anchored near y=110px
+        launcher.update(cx, |l, cx| {
+            l.open_context_menu_for(0, Some(gpui_kit::point(px(200.0), px(110.0))), cx);
+        });
+        window.render_frame(cx);
+        let rc_pop = window.find("actions-popover").bounds();
+        assert!(
+            f32::from(rc_pop.top()) >= 0.0 && rc_pop.bottom() <= vp.height,
+            "Right-click popover clipped viewport at 22px: pop={rc_pop:?}, vp={vp:?}"
+        );
+        // 1-click quick category pill in actions popover must move the app into `dev`.
+        window.click(("act-quick-cat", 0usize), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        engine
+            .snapshot()
+            .entries
+            .iter()
+            .any(|a| a.custom_category.as_deref() == Some("dev")),
+        "1-click act-quick-cat pill must persist manual category override"
+    );
+
+    // 2. Ctrl+E at 22px keeps Save & Cancel visible, and alias-only edit on an AI/catalog-categorized
+    //    (non-manual) app must NOT lock its category into user_overrides.category.
+    let pot_before = engine
+        .snapshot()
+        .entries
+        .iter()
+        .find(|a| a.entry.name.contains("PotPlayer"))
+        .cloned()
+        .expect("PotPlayer fixture");
+    assert!(
+        pot_before.custom_category.is_none(),
+        "PotPlayer fixture should start with no manual category override"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.input("potplayer", cx);
+        window.render_frame(cx);
+        let vp = window.viewport_size();
+        window.press("ctrl-e", cx);
+        window.render_frame(cx);
+        let save_bounds = window.find("meta-save-btn").bounds();
+        let cancel_bounds = window.find("meta-cancel-btn").bounds();
+        assert!(
+            save_bounds.bottom() <= vp.height && cancel_bounds.bottom() <= vp.height,
+            "Ctrl+E footer buttons clipped at 22px: save={save_bounds:?}, vp={vp:?}"
+        );
+        // Aliases input is auto-focused: append an alias without touching category, then Save.
+        window.input("potvid", cx);
+        window.click("meta-save-btn", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let pot_mid = engine
+        .snapshot()
+        .entries
+        .iter()
+        .find(|a| a.entry.id == pot_before.entry.id)
+        .cloned()
+        .expect("PotPlayer entry");
+    assert!(
+        pot_mid.custom_aliases.iter().any(|a| a == "potvid"),
+        "alias edit must be persisted"
+    );
+    assert!(
+        pot_mid.custom_category.is_none(),
+        "alias-only Ctrl+E edit must NOT lock AI/catalog category as manual override (got {:?})",
+        pot_mid.custom_category
+    );
+
+    // Typing reserved name "未分类" in Ctrl+E must NOT persist "未分类" into user_overrides.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-e", cx);
+        window.render_frame(cx);
+        window.click("meta-category-box", cx);
+        window.press("ctrl-a", cx);
+        window.input("未分类", cx);
+        window.click("meta-save-btn", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let snap_after = engine.snapshot();
+    let pot_after = snap_after
+        .entries
+        .iter()
+        .find(|a| a.entry.id == pot_before.entry.id)
+        .unwrap();
+    assert!(
+        pot_after.custom_category.is_none(),
+        "boilerplate category name must never be stored in user_overrides"
+    );
+
+    // 3. Settings -> AI in English mode:
+    //    - Pressing Enter in `cat-name-box` adds the category (does not just save AI settings).
+    //    - Enabling web lookup while local_only is on shows `ai-web-lookup-local-warn`.
+    //    - Probing a cloud endpoint with local_only=true + newly typed key yields an English error
+    //      (zero CJK characters) AND still marks `has_ai_key = true` (revealing `ai-clear-key-btn`).
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx); // clear search query
+        window.press("ctrl-,", cx);
+        window.click("settings-tab-ai", cx);
+        window.click("ai-preset-openai", cx);
+        window.click("ai-toggle-local-only", cx); // re-lock LLM local-only while URL is api.openai.com
+        window.scroll(
+            "settings-ai-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-220.0))),
+            cx,
+        );
+        window.click("ai-lookup-GitHubOnly", cx);
+        window.render_frame(cx);
+        assert!(engine.config().ai.local_only);
+        assert_eq!(
+            engine.config().ai.web_lookup,
+            sling_core::AiWebLookupMode::GitHubOnly
+        );
+        assert!(
+            window.try_find("ai-web-lookup-local-warn").is_some(),
+            "local_only + network web_lookup must render explicit warning banner"
+        );
+        window.click("ai-api-key-box", cx);
+        window.input("sk-test-persist-on-fail", cx);
+        window.scroll(
+            "settings-ai-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(220.0))),
+            cx,
+        );
+        window.click("ai-probe-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let err_text = launcher
+            .read(cx)
+            .ai_probe_error_text()
+            .expect("probe must fail against cloud URL when local_only is on");
+        assert!(
+            !err_text
+                .chars()
+                .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+            "English UI probe error must not leak Chinese text: {err_text}"
+        );
+        window.scroll(
+            "settings-ai-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-260.0))),
+            cx,
+        );
+        assert!(
+            window.try_find("ai-clear-key-btn").is_some(),
+            "successfully saved API key must surface Clear Key button even when subsequent probe fails"
+        );
+
+        window.scroll(
+            "settings-ai-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-900.0))),
+            cx,
+        );
+        window.click("cat-name-box", cx);
+        window.input("Audio Lab", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert!(
+        engine
+            .config()
+            .categories
+            .iter()
+            .any(|c| c.name_en == "Audio Lab"),
+        "pressing Enter inside cat-name-box must add the category group"
+    );
+    assert!(
+        saved_keys
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|k| k == "sk-test-persist-on-fail")
+    );
+
+    // 4. Category Grid (`Ctrl+G`): selecting a category and then searching for a zero-hit query
+    //    must keep that active category visible in the sidebar (never vanish while active).
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-close-btn", cx);
+        window.press("ctrl-g", cx);
+        window.render_frame(cx);
+        // Click a specific category entry (index 1 is after All, or 2 if Pinned exists).
+        window.click(("grid-nav", 1usize), cx);
+        window.render_frame(cx);
+        window.input("zzz_no_such_app_xyz", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find(("grid-nav", 1usize)).is_some(),
+            "active category entry must stay visible in Ctrl+G sidebar during 0-hit search"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn probe_cancelled_by_save_does_not_wedge_probe_button(cx: &mut TestAppContext) {
+    struct GatedProbeHttp {
+        calls: AtomicUsize,
+        gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl sling_core::JsonHttpClient for GatedProbeHttp {
+        fn post_json(
+            &self,
+            _url: &str,
+            _bearer_token: Option<&str>,
+            _body_json: &str,
+            _timeout_ms: u32,
+        ) -> sling_core::SlingResult<String> {
+            Ok("{}".into())
+        }
+
+        fn get_json(&self, _url: &str, _timeout_ms: u32) -> sling_core::SlingResult<String> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                // First probe waits until the test clicks Save while Probing, then returns stale data.
+                let mut released = self.gate.0.lock().unwrap();
+                while !*released {
+                    released = self.gate.1.wait(released).unwrap();
+                }
+                Ok(r#"{"data":[{"id":"stale-model"}]}"#.into())
+            } else {
+                Ok(r#"{"data":[{"id":"fresh-model"}]}"#.into())
+            }
+        }
+    }
+
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let http = Arc::new(GatedProbeHttp {
+        calls: AtomicUsize::new(0),
+        gate: Arc::clone(&gate),
+    });
+    let callbacks = LauncherCallbacks {
+        ai_http_client: Some(Arc::clone(&http) as Arc<dyn sling_core::JsonHttpClient>),
+        ..LauncherCallbacks::default()
+    };
+    let (handle, _launcher) = open_launcher(cx, Arc::clone(&engine), executor, callbacks);
+
+    // 1. Start slow probe #1, then click Save while probe #1 is still in flight.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-,", cx);
+        window.click("settings-tab-ai", cx);
+        window.click("ai-preset-magpie", cx);
+        window.click("ai-probe-btn", cx);
+        window.render_frame(cx);
+        window.click("ai-save-btn", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    // Release slow probe #1 and drain tasks: stale probe must NOT overwrite model or wedge state.
+    {
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+    }
+    cx.run_until_parked();
+    assert_ne!(
+        engine.config().ai.model,
+        "stale-model",
+        "stale probe superseded by Save must not write its model"
+    );
+
+    // 2. Clicking Probe again must work immediately (not stuck in AiProbeUiState::Probing).
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ai-probe-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(
+        engine.config().ai.model,
+        "fresh-model",
+        "second probe after Save-cancel must execute and auto-select discovered model"
+    );
+    assert!(http.calls.load(Ordering::SeqCst) >= 2);
+}

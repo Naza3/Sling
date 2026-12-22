@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS discovered_apps (
     icon_key TEXT,
     pe_score_json TEXT,
     usb_relative INTEGER NOT NULL DEFAULT 0,
+    resolved_target TEXT,
     last_seen_at INTEGER NOT NULL
 );
 
@@ -65,6 +66,7 @@ CREATE TABLE IF NOT EXISTS ai_enrichment (
     summary TEXT NOT NULL,
     keywords_json TEXT NOT NULL DEFAULT '[]',
     source_model TEXT NOT NULL,
+    confidence TEXT NOT NULL DEFAULT 'high',
     updated_at INTEGER NOT NULL
 );
 
@@ -78,12 +80,13 @@ CREATE TABLE IF NOT EXISTS pe_cache (
     has_icon INTEGER NOT NULL,
     product_name TEXT,
     file_description TEXT,
-    file_version TEXT
+    file_version TEXT,
+    company_name TEXT
 );
 ";
 
 /// Configures connection-level PRAGMAs and skips DDL on daily cached startups once
-/// `user_version >= 3` and all 7 core tables are verified present in `sqlite_master`.
+/// `user_version >= 5` and all 7 core tables are verified present in `sqlite_master`.
 pub(super) fn configure_and_ensure_schema(conn: &Connection) -> SlingResult<()> {
     conn.execute_batch(
         "
@@ -100,7 +103,7 @@ pub(super) fn configure_and_ensure_schema(conn: &Connection) -> SlingResult<()> 
     let user_version: i64 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .map_err(db_err)?;
-    let table_count: i64 = if user_version >= 3 {
+    let table_count: i64 = if user_version >= 5 {
         conn.query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (
                 'portable_roots', 'discovered_apps', 'user_overrides',
@@ -114,17 +117,59 @@ pub(super) fn configure_and_ensure_schema(conn: &Connection) -> SlingResult<()> 
         0
     };
 
-    if user_version < 3 || table_count != 7 {
+    if user_version < 5 || table_count != 7 {
         conn.execute_batch("PRAGMA journal_mode = WAL;")
             .map_err(db_err)?;
-        let mut ddl = String::from("BEGIN IMMEDIATE;\n");
-        ddl.push_str(SCHEMA_TABLES_DDL);
-        if user_version < 3 {
-            ddl.push_str("PRAGMA user_version = 3;\n");
+        conn.execute_batch("BEGIN IMMEDIATE;").map_err(db_err)?;
+        let res = (|| -> SlingResult<()> {
+            conn.execute_batch(SCHEMA_TABLES_DDL).map_err(db_err)?;
+            ensure_column(conn, "discovered_apps", "resolved_target", "TEXT")?;
+            ensure_column(
+                conn,
+                "ai_enrichment",
+                "confidence",
+                "TEXT NOT NULL DEFAULT 'high'",
+            )?;
+            let added_company = ensure_column(conn, "pe_cache", "company_name", "TEXT")?;
+            if user_version < 4 || added_company {
+                // Invalidate legacy v3 PE cache rows so `company_name` backfills on next scan.
+                conn.execute("DELETE FROM pe_cache;", []).map_err(db_err)?;
+            }
+            if user_version < 5 {
+                conn.execute_batch("PRAGMA user_version = 5;")
+                    .map_err(db_err)?;
+            }
+            Ok(())
+        })();
+        match res {
+            Ok(()) => conn.execute_batch("COMMIT;").map_err(db_err)?,
+            Err(err) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                return Err(err);
+            }
         }
-        ddl.push_str("COMMIT;\n");
-        conn.execute_batch(&ddl).map_err(db_err)?;
     }
 
     Ok(())
+}
+
+fn ensure_column(conn: &Connection, table: &str, col: &str, col_def: &str) -> SlingResult<bool> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table});"))
+        .map_err(db_err)?;
+    let exists = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(db_err)?
+        .filter_map(Result::ok)
+        .any(|name| name.eq_ignore_ascii_case(col));
+    drop(stmt);
+    if !exists {
+        conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {col} {col_def};"),
+            [],
+        )
+        .map_err(db_err)?;
+        return Ok(true);
+    }
+    Ok(false)
 }

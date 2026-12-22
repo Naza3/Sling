@@ -7,7 +7,8 @@ use std::path::PathBuf;
 
 use sling_core::{AppEntry, AppId, DeduplicationPolicy, SourceKind};
 
-use self::signals::{EditionQualifiers, extract_signals, is_boilerplate_desc};
+pub(crate) use self::signals::is_boilerplate_desc;
+use self::signals::{EditionQualifiers, extract_signals};
 
 /// Transparent audit record describing a duplicate source folded into a winning entry.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -90,10 +90,13 @@ impl PortableDiscoverer {
         self.roots.iter().filter(|r| r.enabled)
     }
 
-    /// Runs portable discovery using an incremental [`PeScanCache`], skipping PE file opens for
-    /// binaries whose `(file_size, mtime_ms)` matches the cache and pruning deleted, removed, or
-    /// re-lettered entries while preserving disabled/offline USB roots.
-    pub fn discover_with_pe_cache(&self, pe_cache: &mut PeScanCache) -> SlingResult<Vec<AppEntry>> {
+    /// Runs portable discovery using an incremental [`PeScanCache`] and returns
+    /// `(discovered_entries, preserved_roots)` without pruning yet, allowing callers that also
+    /// inspect non-portable executables to finish before calling [`PeScanCache::prune_orphaned`].
+    pub fn discover_with_pe_cache_unpruned(
+        &self,
+        pe_cache: &mut PeScanCache,
+    ) -> SlingResult<(Vec<AppEntry>, Vec<String>)> {
         pe_cache.begin_scan();
         let mut results = Vec::new();
         let mut preserved_roots = Vec::new();
@@ -122,6 +125,14 @@ impl PortableDiscoverer {
                 }
             }
         }
+        Ok((results, preserved_roots))
+    }
+
+    /// Runs portable discovery using an incremental [`PeScanCache`], skipping PE file opens for
+    /// binaries whose `(file_size, mtime_ms)` matches the cache and pruning deleted, removed, or
+    /// re-lettered entries while preserving disabled/offline USB roots.
+    pub fn discover_with_pe_cache(&self, pe_cache: &mut PeScanCache) -> SlingResult<Vec<AppEntry>> {
+        let (results, preserved_roots) = self.discover_with_pe_cache_unpruned(pe_cache)?;
         pe_cache.prune_orphaned(&preserved_roots);
         Ok(results)
     }

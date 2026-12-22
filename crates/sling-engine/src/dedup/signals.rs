@@ -290,18 +290,21 @@ pub(super) fn normalize_display_name(raw_name: &str) -> Option<String> {
     Some(out)
 }
 
-pub(super) fn is_boilerplate_desc(desc: &str) -> bool {
+pub(crate) fn is_boilerplate_desc(desc: &str) -> bool {
     let trimmed = desc.trim();
     trimmed.is_empty()
         || trimmed.eq_ignore_ascii_case("Start Menu application")
         || trimmed.eq_ignore_ascii_case("Windows Start Menu application")
         || trimmed.eq_ignore_ascii_case("Windows App Paths registered executable")
         || trimmed.starts_with("Registered in Windows App Paths")
+        || trimmed.starts_with("Registered Windows tool")
         || trimmed.eq_ignore_ascii_case("Scoop managed application")
         || trimmed.eq_ignore_ascii_case("Scoop command shim")
+        || trimmed.starts_with("Scoop package")
         || trimmed.eq_ignore_ascii_case("Microsoft Store / UWP Application")
         || trimmed.starts_with("Windows Store / MSIX packaged app")
-        || trimmed.starts_with("Portable app discovered in ")
+        || trimmed.starts_with("Portable app ")
+        || trimmed.starts_with("Portable executable in ")
 }
 
 fn extract_qualifiers(

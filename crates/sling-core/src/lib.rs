@@ -1,5 +1,7 @@
 //! Pure Rust core domain models, platform traits, self-portable storage paths, and config schema.
 
+mod ai_config;
+mod categories;
 mod config;
 mod diagnostics;
 mod error;
@@ -10,9 +12,16 @@ mod update;
 mod update_install;
 mod web_shortcuts;
 
+pub use ai_config::{
+    AI_GATEWAY_PRESETS, AiConfidence, AiConfig, AiGatewayPreset, AiReasoningEffort, AiWebLookupMode,
+};
+pub use categories::{
+    CategoryDef, UNCATEGORIZED_ID, default_categories, is_boilerplate_category_name,
+    legacy_synonyms_for_slug, normalize_category_id, resolve_category, uncategorized_label,
+};
 pub use config::{
-    AiConfig, BackdropStyle, DeduplicationPolicy, LanguagePreference, LauncherLayoutMode,
-    ResidencyMode, SlingConfig, ThemePreference, UiLanguage,
+    BackdropStyle, DeduplicationPolicy, LanguagePreference, LauncherLayoutMode, ResidencyMode,
+    SlingConfig, ThemePreference, UiLanguage,
 };
 pub use diagnostics::{
     DiagnosticSummaryInput, MAX_LOG_BYTES, RollingFileLogger, format_diagnostic_summary,

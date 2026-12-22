@@ -41,6 +41,10 @@ pub struct Strings {
     pub grid_empty_title: &'static str,
     pub grid_empty_hint: &'static str,
     pub grid_drop_tip: &'static str,
+    pub grid_nav_pinned: &'static str,
+    pub grid_nav_all: &'static str,
+    pub grid_nav_review: &'static str,
+    pub grid_review_cta: &'static str,
 
     pub footer_select: &'static str,
     pub footer_filter: &'static str,
@@ -65,6 +69,10 @@ pub struct Strings {
     pub insp_btn_folder: &'static str,
     pub ai_badge_catalog: &'static str,
     pub ai_badge_model: &'static str,
+    pub ai_badge_manual: &'static str,
+    pub ai_badge_low_conf: &'static str,
+    pub act_quick_category: &'static str,
+    pub act_reset_category: &'static str,
 
     pub actions_header_prefix: &'static str,
     pub act_run_cmd: &'static str,
@@ -84,6 +92,8 @@ pub struct Strings {
     pub meta_aliases_placeholder: &'static str,
     pub meta_category_label: &'static str,
     pub meta_category_placeholder: &'static str,
+    pub meta_category_quick_pick: &'static str,
+    pub meta_category_reset: &'static str,
     pub meta_cancel: &'static str,
     pub meta_save: &'static str,
 
@@ -170,8 +180,23 @@ pub struct Strings {
     pub ai_key_empty_placeholder: &'static str,
     pub ai_save: &'static str,
     pub ai_clear_key: &'static str,
+    pub ai_probe_btn: &'static str,
+    pub ai_probing: &'static str,
+    pub ai_presets_label: &'static str,
+    pub ai_discovered_models_label: &'static str,
+    pub ai_reasoning_label: &'static str,
+    pub ai_web_lookup_label: &'static str,
+    pub ai_web_lookup_hint: &'static str,
+    pub ai_web_lookup_local_warn: &'static str,
     pub ai_running: &'static str,
     pub ai_run_btn: &'static str,
+    pub ai_reorganize_btn: &'static str,
+    pub cat_heading: &'static str,
+    pub cat_hint: &'static str,
+    pub cat_name_placeholder: &'static str,
+    pub cat_scope_placeholder: &'static str,
+    pub cat_add: &'static str,
+    pub cat_reset: &'static str,
 
     pub about_subtitle: &'static str,
     pub about_update_heading: &'static str,
@@ -355,5 +380,44 @@ pub fn storage_mode_label(mode: StorageMode, lang: UiLanguage) -> &'static str {
     match mode {
         StorageMode::Portable => t.storage_portable,
         StorageMode::Standard => t.storage_standard,
+    }
+}
+
+/// Translates engine-level AI errors cleanly for both Simplified Chinese and English UIs
+/// so raw Chinese messages never leak into English mode and English codes read naturally in Chinese.
+pub fn format_ai_error(err: &sling_core::SlingError, lang: UiLanguage) -> String {
+    match err {
+        sling_core::SlingError::Platform(msg) => format_ai_error_text(msg, lang),
+        other => format_ai_error_text(&other.to_string(), lang),
+    }
+}
+
+pub fn format_ai_error_text(raw: &str, lang: UiLanguage) -> String {
+    let clean = raw.strip_prefix("platform error: ").unwrap_or(raw).trim();
+    match (lang, clean) {
+        (UiLanguage::ZhCn, "AI enrichment is disabled in settings") => {
+            "AI 智能分类尚未开启，请先在设置中启用 AI 补全".into()
+        }
+        (UiLanguage::ZhCn, "AI Base URL is empty") => "请先填写 AI 接口 Base URL".into(),
+        (UiLanguage::ZhCn, "AI model name is empty") => {
+            "请先填写模型名称（或点击「检测并获取模型」自动选择）".into()
+        }
+        (UiLanguage::ZhCn, "Local-only LLM lock blocked non-loopback endpoint") => {
+            "AI 接口仅本机锁已开启：已拦截非 127.0.0.1 / localhost 连接".into()
+        }
+        (UiLanguage::ZhCn, "Endpoint responded, but /models JSON format was unrecognized") => {
+            "接口已响应，但 /models 返回格式无法解析".into()
+        }
+        (UiLanguage::ZhCn, "AI did not return valid JSON classification items") => {
+            "AI 未返回合法的 JSON 分类结果，请检查模型是否支持结构化输出".into()
+        }
+        (UiLanguage::ZhCn, s) if s.starts_with("Invalid AI response envelope JSON:") => {
+            format!(
+                "无法解析 AI 响应 JSON: {}",
+                s.trim_start_matches("Invalid AI response envelope JSON:")
+                    .trim()
+            )
+        }
+        _ => clean.to_string(),
     }
 }

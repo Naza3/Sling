@@ -1,7 +1,9 @@
 mod actions;
 mod ai_ops;
+mod ai_secret;
 mod appearance_ops;
 mod callbacks;
+mod category_ops;
 mod chrome;
 mod diagnostics_ops;
 mod extensions_ops;
@@ -38,7 +40,10 @@ use sling_core::{
 };
 use sling_engine::{IndexSnapshot, SlingEngine};
 
+pub use self::ai_ops::AiProbeUiState;
+use self::ai_secret::AiSecretQueue;
 pub use self::callbacks::LauncherCallbacks;
+pub use self::category_ops::GridCategoryFilter;
 use self::file_search_ops::FileSearchUiState;
 use self::focus_ops::FocusDomain;
 pub use self::keybindings::*;
@@ -71,6 +76,7 @@ pub struct SlingLauncher {
     list_scroll_handle: VirtualListScrollHandle,
     file_scroll_handle: ScrollHandle,
     grid_scroll_handle: ScrollHandle,
+    grid_sidebar_scroll_handle: ScrollHandle,
     inspector_scroll_handle: ScrollHandle,
     engine: Arc<SlingEngine>,
     executor: Arc<dyn AppExecutor>,
@@ -88,6 +94,7 @@ pub struct SlingLauncher {
     id_to_idx: HashMap<AppId, usize>,
     view_mode: ViewMode,
     filter: FilterTab,
+    grid_category_filter: GridCategoryFilter,
     selected_idx: usize,
     show_inspector: bool,
     show_actions: bool,
@@ -117,6 +124,9 @@ pub struct SlingLauncher {
     autostart_enabled: bool,
     has_ai_key: bool,
     ai_running: bool,
+    ai_probe_gen: u64,
+    ai_secret_queue: AiSecretQueue,
+    ai_probe_state: AiProbeUiState,
     update_state: UpdateUiState,
     status_toast: Option<(SharedString, bool)>,
     hotkey_capture_sub: Option<Subscription>,
@@ -220,7 +230,7 @@ impl SlingLauncher {
 
         let has_portable_roots = !cfg.portable_roots.is_empty();
         let portable_root_label = format_root_summary(&cfg, lang);
-        let (items, id_to_idx) = project_items(&snapshot, &engine, lang);
+        let (items, id_to_idx) = project_items(&snapshot, &engine, &cfg.categories, lang);
         let initial_view_mode = if cfg.layout_mode == LauncherLayoutMode::Compact {
             ViewMode::SearchList
         } else {
@@ -242,6 +252,7 @@ impl SlingLauncher {
             list_scroll_handle: VirtualListScrollHandle::new(),
             file_scroll_handle: ScrollHandle::new(),
             grid_scroll_handle: ScrollHandle::new(),
+            grid_sidebar_scroll_handle: ScrollHandle::new(),
             inspector_scroll_handle: ScrollHandle::new(),
             engine,
             executor,
@@ -259,6 +270,7 @@ impl SlingLauncher {
             id_to_idx,
             view_mode: initial_view_mode,
             filter: FilterTab::All,
+            grid_category_filter: GridCategoryFilter::All,
             selected_idx: 0,
             show_inspector: cfg.show_inspector,
             show_actions: false,
@@ -291,6 +303,9 @@ impl SlingLauncher {
             autostart_enabled: cfg.launch_at_startup,
             has_ai_key: false,
             ai_running: false,
+            ai_probe_gen: 0,
+            ai_secret_queue: AiSecretQueue::new(),
+            ai_probe_state: AiProbeUiState::Idle,
             update_state: UpdateUiState::default(),
             status_toast: None,
             hotkey_capture_sub: None,
@@ -316,6 +331,7 @@ impl SlingLauncher {
         self.metadata_editor = None;
         self.status_toast = None;
         self.filter = FilterTab::All;
+        self.grid_category_filter = GridCategoryFilter::All;
         if self.layout_mode == LauncherLayoutMode::Compact {
             self.view_mode = ViewMode::SearchList;
         }

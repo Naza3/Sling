@@ -2,12 +2,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui_kit::{App, Context, Image, ImageFormat, ScrollStrategy};
-use sling_core::{AppId, SourceKind, UiLanguage, ViewMode};
+use sling_core::{AppId, CategoryDef, SourceKind, UiLanguage, ViewMode};
 use sling_engine::{IndexSnapshot, SlingEngine, eval_quick_calc};
 
 use super::{ListRow, MAX_RENDERED_ITEMS, SlingLauncher};
 use crate::{
-    grid_view::group_grid_items,
+    grid_view::build_grid_model,
     i18n::{format_root_summary, strings},
     model::{ActionEntry, FilterTab, UiItem, actions_for},
 };
@@ -18,8 +18,16 @@ impl SlingLauncher {
     }
 
     pub(super) fn matched_items(&self, query: &str) -> (Vec<(usize, Vec<usize>)>, usize) {
+        let (mut results, total) = self.matched_items_uncapped(query);
+        results.truncate(MAX_RENDERED_ITEMS);
+        (results, total)
+    }
+
+    /// Full matched app list without the SearchList 80-row cap, so Category Grid (`Ctrl+G`)
+    /// shows accurate sidebar counts and every app across all categories.
+    pub(super) fn matched_items_uncapped(&self, query: &str) -> (Vec<(usize, Vec<usize>)>, usize) {
         let hits = self.engine.search_in_snapshot(&self.snapshot, query);
-        let mut results: Vec<(usize, Vec<usize>)> = hits
+        let results: Vec<(usize, Vec<usize>)> = hits
             .into_iter()
             .filter_map(|hit| {
                 let &idx = self.id_to_idx.get(&hit.app_id)?;
@@ -30,9 +38,7 @@ impl SlingLauncher {
                 Some((idx, hit.matched_indices))
             })
             .collect();
-
         let total = results.len();
-        results.truncate(MAX_RENDERED_ITEMS);
         (results, total)
     }
 
@@ -143,8 +149,17 @@ impl SlingLauncher {
         let sel_items: Vec<usize> = match self.view_mode {
             ViewMode::SearchList => self.build_rows(&q).1,
             ViewMode::CategoryGrid => {
-                let (matched, _) = self.matched_items(&q);
-                group_grid_items(&self.items, &matched, self.lang).1
+                let (matched, _) = self.matched_items_uncapped(&q);
+                let cats = self.engine.config().categories;
+                build_grid_model(
+                    &self.items,
+                    &matched,
+                    &cats,
+                    &self.grid_category_filter,
+                    !q.trim().is_empty(),
+                    self.lang,
+                )
+                .2
             }
         };
         if sel_items.is_empty() {
@@ -216,15 +231,35 @@ impl SlingLauncher {
                 }
             }
             ViewMode::CategoryGrid => {
-                let (matched, _) = self.matched_items(&q);
-                let (_, ordered) = group_grid_items(&self.items, &matched, self.lang);
+                let (matched, _) = self.matched_items_uncapped(&q);
+                let cats = self.engine.config().categories;
+                let (_, sections, ordered, review_count) = build_grid_model(
+                    &self.items,
+                    &matched,
+                    &cats,
+                    &self.grid_category_filter,
+                    !q.trim().is_empty(),
+                    self.lang,
+                );
                 let len = ordered.len();
                 if len == 0 {
                     return;
                 }
                 let cur = self.selected_idx.min(len - 1);
-                self.selected_idx = (cur as isize + delta).rem_euclid(len as isize) as usize;
+                let next = (cur as isize + delta).rem_euclid(len as isize) as usize;
+                self.selected_idx = next;
                 self.reset_inspector_scroll();
+                if let Some(sec_idx) = sections
+                    .iter()
+                    .position(|(_, cards)| cards.iter().any(|&(_, sel_ix)| sel_ix == next))
+                {
+                    let banner_offset = usize::from(
+                        self.grid_category_filter == super::GridCategoryFilter::NeedsReview
+                            && review_count > 0,
+                    );
+                    self.grid_scroll_handle
+                        .scroll_to_item(banner_offset + sec_idx);
+                }
             }
         }
         cx.notify();
@@ -256,7 +291,7 @@ impl SlingLauncher {
 
     pub fn apply_snapshot(&mut self, snapshot: Arc<IndexSnapshot>, cx: &mut Context<Self>) {
         let cfg = self.engine.config();
-        let (items, id_to_idx) = project_items(&snapshot, &self.engine, self.lang);
+        let (items, id_to_idx) = project_items(&snapshot, &self.engine, &cfg.categories, self.lang);
         self.items = items;
         self.id_to_idx = id_to_idx;
         self.requested_icons.clear();
@@ -303,12 +338,13 @@ impl SlingLauncher {
 pub(super) fn project_items(
     snapshot: &IndexSnapshot,
     engine: &SlingEngine,
+    categories: &[CategoryDef],
     lang: UiLanguage,
 ) -> (Vec<UiItem>, HashMap<AppId, usize>) {
     let items: Vec<UiItem> = snapshot
         .entries
         .iter()
-        .map(|app| UiItem::from_indexed(app, engine, lang))
+        .map(|app| UiItem::from_indexed(app, engine, categories, lang))
         .collect();
     let id_to_idx = items
         .iter()

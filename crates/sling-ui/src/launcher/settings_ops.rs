@@ -55,15 +55,16 @@ impl SlingLauncher {
         self.open_settings_inner(SettingsTab::General, false, window, cx);
     }
 
-    /// Opens Settings scrolled directly to the Portable App Roots section (used by the
-    /// first-run onboarding banner and the filter bar portable summary shortcut).
     pub fn open_settings_at_roots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings_inner(SettingsTab::General, true, window, cx);
     }
 
-    /// Opens Settings directly on the About tab (used by the footer update-ready pill).
     pub fn open_settings_at_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings_inner(SettingsTab::About, false, window, cx);
+    }
+
+    pub fn open_settings_at_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_inner(SettingsTab::Ai, false, window, cx);
     }
 
     pub(super) fn sync_ai_key_placeholder(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -98,22 +99,21 @@ impl SlingLauncher {
         let ai_model = cfg.ai.model;
         let has_key_hint = self.has_ai_key;
         let t = strings(self.lang);
-        let root_path_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t.roots_path_placeholder));
-        let root_label_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t.roots_label_placeholder));
+        let (root_path_input, root_label_input) = (
+            cx.new(|cx| InputState::new(window, cx).placeholder(t.roots_path_placeholder)),
+            cx.new(|cx| InputState::new(window, cx).placeholder(t.roots_label_placeholder)),
+        );
         let everything_prefix_input = cx.new(|cx| {
             let mut st =
                 InputState::new(window, cx).placeholder(t.ext_everything_prefix_placeholder);
             st.set_value(ev_prefix, window, cx);
             st
         });
-        let web_keyword_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t.ext_web_kw_placeholder));
-        let web_name_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t.ext_web_name_placeholder));
-        let web_url_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t.ext_web_url_placeholder));
+        let (web_keyword_input, web_name_input, web_url_input) = (
+            cx.new(|cx| InputState::new(window, cx).placeholder(t.ext_web_kw_placeholder)),
+            cx.new(|cx| InputState::new(window, cx).placeholder(t.ext_web_name_placeholder)),
+            cx.new(|cx| InputState::new(window, cx).placeholder(t.ext_web_url_placeholder)),
+        );
         let ai_base_url_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder(t.ai_url_placeholder);
             st.set_value(ai_base_url, window, cx);
@@ -133,6 +133,10 @@ impl SlingLauncher {
             st.set_masked(true, window, cx);
             st
         });
+        let ai_cat_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t.cat_name_placeholder));
+        let ai_cat_hint_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t.cat_scope_placeholder));
         let opacity_slider = cx.new(|_| {
             SliderState::new()
                 .min(f32::from(SlingConfig::MIN_OPACITY_PERCENT))
@@ -199,6 +203,8 @@ impl SlingLauncher {
             ai_base_url_input,
             ai_model_input,
             ai_api_key_input,
+            ai_cat_name_input,
+            ai_cat_hint_input,
             opacity_slider,
             font_size_slider,
         });
@@ -206,25 +212,16 @@ impl SlingLauncher {
         self.update_state.clear_transient_status();
         self.maybe_auto_check_updates(cx);
 
+        self.refresh_ai_key_status_async(window, cx);
         let check_autostart = Arc::clone(&self.callbacks.is_autostart_enabled);
-        let check_ai_key = Arc::clone(&self.callbacks.has_ai_key);
         cx.spawn_in(window, async move |this, cx| {
-            let (enabled, has_key) = cx
+            let enabled = cx
                 .background_executor()
-                .spawn(async move { ((check_autostart)(), (check_ai_key)()) })
+                .spawn(async move { (check_autostart)() })
                 .await;
-            let _ = this.update_in(cx, |view, window, cx| {
-                let mut changed = false;
+            let _ = this.update_in(cx, |view, _, cx| {
                 if view.autostart_enabled != enabled {
                     view.autostart_enabled = enabled;
-                    changed = true;
-                }
-                if view.has_ai_key != has_key {
-                    view.has_ai_key = has_key;
-                    view.sync_ai_key_placeholder(window, cx);
-                    changed = true;
-                }
-                if changed {
                     cx.notify();
                 }
             });

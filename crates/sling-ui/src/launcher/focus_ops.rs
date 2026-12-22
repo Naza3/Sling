@@ -110,6 +110,8 @@ impl SlingLauncher {
                         modal.ai_base_url_input.focus_handle(cx).is_focused(window)
                             || modal.ai_model_input.focus_handle(cx).is_focused(window)
                             || modal.ai_api_key_input.focus_handle(cx).is_focused(window)
+                            || modal.ai_cat_name_input.focus_handle(cx).is_focused(window)
+                            || modal.ai_cat_hint_input.focus_handle(cx).is_focused(window)
                     });
                 if !valid {
                     if let Some(modal) = &self.settings_modal {
@@ -166,5 +168,51 @@ impl SlingLauncher {
                 (cb)();
             })
             .detach();
+    }
+
+    /// Layered `Esc` step-back handler: modal -> popover -> query -> grid sub-category -> source filter -> hide.
+    pub(super) fn handle_escape_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_modal.is_some() {
+            self.close_settings(window, cx);
+            return;
+        }
+        if self.metadata_editor.is_some() {
+            self.close_metadata_editor(window, cx);
+            return;
+        }
+        if self.show_actions {
+            self.show_actions = false;
+            self.actions_anchor = None;
+            self.reconcile_focus(window, cx);
+        } else if !self.query(cx).trim().is_empty() {
+            self.search_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.selected_idx = 0;
+            self.sync_window_size(window, cx);
+        } else if self.view_mode == sling_core::ViewMode::CategoryGrid
+            && self.grid_category_filter != super::GridCategoryFilter::All
+        {
+            self.grid_category_filter = super::GridCategoryFilter::All;
+            self.selected_idx = 0;
+            self.grid_scroll_handle.scroll_to_item(0);
+        } else if self.filter != crate::model::FilterTab::All {
+            self.filter = crate::model::FilterTab::All;
+            self.selected_idx = 0;
+            self.sync_window_size(window, cx);
+        } else if self.layout_mode == sling_core::LauncherLayoutMode::Compact
+            && self.view_mode == sling_core::ViewMode::CategoryGrid
+        {
+            self.view_mode = sling_core::ViewMode::SearchList;
+            self.selected_idx = 0;
+            self.sync_window_size(window, cx);
+        } else {
+            if !self.query(cx).is_empty() {
+                self.search_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            self.status_toast = None;
+            self.dismiss_or_quit(cx);
+        }
+        cx.notify();
     }
 }

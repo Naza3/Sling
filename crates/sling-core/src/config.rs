@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EverythingConfig, PortableRoot, SlingError, SlingResult, UpdateConfig, ViewMode, WebShortcut,
-    default_web_shortcuts,
+    AiConfig, CategoryDef, EverythingConfig, PortableRoot, SlingError, SlingResult, UpdateConfig,
+    ViewMode, WebShortcut, default_categories, default_web_shortcuts,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,31 +237,6 @@ impl DeduplicationPolicy {
     }
 }
 
-/// Privacy-first AI enrichment configuration (API key is NEVER stored in plaintext config.toml).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AiConfig {
-    pub enabled: bool,
-    pub local_only: bool,
-    pub base_url: String,
-    pub model: String,
-    pub excluded_roots: Vec<String>,
-    pub excluded_app_ids: Vec<String>,
-}
-
-impl Default for AiConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            local_only: true,
-            base_url: "http://127.0.0.1:11434/v1".to_string(),
-            model: "qwen2.5:3b".to_string(),
-            excluded_roots: Vec::new(),
-            excluded_app_ids: Vec::new(),
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SlingConfig {
@@ -286,6 +261,7 @@ pub struct SlingConfig {
     pub web_shortcuts_enabled: bool,
     pub web_shortcuts: Vec<WebShortcut>,
     pub everything: EverythingConfig,
+    pub categories: Vec<CategoryDef>,
     pub ai: AiConfig,
     pub update: UpdateConfig,
 }
@@ -334,6 +310,7 @@ impl Default for SlingConfig {
             web_shortcuts_enabled: true,
             web_shortcuts: default_web_shortcuts(),
             everything: EverythingConfig::default(),
+            categories: default_categories(),
             ai: AiConfig::default(),
             update: UpdateConfig::default(),
         }
@@ -424,6 +401,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::{AiReasoningEffort, AiWebLookupMode};
 
     #[test]
     fn config_roundtrip_toml() {
@@ -531,6 +509,10 @@ mod tests {
         assert!(cfg.update.auto_check_enabled);
         assert_eq!(cfg.update.last_checked_epoch_secs, 0);
         assert!(cfg.update.last_seen_version.is_none());
+        assert_eq!(cfg.categories.len(), 12);
+        assert_eq!(cfg.ai.reasoning_effort, AiReasoningEffort::Auto);
+        assert_eq!(cfg.ai.web_lookup, AiWebLookupMode::Off);
+        assert_eq!(cfg.ai.timeout_secs, 60);
 
         cfg.everything.prefix = "file".into();
         cfg.everything.max_results = 20;
@@ -541,6 +523,12 @@ mod tests {
             Some("https://github.com/Naza3/Sling/releases/tag/v0.2.0".into());
         cfg.update.last_seen_published_date = Some("2026-12-08".into());
         cfg.update.skipped_version = Some("0.2.0".into());
+        cfg.ai.reasoning_effort = AiReasoningEffort::Low;
+        cfg.ai.web_lookup = AiWebLookupMode::BingThenGitHub;
+        cfg.ai.timeout_secs = 120;
+        let custom = CategoryDef::new_custom("AI Workbench", "LLM proxies", &cfg.categories)
+            .expect("custom category");
+        cfg.categories.push(custom);
         cfg.web_shortcuts.push(WebShortcut {
             keyword: "mdn".into(),
             name: "MDN".into(),

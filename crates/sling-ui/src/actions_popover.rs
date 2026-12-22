@@ -8,7 +8,7 @@ use gpui_kit::{
     px, rgba,
 };
 
-use sling_core::UiLanguage;
+use sling_core::{AppId, CategoryDef, UiLanguage};
 
 use crate::{
     i18n::strings,
@@ -47,7 +47,12 @@ pub fn compute_context_menu_origin(
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_actions_popover(
+    app_id: Option<AppId>,
     item_name: SharedString,
+    is_command: bool,
+    current_category_id: SharedString,
+    has_manual_category: bool,
+    categories: &[CategoryDef],
     actions: &[ActionEntry],
     selected_idx: usize,
     anchor: Option<Point<Pixels>>,
@@ -58,6 +63,7 @@ pub fn render_actions_popover(
     cx: &mut Context<SlingLauncher>,
 ) -> impl IntoElement {
     let t = strings(lang);
+    let show_quick_cats = !is_command && app_id.is_some() && !categories.is_empty();
     let shadow = BoxShadow {
         color: rgba(0x00000078).into(),
         offset: point(px(0.0), px(12.0)),
@@ -65,21 +71,39 @@ pub fn render_actions_popover(
         spread_radius: px(0.0),
         inset: false,
     };
-    let max_menu_h = (f32::from(viewport.height) - 16.0).max(120.0);
+    let rem_scale = (rem_px / 16.0).clamp(0.5, 2.5);
+    let viewport_w = f32::from(viewport.width);
+    let viewport_h = f32::from(viewport.height);
+    let menu_w = (276.0 * rem_scale).min((viewport_w - 16.0).max(180.0));
+    let cat_rows = if show_quick_cats {
+        ((categories.len() as f32) / 3.0).ceil().max(1.0)
+    } else {
+        0.0
+    };
+    let extra_cat_h = if show_quick_cats {
+        36.0 + cat_rows * 26.0
+    } else {
+        0.0
+    };
     let clamped_origin = anchor.map(|pos| {
-        let rem_scale = (rem_px / 16.0).clamp(0.5, 2.5);
-        let menu_w = 262.0 * rem_scale;
-        let menu_h = ((48.0 + (actions.len() as f32) * 34.0) * rem_scale).min(max_menu_h);
+        let max_anchor_h = (viewport_h - 16.0).max(120.0);
+        let menu_h =
+            ((48.0 + (actions.len() as f32) * 34.0 + extra_cat_h) * rem_scale).min(max_anchor_h);
         compute_context_menu_origin(
             f32::from(pos.x),
             f32::from(pos.y),
             menu_w,
             menu_h,
-            f32::from(viewport.width),
-            f32::from(viewport.height),
+            viewport_w,
+            viewport_h,
             8.0,
         )
     });
+    let docked_bottom = (46.0 * rem_scale).min((viewport_h * 0.25).max(32.0));
+    let max_menu_h = match clamped_origin {
+        Some((_, top)) => (viewport_h - top - 8.0).max(120.0),
+        None => (viewport_h - docked_bottom - 12.0).max(120.0),
+    };
 
     // Full-window transparent occlusion backdrop prevents background row hover hijacking,
     // accidental clicks launching underlying rows on dismiss, and background scroll detachment.
@@ -108,9 +132,9 @@ pub fn render_actions_popover(
                     this.left(px(left)).top(px(top))
                 })
                 .when(clamped_origin.is_none(), |this| {
-                    this.right(s(12.0)).bottom(s(46.0))
+                    this.right(s(12.0)).bottom(px(docked_bottom))
                 })
-                .w(s(262.0))
+                .w(px(menu_w))
                 .max_h(px(max_menu_h))
                 .overflow_y_scroll()
                 .occlude()
@@ -210,7 +234,108 @@ pub fn render_actions_popover(
                                 ),
                         )
                         .child(div().flex_none().child(kbd_cap(act.shortcut, p)))
-                })),
+                }))
+                .when(show_quick_cats, |this| {
+                    let target_id = app_id.clone().expect("checked");
+                    let target_name = item_name.clone();
+                    let hover_bg = p.pill_hover_bg;
+                    this.child(
+                        div()
+                            .h(px(1.0))
+                            .w_full()
+                            .flex_none()
+                            .bg(p.divider)
+                            .my(s(3.0)),
+                    )
+                    .child(
+                        v_flex()
+                            .px(s(6.0))
+                            .py(s(4.0))
+                            .gap(s(5.0))
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_size(s(9.5))
+                                            .font_semibold()
+                                            .text_color(p.text_muted)
+                                            .child(t.act_quick_category),
+                                    )
+                                    .when(has_manual_category, |row| {
+                                        let rst_id = target_id.clone();
+                                        let rst_name = target_name.clone();
+                                        row.child(
+                                            div()
+                                                .id("act-cat-reset")
+                                                .test_support()
+                                                .px(s(5.0))
+                                                .py(s(1.5))
+                                                .rounded(s(4.0))
+                                                .cursor_pointer()
+                                                .text_size(s(9.0))
+                                                .text_color(p.text_muted)
+                                                .hover(move |st| st.bg(hover_bg))
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.quick_set_app_category(
+                                                            rst_id.clone(),
+                                                            rst_name.clone(),
+                                                            None,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                ))
+                                                .child(t.act_reset_category),
+                                        )
+                                    }),
+                            )
+                            .child(h_flex().flex_wrap().gap(s(4.0)).children(
+                                categories.iter().enumerate().map(|(ix, cat)| {
+                                    let cid = cat.id.clone();
+                                    let app_id_c = target_id.clone();
+                                    let app_name_c = target_name.clone();
+                                    let active = current_category_id.eq_ignore_ascii_case(&cat.id);
+                                    let label = cat.display_name(lang).to_string();
+                                    div()
+                                        .id(("act-quick-cat", ix))
+                                        .test_support()
+                                        .px(s(6.5))
+                                        .py(s(2.0))
+                                        .rounded(s(5.0))
+                                        .cursor_pointer()
+                                        .border_1()
+                                        .text_size(s(9.5))
+                                        .bg(if active { p.accent_soft } else { p.card_bg })
+                                        .border_color(if active {
+                                            p.accent_border
+                                        } else {
+                                            p.card_border
+                                        })
+                                        .text_color(if active {
+                                            p.accent_text
+                                        } else {
+                                            p.text_secondary
+                                        })
+                                        .hover(move |st| {
+                                            st.bg(if active { p.accent_soft } else { hover_bg })
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.quick_set_app_category(
+                                                app_id_c.clone(),
+                                                app_name_c.clone(),
+                                                Some(cid.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                        }))
+                                        .child(label)
+                                }),
+                            )),
+                    )
+                }),
         )
 }
 

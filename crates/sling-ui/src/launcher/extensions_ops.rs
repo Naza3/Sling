@@ -5,11 +5,69 @@ use sling_core::{AppId, UiLanguage, WebShortcutError, validate_web_shortcut};
 
 use super::SlingLauncher;
 use crate::{
+    actions_popover::render_actions_popover,
+    editor_modal::render_metadata_editor,
+    model::{ActionEntry, UiItem},
     settings_modal::{SettingsModalProps, SettingsModalState, render_settings_modal},
     theme::Palette,
 };
 
 impl SlingLauncher {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_actions_overlay(
+        &self,
+        active_item: Option<&UiItem>,
+        active_categories: &[sling_core::CategoryDef],
+        active_actions: &[ActionEntry],
+        viewport: gpui_kit::Size<gpui_kit::Pixels>,
+        rem_px: f32,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        let app_id = active_item.map(|i| i.id.clone());
+        let is_cmd = active_item.is_some_and(|i| i.source == sling_core::SourceKind::Command);
+        let cur_cat = active_item
+            .map(|i| i.category_id.clone())
+            .unwrap_or_else(|| gpui_kit::SharedString::new_static(""));
+        let has_manual = active_item.is_some_and(|i| i.has_manual_category);
+        let name = active_item
+            .map(|i| i.name.clone())
+            .unwrap_or_else(|| gpui_kit::SharedString::new_static("Sling"));
+        render_actions_popover(
+            app_id,
+            name,
+            is_cmd,
+            cur_cat,
+            has_manual,
+            active_categories,
+            active_actions,
+            self.action_idx.min(active_actions.len() - 1),
+            self.actions_anchor,
+            viewport,
+            rem_px,
+            self.lang,
+            p,
+            cx,
+        )
+    }
+
+    pub(super) fn render_metadata_overlay(
+        &self,
+        editor: &crate::editor_modal::MetadataEditorState,
+        active_categories: &[sling_core::CategoryDef],
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        render_metadata_editor(
+            editor,
+            active_categories,
+            &self.modal_focus_handle,
+            self.lang,
+            p,
+            cx,
+        )
+    }
+
     pub(super) fn render_settings_overlay(
         &self,
         modal: &SettingsModalState,
@@ -50,6 +108,7 @@ impl SlingLauncher {
             current_hotkey: &self.current_hotkey,
             has_ai_key: self.has_ai_key,
             ai_running: self.ai_running,
+            ai_probe_state: &self.ai_probe_state,
             update_state: &self.update_state,
             has_update_badge: self.update_state.resolved_available(&cfg.update).is_some(),
         };

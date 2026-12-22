@@ -2,11 +2,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use sling_core::{
-    AppEntry, PortableRoot, ProviderResult, ResultProvider, SlingConfig, SlingResult, WebShortcut,
-    default_web_shortcuts,
+    AiConfidence, AppEntry, AppId, CategoryDef, PortableRoot, ProviderResult, ResultProvider,
+    SlingConfig, SlingError, SlingResult, WebShortcut, default_categories, default_web_shortcuts,
+    legacy_synonyms_for_slug, normalize_category_id,
 };
 
-use crate::{AiEnrichmentRecord, SlingEngine, lookup_offline_catalog};
+use crate::{AiEnrichmentRecord, IndexSnapshot, SlingEngine, lookup_offline_catalog};
 
 impl SlingEngine {
     /// Registers a pluggable [`ResultProvider`] extension (replacing any existing provider with
@@ -227,9 +228,104 @@ impl SlingEngine {
             cfg.web_shortcuts = default_web_shortcuts();
         })
     }
+
+    /// Adds a custom software category group to `config.toml` so both `Ctrl+G` and AI
+    /// classification immediately recognize and organize apps into it.
+    pub fn add_category(&self, name: &str, hint: &str) -> SlingResult<(CategoryDef, SlingConfig)> {
+        let mut created: Option<CategoryDef> = None;
+        let mut rejected = false;
+        let cfg = self.update_config(|cfg| {
+            if let Some(def) = CategoryDef::new_custom(name, hint, &cfg.categories) {
+                created = Some(def.clone());
+                cfg.categories.push(def);
+            } else {
+                rejected = true;
+            }
+        })?;
+        if rejected {
+            return Err(SlingError::Platform(
+                "Invalid or duplicate category name".into(),
+            ));
+        }
+        let def =
+            created.ok_or_else(|| SlingError::Platform("Failed to create category".into()))?;
+        Ok((def, cfg))
+    }
+
+    /// Removes a category group (built-in or custom) and clears DB references (including legacy
+    /// catalog/AI synonyms) so affected apps cleanly fall back to Uncategorized.
+    pub fn delete_category(
+        &self,
+        category_id: &str,
+    ) -> SlingResult<(SlingConfig, Arc<IndexSnapshot>)> {
+        let mut removed: Option<CategoryDef> = None;
+        let cfg = self.update_config(|cfg| {
+            if let Some(pos) = cfg
+                .categories
+                .iter()
+                .position(|c| c.id.eq_ignore_ascii_case(category_id))
+            {
+                removed = Some(cfg.categories.remove(pos));
+            }
+        })?;
+        let mut store = self.store.lock();
+        if let Some(def) = removed {
+            let mut aliases = vec![def.id.as_str(), def.name_zh.as_str(), def.name_en.as_str()];
+            aliases.extend_from_slice(legacy_synonyms_for_slug(&def.id));
+            store.clear_category_references(&aliases)?;
+        }
+        let snap = self.publish_locked(&store, 0)?;
+        Ok((cfg, snap))
+    }
+
+    /// Restores the default 12 orthogonal category groups, clears references to dropped custom
+    /// categories (preventing raw `custom-*` ghosts), and re-syncs offline catalog mappings.
+    pub fn reset_default_categories(&self) -> SlingResult<(SlingConfig, Arc<IndexSnapshot>)> {
+        let defaults = default_categories();
+        let mut dropped: Vec<CategoryDef> = Vec::new();
+        let cfg = self.update_config(|cfg| {
+            for old in &cfg.categories {
+                if !defaults.iter().any(|d| d.id.eq_ignore_ascii_case(&old.id)) {
+                    dropped.push(old.clone());
+                }
+            }
+            cfg.categories = defaults.clone();
+        })?;
+        let current = self.snapshot();
+        let entries: Vec<AppEntry> = current.entries.iter().map(|a| a.entry.clone()).collect();
+        let offline_rows = build_offline_catalog_records(&entries, &cfg.categories);
+        let mut store = self.store.lock();
+        if !dropped.is_empty() {
+            let mut refs: Vec<&str> = Vec::new();
+            for def in &dropped {
+                refs.push(def.id.as_str());
+                refs.push(def.name_zh.as_str());
+                refs.push(def.name_en.as_str());
+            }
+            store.clear_category_references(&refs)?;
+        }
+        store.sync_offline_catalog_enrichments(&offline_rows)?;
+        let snap = self.publish_locked(&store, 0)?;
+        Ok((cfg, snap))
+    }
+
+    /// Updates ONLY the manual category override for `app_id` (leaving aliases untouched).
+    /// Passing `None` resets to AI / offline-catalog classification.
+    pub fn set_app_category(
+        &self,
+        app_id: &AppId,
+        category: Option<&str>,
+    ) -> SlingResult<Arc<IndexSnapshot>> {
+        let store = self.store.lock();
+        store.set_app_category(app_id, category)?;
+        self.publish_locked(&store, 0)
+    }
 }
 
-pub(crate) fn build_offline_catalog_records(entries: &[AppEntry]) -> Vec<AiEnrichmentRecord> {
+pub(crate) fn build_offline_catalog_records(
+    entries: &[AppEntry],
+    active_categories: &[CategoryDef],
+) -> Vec<AiEnrichmentRecord> {
     let mut rows = Vec::new();
     for entry in entries {
         if entry.source == sling_core::SourceKind::Command {
@@ -248,12 +344,14 @@ pub(crate) fn build_offline_catalog_records(entries: &[AppEntry]) -> Vec<AiEnric
                 .find_map(|alias| lookup_offline_catalog(&entry.name, alias))
         });
         if let Some(hit) = hit {
+            let normalized_cat = normalize_category_id(hit.category, active_categories);
             rows.push(AiEnrichmentRecord {
                 app_id: entry.id.clone(),
-                category: Some(hit.category.to_string()),
+                category: normalized_cat,
                 summary: hit.summary.to_string(),
                 keywords: hit.keywords.iter().map(|&k| k.to_string()).collect(),
                 source_model: "offline-catalog".to_string(),
+                confidence: AiConfidence::High,
             });
         }
     }

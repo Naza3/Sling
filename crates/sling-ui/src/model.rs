@@ -2,7 +2,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::{Image, ImageFormat, SharedString, assets::IconName};
-use sling_core::{AppId, ScoreBreakdown, SourceKind, UiLanguage};
+use sling_core::{
+    AiConfidence, AppId, CategoryDef, ScoreBreakdown, SourceKind, UiLanguage, resolve_category,
+};
 use sling_engine::{
     CMD_EMPTY_RECYCLE_ID, CMD_GRID_ID, CMD_LOCK_ID, CMD_RESCAN_ID, CMD_SETTINGS_ID, CMD_SLEEP_ID,
     IndexedApp, SlingEngine,
@@ -71,7 +73,11 @@ pub struct UiItem {
     pub working_dir: SharedString,
     pub working_dir_path: PathBuf,
     pub version: SharedString,
+    pub category_id: SharedString,
     pub category: SharedString,
+    pub has_manual_category: bool,
+    pub ai_summary_short: Option<SharedString>,
+    pub ai_low_confidence: bool,
     pub arch_badge: Option<&'static str>,
     pub ai_keywords: Vec<String>,
     pub ai_source_label: Option<&'static str>,
@@ -91,7 +97,12 @@ pub struct UiItem {
 }
 
 impl UiItem {
-    pub fn from_indexed(app: &IndexedApp, engine: &SlingEngine, lang: UiLanguage) -> Self {
+    pub fn from_indexed(
+        app: &IndexedApp,
+        engine: &SlingEngine,
+        categories: &[CategoryDef],
+        lang: UiLanguage,
+    ) -> Self {
         let t = strings(lang);
         let cmd_meta = (app.entry.source == SourceKind::Command)
             .then(|| localized_command_meta(app.entry.id.as_str(), lang))
@@ -152,16 +163,31 @@ impl UiItem {
                 Some(t.ai_badge_model)
             }
         });
-        let category =
-            if let Some(custom) = app.custom_category.as_deref().filter(|s| !s.is_empty()) {
-                custom.to_string()
-            } else if let Some((_, _, _, cmd_cat)) = cmd_meta {
-                cmd_cat.to_string()
-            } else {
-                app.effective_category()
-                    .unwrap_or(app.entry.source.label_for(lang))
-                    .to_string()
-            };
+        let has_manual_category = app
+            .custom_category
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let (category_id, category) = if let Some((_, _, _, cmd_cat)) = cmd_meta {
+            ("command".to_string(), cmd_cat.to_string())
+        } else if has_manual_category {
+            resolve_category(app.custom_category.as_deref(), categories, lang, true)
+        } else if app
+            .ai_category
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            resolve_category(app.ai_category.as_deref(), categories, lang, false)
+        } else {
+            resolve_category(app.entry.category.as_deref(), categories, lang, false)
+        };
+        let ai_summary_short = app
+            .ai_summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| SharedString::from(s.to_string()));
+        let ai_low_confidence =
+            !has_manual_category && app.ai_confidence == Some(AiConfidence::Low);
         let description = if let Some((_, _, cmd_desc, _)) = cmd_meta {
             cmd_desc.to_string()
         } else {
@@ -198,7 +224,11 @@ impl UiItem {
             },
             working_dir_path,
             version,
+            category_id: category_id.into(),
             category: category.into(),
+            has_manual_category,
+            ai_summary_short,
+            ai_low_confidence,
             arch_badge,
             ai_keywords: app.ai_keywords.clone(),
             ai_source_label,

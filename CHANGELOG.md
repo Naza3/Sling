@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
+### Added & Changed
+- **AI Gateway Workbench, Customizable Category Groups & Sidebar Category Grid (M6.9)**:
+  - **Gateway Presets, `/models` Probe & Reasoning Effort**: Upgraded Settings → AI with one-click presets (`Magpie`/`Ollama`/`LM Studio`/`DeepSeek`/`OpenAI`), live `GET /models` connectivity + model capability discovery (clickable model chips), configurable `reasoning_effort` (`Auto`/`Off`/`Low`/`Medium`/`High`) with automatic HTTP 400/422 fallback, and `60s` default batch timeout.
+  - **Richer Zero-Path Local Signals & Opt-In GitHub/Bing Fallback**: Extended PE parsing (`CompanyName`) and `PeScanCache` across non-portable `.exe` sources plus read-only local `manifest.json`/`package.json`/`appinfo.ini`/bounded `README` cues (stripping boilerplate placeholders), paired with closed-taxonomy + `confidence` prompting and optional L3 web lookup (`GitHub` / `Bing` RSS in selectable order) strictly for `low`-confidence unknown apps.
+  - **Dynamic Custom Categories & Rebuilt `Ctrl+G` Grid**: Introduced 12 orthogonal bilingual default category groups with full add/delete/reset customization in Settings (AI organizes strictly into active groups via `Enrich Missing` or `Reorganize All` while never overwriting manual overrides), upgraded `Ctrl+G` with a left category sidebar, functional-summary cards, and Needs-Review workflow, and added 1-click right-click Move-to-Category pills plus `Ctrl+E` quick-pick pills and Reset-to-AI.
 - **License**: Relicensed Sling solely under the [MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE) (`LicenseRef-MITNC-1.0`), replacing the previous `MIT OR Apache-2.0` dual license across root license files, Cargo workspace manifests, `deny.toml`, Scoop/WinGet packaging, release workflow, About UI, and documentation.
 
 ## [0.2.2] - 2026-12-12

@@ -285,10 +285,17 @@ impl SlingLauncher {
             modal
                 .ai_api_key_input
                 .update(cx, |i, cx| i.set_placeholder(key_ph, window, cx));
+            modal.ai_cat_name_input.update(cx, |i, cx| {
+                i.set_placeholder(t.cat_name_placeholder, window, cx)
+            });
+            modal.ai_cat_hint_input.update(cx, |i, cx| {
+                i.set_placeholder(t.cat_scope_placeholder, window, cx)
+            });
         }
 
         let cfg = self.engine.config();
-        let (items, id_to_idx) = project_items(&self.snapshot, &self.engine, next_lang);
+        let (items, id_to_idx) =
+            project_items(&self.snapshot, &self.engine, &cfg.categories, next_lang);
         self.items = items;
         self.id_to_idx = id_to_idx;
         self.portable_root_label = format_root_summary(&cfg, next_lang);

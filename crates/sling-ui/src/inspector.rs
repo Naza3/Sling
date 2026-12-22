@@ -227,6 +227,12 @@ pub fn render_inspector(
                                 .when_some(item.arch_badge, |this, arch| {
                                     this.child(flag_chip(arch, p))
                                 })
+                                .when(item.has_manual_category, |this| {
+                                    this.child(flag_chip(t.ai_badge_manual, p))
+                                })
+                                .when(item.ai_low_confidence, |this| {
+                                    this.child(flag_chip(t.ai_badge_low_conf, p))
+                                })
                                 .when_some(item.ai_source_label, |this, src| {
                                     this.child(flag_chip(src, p))
                                 })

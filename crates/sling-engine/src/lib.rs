@@ -1,6 +1,7 @@
 //! Async indexing, SQLite WAL persistence, icon cache pipeline, debounced watcher, and immutable snapshot orchestration.
 
 mod ai;
+mod ai_ops;
 mod catalog;
 mod config_ops;
 mod dedup;
@@ -18,12 +19,14 @@ use std::time::Duration;
 
 use parking_lot::{Mutex, RwLock};
 use sling_core::{
-    AppEntry, AppId, IconExtractor, JsonHttpClient, ResultProvider, SearchHit, SlingConfig,
-    SlingResult, StoragePaths,
+    AppEntry, AppId, IconExtractor, ResultProvider, SearchHit, SlingConfig, SlingResult,
+    StoragePaths,
 };
 use sling_search::{QueryMemoryMap, SearchDocument, SearchEngine};
 
-pub use ai::{AiEnrichReport, is_loopback_url};
+pub use ai::{
+    AiEnrichReport, AiEnrichScope, AiProbeResult, DiscoveredModel, is_loopback_url, probe_endpoint,
+};
 pub use catalog::{CatalogEntry, lookup_offline_catalog};
 pub use dedup::{DedupMergeRecord, DedupResult, deduplicate_entries};
 pub use icons::{IconCache, compute_icon_key};
@@ -291,30 +294,6 @@ impl SlingEngine {
         self.store.lock().checkpoint_truncate();
     }
 
-    /// Runs privacy-sanitized AI auto-classification & summary enrichment via an OpenAI-compatible
-    /// endpoint, persisting each completed batch incrementally so partial progress survives errors.
-    pub fn enrich_with_ai(
-        &self,
-        http: &dyn JsonHttpClient,
-        api_key: Option<&str>,
-    ) -> SlingResult<(AiEnrichReport, Arc<IndexSnapshot>)> {
-        let ai_cfg = self.config.read().ai.clone();
-        let current = self.snapshot();
-        let report = ai::enrich_apps_via_http_batched(
-            &current.entries,
-            &ai_cfg,
-            http,
-            api_key,
-            &mut |batch| {
-                let mut store = self.store.lock();
-                store.upsert_ai_enrichments(batch)
-            },
-        )?;
-        let store = self.store.lock();
-        let snap = self.publish_locked(&store, 0)?;
-        Ok((report, snap))
-    }
-
     pub fn toggle_pin(&self, app_id: &AppId) -> SlingResult<(bool, Arc<IndexSnapshot>)> {
         let store = self.store.lock();
         let pinned = store.toggle_pin(app_id)?;
@@ -398,7 +377,7 @@ impl SlingEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sling_core::{AppDiscoverer, ProviderResult, SourceKind, StorageMode};
+    use sling_core::{AppDiscoverer, JsonHttpClient, ProviderResult, SourceKind, StorageMode};
 
     struct MockDiscoverer;
     impl AppDiscoverer for MockDiscoverer {
@@ -610,9 +589,9 @@ mod tests {
         let wiz_id = AppId::portable("root1", "WizTree/WizTree64.exe");
         let hex_id = AppId::portable("root1", "CustomApp/hexpad64.exe");
 
-        // Offline catalog enriches WizTree automatically with zero network.
+        // Offline catalog enriches WizTree automatically with zero network (normalized to canonical slug `system`).
         let wiz = snap.entries.iter().find(|e| e.entry.id == wiz_id).unwrap();
-        assert_eq!(wiz.effective_category(), Some("磁盘清理"));
+        assert_eq!(wiz.effective_category(), Some("system"));
         assert!(wiz.effective_summary().contains("大文件"));
 
         // Functional search in Chinese AND Pinyin initials finds WizTree immediately!
@@ -645,7 +624,7 @@ mod tests {
             .iter()
             .find(|e| e.entry.id == hex_id)
             .unwrap();
-        assert_eq!(hex.effective_category(), Some("开发编程"));
+        assert_eq!(hex.effective_category(), Some("dev"));
         assert_eq!(engine.search("看十六进制")[0].app_id, hex_id);
 
         // Rescanning preserves both AI enrichment and user override priority.
@@ -666,7 +645,7 @@ mod tests {
                 .find(|e| e.entry.id == hex_id)
                 .unwrap()
                 .effective_category(),
-            Some("开发编程")
+            Some("dev")
         );
     }
 
@@ -989,5 +968,239 @@ mod tests {
             .filter(|e| e.entry.source != SourceKind::Command)
             .collect();
         assert_eq!(non_cmd_exact.len(), 2);
+    }
+
+    #[test]
+    fn custom_categories_add_delete_reset_and_ai_reorganize_preserve_manual_overrides() {
+        struct ReorgMockHttp {
+            target_cat_id: String,
+        }
+        impl JsonHttpClient for ReorgMockHttp {
+            fn post_json(
+                &self,
+                _url: &str,
+                _bearer_token: Option<&str>,
+                body_json: &str,
+                _timeout_ms: u32,
+            ) -> SlingResult<String> {
+                assert!(
+                    body_json.contains(&self.target_cat_id),
+                    "prompt must include user custom category ID"
+                );
+                Ok(serde_json::json!({
+                    "choices": [{
+                        "message": {
+                            "content": serde_json::json!({
+                                "items": [
+                                    {"idx": 0, "category": self.target_cat_id, "summary": "磁盘分析与大文件扫描", "keywords": ["磁盘分析"], "confidence": "high"},
+                                    {"idx": 1, "category": self.target_cat_id, "summary": "十六进制与 AI 调试工具", "keywords": ["AI调试"], "confidence": "high"}
+                                ]
+                            }).to_string()
+                        }
+                    }]
+                })
+                .to_string())
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StoragePaths::from_root(StorageMode::Portable, tmp.path().join("data"));
+        let engine = SlingEngine::bootstrap(paths).unwrap();
+        engine.refresh_from(&[&WizTreeDiscoverer]).unwrap();
+
+        let wiz_id = AppId::portable("root1", "WizTree/WizTree64.exe");
+        let hex_id = AppId::portable("root1", "CustomApp/hexpad64.exe");
+
+        // User creates a custom category group and manually pins WizTree to `system`.
+        let (ai_cat, cfg) = engine
+            .add_category("AI 工具", "LLM clients and AI proxies")
+            .unwrap();
+        assert!(cfg.categories.iter().any(|c| c.id == ai_cat.id));
+        engine.set_app_category(&wiz_id, Some("system")).unwrap();
+
+        engine
+            .update_config(|c| {
+                c.ai.enabled = true;
+                c.ai.local_only = true;
+            })
+            .unwrap();
+
+        let http = ReorgMockHttp {
+            target_cat_id: ai_cat.id.clone(),
+        };
+        let (report, snap) = engine
+            .enrich_with_ai_scoped(AiEnrichScope::ReorganizeAll, &http, None)
+            .unwrap();
+        assert_eq!(report.enriched_count, 2);
+
+        // HexPad adopts the custom category from AI; WizTree's manual override remains locked!
+        let hex = snap.entries.iter().find(|e| e.entry.id == hex_id).unwrap();
+        assert_eq!(hex.effective_category(), Some(ai_cat.id.as_str()));
+        let wiz = snap.entries.iter().find(|e| e.entry.id == wiz_id).unwrap();
+        assert_eq!(wiz.effective_category(), Some("system"));
+
+        // Deleting the custom category clears references cleanly so HexPad moves to uncategorized.
+        let (cfg_after_del, snap_del) = engine.delete_category(&ai_cat.id).unwrap();
+        assert!(!cfg_after_del.categories.iter().any(|c| c.id == ai_cat.id));
+        let hex_del = snap_del
+            .entries
+            .iter()
+            .find(|e| e.entry.id == hex_id)
+            .unwrap();
+        assert_eq!(hex_del.ai_category, None);
+
+        // Reset restores all 12 default categories cleanly.
+        let (cfg_reset, _) = engine.reset_default_categories().unwrap();
+        assert_eq!(cfg_reset.categories.len(), 12);
+    }
+
+    #[test]
+    fn refresh_persists_resolved_target_for_ai_exclusion_and_pe_cues() {
+        use std::sync::Mutex as StdMutex;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let tool_dir = tmp.path().join("MyRealTool");
+        std::fs::create_dir_all(&tool_dir).unwrap();
+        let real_exe = tool_dir.join("myrealtool.exe");
+        std::fs::write(&real_exe, b"not-a-pe").unwrap();
+        std::fs::write(
+            tool_dir.join("package.json"),
+            r#"{"description":"Fast hex inspection utility"}"#,
+        )
+        .unwrap();
+
+        struct ResolvedTargetDiscoverer(PathBuf);
+        impl AppDiscoverer for ResolvedTargetDiscoverer {
+            fn source_name(&self) -> &'static str {
+                "resolved-target-test"
+            }
+
+            fn discover(&self) -> SlingResult<Vec<AppEntry>> {
+                Ok(vec![
+                    AppEntry {
+                        id: AppId::new("lnk::corp-vpn"),
+                        source: SourceKind::Installed,
+                        name: "CorpVPN".into(),
+                        subtitle: "Start Menu".into(),
+                        description: "Start Menu application".into(),
+                        target_path: PathBuf::from(
+                            r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\CorpVPN.lnk",
+                        ),
+                        working_dir: PathBuf::from(r"C:\Users\Public"),
+                        version: None,
+                        aliases: vec![],
+                        category: None,
+                        tags: vec![],
+                        icon_key: None,
+                        score: None,
+                        usb_relative: false,
+                        resolved_target: Some(PathBuf::from(r"D:\CompanySecret\VPN\corpvpn.exe")),
+                        distinct_instance: false,
+                    },
+                    AppEntry {
+                        id: AppId::new("scoop::corp-cli"),
+                        source: SourceKind::Scoop,
+                        name: "CorpCli".into(),
+                        subtitle: "Scoop".into(),
+                        description: "Scoop command shim".into(),
+                        target_path: PathBuf::from(r"C:\Scoop\shims\corpcli.exe"),
+                        working_dir: PathBuf::from(r"C:\Scoop\shims"),
+                        version: None,
+                        aliases: vec![],
+                        category: None,
+                        tags: vec![],
+                        icon_key: None,
+                        score: None,
+                        usb_relative: false,
+                        resolved_target: Some(PathBuf::from(r"D:\CompanySecret\CLI\corpcli.exe")),
+                        distinct_instance: false,
+                    },
+                    AppEntry {
+                        id: AppId::new("lnk::real-tool"),
+                        source: SourceKind::Installed,
+                        name: "MyRealTool".into(),
+                        subtitle: "Start Menu".into(),
+                        description: "Start Menu application".into(),
+                        target_path: PathBuf::from(
+                            r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\MyRealTool.lnk",
+                        ),
+                        working_dir: PathBuf::from(r"C:\Users\Public"),
+                        version: None,
+                        aliases: vec![],
+                        category: None,
+                        tags: vec![],
+                        icon_key: None,
+                        score: None,
+                        usb_relative: false,
+                        resolved_target: Some(self.0.clone()),
+                        distinct_instance: false,
+                    },
+                ])
+            }
+        }
+
+        struct CaptureHttp(StdMutex<Vec<String>>);
+        impl JsonHttpClient for CaptureHttp {
+            fn post_json(
+                &self,
+                _url: &str,
+                _bearer_token: Option<&str>,
+                body_json: &str,
+                _timeout_ms: u32,
+            ) -> SlingResult<String> {
+                self.0.lock().unwrap().push(body_json.to_string());
+                Ok(r#"{"choices":[{"message":{"content":"{\"items\":[{\"idx\":0,\"category\":\"dev\",\"summary\":\"十六进制检查工具\",\"keywords\":[\"hex\"],\"confidence\":\"high\"}]}"}}]}"#.into())
+            }
+        }
+
+        let paths = StoragePaths::from_root(StorageMode::Portable, tmp.path().join("data"));
+        let engine = SlingEngine::bootstrap(paths).unwrap();
+        engine
+            .refresh_from(&[&ResolvedTargetDiscoverer(real_exe.clone())])
+            .unwrap();
+
+        // Confirm `resolved_target` survived SQLite persistence into the published snapshot.
+        let snap = engine.snapshot();
+        let saved_tool = snap
+            .entries
+            .iter()
+            .find(|a| a.entry.id == AppId::new("lnk::real-tool"))
+            .unwrap();
+        assert_eq!(
+            saved_tool.entry.resolved_target.as_deref(),
+            Some(real_exe.as_path())
+        );
+
+        engine
+            .update_config(|c| {
+                c.ai.enabled = true;
+                c.ai.local_only = true;
+                c.ai.excluded_roots = vec![r"D:\CompanySecret".to_string()];
+            })
+            .unwrap();
+
+        let http = CaptureHttp(StdMutex::new(Vec::new()));
+        let (report, _) = engine
+            .enrich_with_ai_scoped(AiEnrichScope::IncludeLowConfidence, &http, None)
+            .unwrap();
+        assert_eq!(report.enriched_count, 1);
+
+        let bodies = http.0.lock().unwrap();
+        assert_eq!(bodies.len(), 1);
+        let payload = &bodies[0];
+        assert!(
+            !payload.contains("CorpVPN") && !payload.contains("CorpCli"),
+            "excluded_roots must block .lnk & Scoop shims via persisted resolved_target: {payload}"
+        );
+        assert!(
+            payload.contains("myrealtool.exe")
+                && payload.contains("MyRealTool")
+                && payload.contains("Fast hex inspection utility"),
+            "persisted resolved_target must supply real .exe, folder, and package.json cues: {payload}"
+        );
+        assert!(
+            !payload.contains("MyRealTool.lnk") && !payload.contains("Start Menu"),
+            "resolved .lnk entry must not leak .lnk stem or Start Menu folder: {payload}"
+        );
     }
 }

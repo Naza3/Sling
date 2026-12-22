@@ -76,6 +76,7 @@ pub(super) fn parse_version_strings(payload: &[u8]) -> VersionStrings {
         product_name: find_utf16_version_value(payload, "ProductName"),
         file_description: find_utf16_version_value(payload, "FileDescription"),
         file_version: find_utf16_version_value(payload, "FileVersion"),
+        company_name: find_utf16_version_value(payload, "CompanyName"),
     }
 }
 

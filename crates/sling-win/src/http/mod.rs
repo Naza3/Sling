@@ -17,6 +17,9 @@ pub(super) const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
 pub(super) const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
 pub(super) const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 88;
 pub(super) const WINHTTP_OPTION_REDIRECT_POLICY_NEVER: u32 = 0;
+pub(super) const WINHTTP_OPTION_DISABLE_FEATURE: u32 = 63;
+pub(super) const WINHTTP_DISABLE_COOKIES: u32 = 0x0000_0001;
+pub(super) const WINHTTP_DISABLE_AUTHENTICATION: u32 = 0x0000_0002;
 pub(super) const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
 pub(super) const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -178,7 +181,7 @@ impl WinHttpClient {
     ) -> SlingResult<String> {
         let session = open_winhttp_session(is_loopback_host(&parsed.host), explicit_proxy)?;
 
-        let timeout_i32 = timeout_ms.clamp(1_000, 120_000) as i32;
+        let timeout_i32 = timeout_ms.clamp(1_000, 180_000) as i32;
         // SAFETY: `session.0` is a valid open WinHTTP session handle.
         unsafe {
             WinHttpSetTimeouts(
@@ -221,28 +224,38 @@ impl WinHttpClient {
         }
         let request = HInternetGuard(h_req);
 
-        // Disable automatic HTTP redirect following so endpoints can never redirect requests or
-        // Authorization headers to an untrusted host. Fail closed if WinHTTP rejects the option.
+        // Disable automatic redirects, cookies, and implicit Windows auth (defense-in-depth).
         let no_redirect: u32 = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-        // SAFETY: `request.0` is valid and `no_redirect` is a valid `u32` option buffer.
-        let policy_ok = unsafe {
-            WinHttpSetOption(
-                request.0,
-                WINHTTP_OPTION_REDIRECT_POLICY,
-                (&no_redirect as *const u32).cast(),
-                std::mem::size_of::<u32>() as u32,
+        let disable_features: u32 = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
+        // SAFETY: `request.0` is valid and both `u32` option buffers match their sizes.
+        let (policy_ok, feat_ok) = unsafe {
+            (
+                WinHttpSetOption(
+                    request.0,
+                    WINHTTP_OPTION_REDIRECT_POLICY,
+                    (&no_redirect as *const u32).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                ),
+                WinHttpSetOption(
+                    request.0,
+                    WINHTTP_OPTION_DISABLE_FEATURE,
+                    (&disable_features as *const u32).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                ),
             )
         };
-        if policy_ok == 0 {
+        if policy_ok == 0 || feat_ok == 0 {
             return Err(SlingError::Platform(
-                "WinHttpSetOption redirect policy failed".into(),
+                "WinHttpSetOption security policy failed".into(),
             ));
         }
 
         let mut headers = if body_json.is_some() {
             String::from("Content-Type: application/json\r\nAccept: application/json")
         } else {
-            String::from("Accept: application/vnd.github+json, application/json")
+            String::from(
+                "Accept: application/vnd.github+json, application/json, application/rss+xml, application/xml, */*;q=0.8",
+            )
         };
         if let Some(tok) = token {
             headers.push_str("\r\nAuthorization: Bearer ");
@@ -376,6 +389,15 @@ impl JsonHttpClient for WinHttpClient {
 
     fn get_json(&self, url: &str, timeout_ms: u32) -> SlingResult<String> {
         self.send_request("GET", url, None, None, timeout_ms)
+    }
+
+    fn get_json_with_auth(
+        &self,
+        url: &str,
+        bearer_token: Option<&str>,
+        timeout_ms: u32,
+    ) -> SlingResult<String> {
+        self.send_request("GET", url, bearer_token, None, timeout_ms)
     }
 }
 
@@ -604,5 +626,67 @@ mod tests {
             .expect_err("oversized 200 OK response must be rejected");
         assert!(err_big.to_string().contains("2 MiB"));
         let _ = server.join();
+    }
+
+    #[test]
+    fn winhttp_client_get_json_with_auth_sends_bearer_rejects_crlf_and_blocks_redirects() {
+        let client = WinHttpClient::new();
+        let crlf_err = client
+            .get_json_with_auth(
+                "http://127.0.0.1:3425/v1/models",
+                Some("good-key\r\nX-Inject: 1"),
+                2_000,
+            )
+            .expect_err("CRLF in bearer token must be rejected");
+        assert!(crlf_err.to_string().contains("invalid newline or control"));
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            // 1. Authenticated GET /v1/models returning JSON.
+            let (mut s1, _) = listener.accept().expect("accept auth GET");
+            let mut req_bytes = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = s1.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                req_bytes.extend_from_slice(&buf[..n]);
+                if String::from_utf8_lossy(&req_bytes).contains("\r\n\r\n") {
+                    break;
+                }
+            }
+            let captured = String::from_utf8_lossy(&req_bytes).into_owned();
+            let body = r#"{"data":[{"id":"deepseek-v4.1-flash"}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = s1.write_all(resp.as_bytes());
+
+            // 2. 302 redirect on authenticated GET must NOT be followed.
+            let (mut s2, _) = listener.accept().expect("accept 302 GET");
+            let _ = s2.read(&mut buf);
+            let redir = "HTTP/1.1 302 Found\r\nLocation: http://192.0.2.1/steal-key\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = s2.write_all(redir.as_bytes());
+            captured
+        });
+
+        let url = format!("http://127.0.0.1:{port}/v1/models");
+        let ok_body = client
+            .get_json_with_auth(&url, Some("magpie-secret-key"), 5_000)
+            .expect("authenticated GET must succeed");
+        assert!(ok_body.contains("deepseek-v4.1-flash"));
+
+        let redir_err = client
+            .get_json_with_auth(&url, Some("magpie-secret-key"), 5_000)
+            .expect_err("GET with auth must never follow 302 redirect");
+        assert!(redir_err.to_string().contains("HTTP 302"));
+
+        let captured = server.join().unwrap();
+        assert!(captured.starts_with("GET /v1/models "));
+        assert!(captured.contains("Authorization: Bearer magpie-secret-key"));
     }
 }

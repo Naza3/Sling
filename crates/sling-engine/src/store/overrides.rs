@@ -60,6 +60,49 @@ impl Store {
         Ok(())
     }
 
+    /// Updates ONLY `user_overrides.category` without touching custom aliases, pin, or hidden flags.
+    /// Passing `None` clears the manual override so the app falls back to AI/catalog category.
+    pub fn set_app_category(&self, app_id: &AppId, category: Option<&str>) -> SlingResult<()> {
+        let cat = category.map(str::trim).filter(|c| !c.is_empty());
+        self.conn
+            .execute(
+                "INSERT INTO user_overrides (app_id, category)
+                 VALUES (?1, ?2)
+                 ON CONFLICT(app_id) DO UPDATE SET
+                    category = excluded.category",
+                params![app_id.as_str(), cat],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Clears references to a deleted category ID/names from `user_overrides` and `ai_enrichment`
+    /// inside a single transaction so removed groups disappear cleanly.
+    pub fn clear_category_references(&mut self, aliases_to_clear: &[&str]) -> SlingResult<()> {
+        if aliases_to_clear.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction().map_err(db_err)?;
+        for raw in aliases_to_clear {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            tx.execute(
+                "UPDATE user_overrides SET category = NULL WHERE lower(category) = lower(?1)",
+                params![trimmed],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "UPDATE ai_enrichment SET category = NULL WHERE lower(category) = lower(?1)",
+                params![trimmed],
+            )
+            .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(())
+    }
+
     pub fn load_query_memory(&self) -> SlingResult<QueryMemoryMap> {
         let mut stmt = self
             .conn
@@ -333,30 +376,40 @@ impl Store {
 
             // 4) Carry over LLM-generated AI enrichment if winner has none or only `offline-catalog`,
             //    and remove the migrated loser LLM row so repeated rescans remain strictly idempotent.
-            let loser_ai: Option<(Option<String>, String, String, String, i64)> = tx
+            let loser_ai: Option<(Option<String>, String, String, String, String, i64)> = tx
                 .query_row(
-                    "SELECT category, summary, keywords_json, source_model, updated_at
+                    "SELECT category, summary, keywords_json, source_model, confidence, updated_at
                      FROM ai_enrichment
                      WHERE app_id = ?1 AND source_model != 'offline-catalog'",
                     params![l_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    },
                 )
                 .optional()
                 .map_err(db_err)?;
-            if let Some((ai_cat, ai_sum, ai_kw, ai_model, ai_ts)) = loser_ai {
+            if let Some((ai_cat, ai_sum, ai_kw, ai_model, ai_conf, ai_ts)) = loser_ai {
                 let changed = tx
                     .execute(
                         "INSERT INTO ai_enrichment (
-                            app_id, category, summary, keywords_json, source_model, updated_at
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                            app_id, category, summary, keywords_json, source_model, confidence, updated_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                          ON CONFLICT(app_id) DO UPDATE SET
                             category = excluded.category,
                             summary = excluded.summary,
                             keywords_json = excluded.keywords_json,
                             source_model = excluded.source_model,
+                            confidence = excluded.confidence,
                             updated_at = excluded.updated_at
                          WHERE ai_enrichment.source_model = 'offline-catalog'",
-                        params![w_id, ai_cat, ai_sum, ai_kw, ai_model, ai_ts],
+                        params![w_id, ai_cat, ai_sum, ai_kw, ai_model, ai_conf, ai_ts],
                     )
                     .map_err(db_err)?;
                 if changed > 0 {
@@ -449,6 +502,7 @@ mod tests {
                     summary: "offline catalog summary".into(),
                     keywords: vec!["chat".into()],
                     source_model: "offline-catalog".into(),
+                    confidence: sling_core::AiConfidence::High,
                 },
                 crate::AiEnrichmentRecord {
                     app_id: loser.clone(),
@@ -456,6 +510,7 @@ mod tests {
                     summary: "custom LLM summary".into(),
                     keywords: vec!["wechat".into()],
                     source_model: "qwen2.5:3b".into(),
+                    confidence: sling_core::AiConfidence::High,
                 },
             ])
             .unwrap();

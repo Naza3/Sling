@@ -55,10 +55,14 @@ impl SlingEngine {
         .with_volume_mounts(volume_mounts);
 
         let mut discovered = Vec::new();
+        let mut preserved_roots = Vec::new();
         let mut discovery_phase = || {
             if extra_discoverers.is_empty() {
-                if let Ok(portable_entries) = portable.discover_with_pe_cache(&mut pe_cache) {
+                if let Ok((portable_entries, preserved)) =
+                    portable.discover_with_pe_cache_unpruned(&mut pe_cache)
+                {
                     discovered.extend(portable_entries);
+                    preserved_roots = preserved;
                 }
             } else {
                 // Run portable PE discovery and Windows platform discovery concurrently.
@@ -72,15 +76,50 @@ impl SlingEngine {
                         }
                         out
                     });
-                    let portable_res = portable.discover_with_pe_cache(&mut pe_cache);
+                    let portable_res = portable.discover_with_pe_cache_unpruned(&mut pe_cache);
                     let extra_items = extra_handle.join().unwrap_or_default();
                     (portable_res, extra_items)
                 });
-                if let Ok(portable_entries) = portable_res {
+                if let Ok((portable_entries, preserved)) = portable_res {
                     discovered.extend(portable_entries);
+                    preserved_roots = preserved;
                 }
                 discovered.extend(extra_batches);
             }
+
+            // Enrich non-portable `.exe` apps inside the low-I/O discovery scope BEFORE pruning
+            // `pe_cache` so Start Menu / Registry / Scoop PE entries stay cached across rescans.
+            for entry in &mut discovered {
+                if entry.source == sling_core::SourceKind::Portable
+                    || entry.source == sling_core::SourceKind::Command
+                    || entry.source == sling_core::SourceKind::Uwp
+                {
+                    continue;
+                }
+                let target = entry.effective_target_path().to_path_buf();
+                if target
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                    && let Some(pe) = pe_cache.inspect_or_fetch(&target, None)
+                {
+                    if entry.version.is_none() {
+                        entry.version = pe.version.file_version.clone();
+                    }
+                    if dedup::is_boilerplate_desc(&entry.description)
+                        && let Some(desc) = pe
+                            .version
+                            .file_description
+                            .as_deref()
+                            .or(pe.version.product_name.as_deref())
+                            .map(str::trim)
+                            .filter(|s| s.len() >= 2)
+                    {
+                        entry.description = desc.to_string();
+                    }
+                }
+            }
+            pe_cache.prune_orphaned(&preserved_roots);
         };
         run_discovery(&mut discovery_phase);
         discovered.extend(SystemCommandProvider::catalog_entries());
@@ -98,7 +137,7 @@ impl SlingEngine {
 
         // Automatically enrich recognized apps from the zero-network offline catalog
         // without overwriting existing AI or manual user overrides.
-        let offline_rows = build_offline_catalog_records(&deduped.entries);
+        let offline_rows = build_offline_catalog_records(&deduped.entries, &cfg.categories);
 
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let (pe_cache_hits, pe_cache_misses) = pe_cache.stats();

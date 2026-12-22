@@ -1,10 +1,9 @@
 use gpui_kit::{
-    Context, ExternalPaths, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    Styled, Window,
+    Context, ExternalPaths, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window,
     component::{h_flex, v_flex},
     prelude::FluentBuilder as _,
 };
-use sling_core::{AppId, LauncherLayoutMode, SourceKind, StorageMode, ViewMode};
+use sling_core::{AppId, SourceKind, StorageMode, ViewMode};
 use sling_engine::eval_quick_calc;
 
 use super::{
@@ -14,11 +13,9 @@ use super::{
     ToggleTheme, UninstallAppAction, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::{
-    actions_popover::render_actions_popover,
-    editor_modal::render_metadata_editor,
-    grid_view::{group_grid_items, render_category_grid},
+    grid_view::{build_grid_model, render_category_grid},
     inspector::render_inspector,
-    model::{AppActionKind, FilterTab, actions_for},
+    model::{AppActionKind, actions_for},
     theme::Palette,
 };
 
@@ -35,19 +32,44 @@ impl Render for SlingLauncher {
         // `Input` clear `×` button, Esc, modal close, or scale change) stays synced.
         self.sync_window_size(window, cx);
 
-        let (calc_result, rows, grid_sections, sel_items, total_matched) = if compact_collapsed {
-            (None, Vec::new(), Vec::new(), Vec::new(), self.items.len())
+        let cfg_snap = self.engine.config();
+        let active_categories = cfg_snap.categories;
+        let ai_enabled = cfg_snap.ai.enabled;
+        let (
+            calc_result,
+            rows,
+            grid_sidebar,
+            grid_sections,
+            grid_review_count,
+            sel_items,
+            total_matched,
+        ) = if compact_collapsed {
+            (
+                None,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                0,
+                Vec::new(),
+                self.items.len(),
+            )
         } else {
             let calc = eval_quick_calc(&query);
             match self.view_mode {
                 ViewMode::SearchList => {
                     let (rows, sel_items, _, total) = self.build_rows(&query);
-                    (calc, rows, Vec::new(), sel_items, total)
+                    (calc, rows, Vec::new(), Vec::new(), 0, sel_items, total)
                 }
                 ViewMode::CategoryGrid => {
-                    let (matched, total) = self.matched_items(&query);
-                    let (sections, ordered) = group_grid_items(&self.items, &matched, self.lang);
-                    // Request lazy icon extraction for uncached grid cards (beyond top-32 warmup).
+                    let (matched, total) = self.matched_items_uncapped(&query);
+                    let (sidebar, sections, ordered, review_cnt) = build_grid_model(
+                        &self.items,
+                        &matched,
+                        &active_categories,
+                        &self.grid_category_filter,
+                        !query.trim().is_empty(),
+                        self.lang,
+                    );
                     let missing_grid_icons: Vec<AppId> = ordered
                         .iter()
                         .filter_map(|&idx| self.items.get(idx))
@@ -57,7 +79,15 @@ impl Render for SlingLauncher {
                     if !missing_grid_icons.is_empty() {
                         self.request_missing_icons(missing_grid_icons);
                     }
-                    (calc, Vec::new(), sections, ordered, total)
+                    (
+                        calc,
+                        Vec::new(),
+                        sidebar,
+                        sections,
+                        review_cnt,
+                        ordered,
+                        total,
+                    )
                 }
             }
         };
@@ -119,8 +149,14 @@ impl Render for SlingLauncher {
                 .into_any_element(),
             ViewMode::CategoryGrid => render_category_grid(
                 &self.items,
+                grid_sidebar,
                 grid_sections,
+                &self.grid_category_filter,
+                grid_review_count,
+                ai_enabled,
+                self.ai_running,
                 sel_idx,
+                &self.grid_sidebar_scroll_handle,
                 &self.grid_scroll_handle,
                 self.lang,
                 &p,
@@ -345,42 +381,7 @@ impl Render for SlingLauncher {
                 this.set_ui_scale_percent(100, window, cx);
             }))
             .on_action(cx.listener(|this, _: &EscapeAction, window, cx| {
-                if this.settings_modal.is_some() {
-                    this.close_settings(window, cx);
-                    return;
-                }
-                if this.metadata_editor.is_some() {
-                    this.close_metadata_editor(window, cx);
-                    return;
-                }
-                if this.show_actions {
-                    this.show_actions = false;
-                    this.actions_anchor = None;
-                    this.reconcile_focus(window, cx);
-                } else if !this.query(cx).trim().is_empty() {
-                    this.search_input
-                        .update(cx, |input, cx| input.set_value("", window, cx));
-                    this.selected_idx = 0;
-                    this.sync_window_size(window, cx);
-                } else if this.filter != FilterTab::All {
-                    this.filter = FilterTab::All;
-                    this.selected_idx = 0;
-                    this.sync_window_size(window, cx);
-                } else if this.layout_mode == LauncherLayoutMode::Compact
-                    && this.view_mode == ViewMode::CategoryGrid
-                {
-                    this.view_mode = ViewMode::SearchList;
-                    this.selected_idx = 0;
-                    this.sync_window_size(window, cx);
-                } else {
-                    if !this.query(cx).is_empty() {
-                        this.search_input
-                            .update(cx, |input, cx| input.set_value("", window, cx));
-                    }
-                    this.status_toast = None;
-                    this.dismiss_or_quit(cx);
-                }
-                cx.notify();
+                this.handle_escape_action(window, cx);
             }))
             .on_action(cx.listener(|this, _: &QuitApp, _, cx| {
                 this.quit_cleanly(cx);
@@ -408,30 +409,18 @@ impl Render for SlingLauncher {
             })
             .when_some(footer, |this, bar| this.child(bar))
             .when(self.show_actions && !active_actions.is_empty(), |this| {
-                let name: SharedString = active_item
-                    .as_ref()
-                    .map(|i| i.name.clone())
-                    .unwrap_or_else(|| SharedString::new_static("Sling"));
-                this.child(render_actions_popover(
-                    name,
+                this.child(self.render_actions_overlay(
+                    active_item.as_ref(),
+                    &active_categories,
                     &active_actions,
-                    self.action_idx.min(active_actions.len() - 1),
-                    self.actions_anchor,
                     viewport,
                     rem_px,
-                    self.lang,
                     &p,
                     cx,
                 ))
             })
             .when_some(self.metadata_editor.as_ref(), |this, editor| {
-                this.child(render_metadata_editor(
-                    editor,
-                    &self.modal_focus_handle,
-                    self.lang,
-                    &p,
-                    cx,
-                ))
+                this.child(self.render_metadata_overlay(editor, &active_categories, &p, cx))
             })
             .when_some(self.settings_modal.as_ref(), |this, modal| {
                 this.child(self.render_settings_overlay(modal, &p, cx))

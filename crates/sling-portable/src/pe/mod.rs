@@ -114,6 +114,7 @@ pub struct VersionStrings {
     pub product_name: Option<String>,
     pub file_description: Option<String>,
     pub file_version: Option<String>,
+    pub company_name: Option<String>,
 }
 
 impl VersionStrings {
@@ -132,6 +133,7 @@ impl VersionStrings {
         self.product_name.is_some()
             || self.file_description.is_some()
             || self.file_version.is_some()
+            || self.company_name.is_some()
     }
 }
 

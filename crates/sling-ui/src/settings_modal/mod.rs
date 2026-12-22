@@ -1,7 +1,9 @@
 mod about;
 mod about_updates;
+mod ai_controls;
 mod ai_section;
 mod appearance;
+mod categories_section;
 mod extensions;
 mod footer;
 mod roots;
@@ -27,6 +29,7 @@ use self::{
     about::render_about_section,
     ai_section::render_ai_section,
     appearance::render_appearance_section,
+    categories_section::render_categories_section,
     extensions::render_extensions_section,
     footer::{render_hotkey_and_toggles_row, render_storage_footer_bar},
     roots::{
@@ -35,7 +38,7 @@ use self::{
 };
 use crate::{
     i18n::strings,
-    launcher::{SlingLauncher, UpdateUiState},
+    launcher::{AiProbeUiState, SlingLauncher, UpdateUiState},
     theme::{Palette, s},
     widgets::kbd_cap,
 };
@@ -66,6 +69,8 @@ pub struct SettingsModalState {
     pub ai_base_url_input: Entity<InputState>,
     pub ai_model_input: Entity<InputState>,
     pub ai_api_key_input: Entity<InputState>,
+    pub ai_cat_name_input: Entity<InputState>,
+    pub ai_cat_hint_input: Entity<InputState>,
     pub opacity_slider: Entity<SliderState>,
     pub font_size_slider: Entity<SliderState>,
 }
@@ -94,6 +99,7 @@ pub struct SettingsModalProps<'a> {
     pub current_hotkey: &'a str,
     pub has_ai_key: bool,
     pub ai_running: bool,
+    pub ai_probe_state: &'a AiProbeUiState,
     pub update_state: &'a UpdateUiState,
     pub has_update_badge: bool,
 }
@@ -319,6 +325,15 @@ pub fn render_settings_modal(
                                     &config.ai,
                                     props.has_ai_key,
                                     props.ai_running,
+                                    props.ai_probe_state,
+                                    lang,
+                                    p,
+                                    cx,
+                                ))
+                                .child(div().h(px(1.0)).w_full().bg(p.divider))
+                                .child(render_categories_section(
+                                    state,
+                                    &config.categories,
                                     lang,
                                     p,
                                     cx,

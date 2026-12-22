@@ -94,6 +94,9 @@ impl SlingEngine {
             mutate(&mut guard);
             (prev, guard.clone())
         };
+        if next == prev {
+            return Ok(next);
+        }
         if let Err(err) = next.save(&self.paths.config_file) {
             *self.config.write() = prev;
             return Err(err);
@@ -249,6 +252,66 @@ impl SlingEngine {
         }
         let def =
             created.ok_or_else(|| SlingError::Platform("Failed to create category".into()))?;
+        Ok((def, cfg))
+    }
+
+    /// Reorders `config.categories` by moving the category at `from_idx` to `to_idx`, persisting
+    /// atomically so `Ctrl+G`, Fullscreen Launchpad, right-click menus, and `Ctrl+E` update in sync.
+    pub fn reorder_category(&self, from_idx: usize, to_idx: usize) -> SlingResult<SlingConfig> {
+        self.update_config(|cfg| {
+            let len = cfg.categories.len();
+            if from_idx < len && to_idx < len && from_idx != to_idx {
+                let item = cfg.categories.remove(from_idx);
+                cfg.categories.insert(to_idx, item);
+            }
+        })
+    }
+
+    /// Renames a category and/or updates its AI scope hint in place while preserving its stable
+    /// `id` so existing manual and AI-assigned apps remain mapped to this group.
+    pub fn update_category(
+        &self,
+        category_id: &str,
+        new_name: &str,
+        new_hint: &str,
+    ) -> SlingResult<(CategoryDef, SlingConfig)> {
+        let mut updated: Option<CategoryDef> = None;
+        let mut rejected = false;
+        let cfg = self.update_config(|cfg| {
+            let Some(pos) = cfg
+                .categories
+                .iter()
+                .position(|c| c.id.eq_ignore_ascii_case(category_id))
+            else {
+                rejected = true;
+                return;
+            };
+            let Some((name, hint)) = CategoryDef::validate_update(
+                &cfg.categories[pos].id,
+                new_name,
+                new_hint,
+                &cfg.categories,
+            ) else {
+                rejected = true;
+                return;
+            };
+            let def = &mut cfg.categories[pos];
+            // Preserve bilingual builtin labels if user only edited the AI scope hint,
+            // while allowing explicit case-only renames (e.g. "ai tools" -> "AI Tools").
+            if def.name_zh != name && def.name_en != name {
+                def.name_zh = name.clone();
+                def.name_en = name;
+            }
+            def.hint = hint;
+            updated = Some(def.clone());
+        })?;
+        if rejected {
+            return Err(SlingError::Platform(
+                "Invalid, duplicate, or unknown category".into(),
+            ));
+        }
+        let def =
+            updated.ok_or_else(|| SlingError::Platform("Failed to update category".into()))?;
         Ok((def, cfg))
     }
 

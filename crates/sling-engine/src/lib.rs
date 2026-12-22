@@ -1052,6 +1052,29 @@ mod tests {
         // Reset restores all 12 default categories cleanly.
         let (cfg_reset, _) = engine.reset_default_categories().unwrap();
         assert_eq!(cfg_reset.categories.len(), 12);
+
+        // Reorder moves a category cleanly to index 0 and persists across reloads.
+        let third_id = cfg_reset.categories[2].id.clone();
+        let cfg_reordered = engine.reorder_category(2, 0).unwrap();
+        assert_eq!(cfg_reordered.categories[0].id, third_id);
+        let reloaded = SlingConfig::load_or_default(&engine.paths().config_file).unwrap();
+        assert_eq!(reloaded.categories[0].id, third_id);
+
+        // Hint-only edit preserves builtin bilingual labels; rename preserves stable id.
+        let (hint_only, _) = engine
+            .update_category("dev", "Development", "Rust & IDEs")
+            .unwrap();
+        assert_eq!(hint_only.id, "dev");
+        assert_eq!(hint_only.name_zh, "开发编程");
+        assert_eq!(hint_only.hint, "Rust & IDEs");
+
+        let (renamed, _) = engine
+            .update_category("dev", "编程开发", "Compilers & IDEs")
+            .unwrap();
+        assert_eq!(renamed.id, "dev");
+        assert_eq!(renamed.name_zh, "编程开发");
+        assert_eq!(renamed.name_en, "编程开发");
+        assert!(engine.update_category("dev", "影音媒体", "").is_err());
     }
 
     #[test]

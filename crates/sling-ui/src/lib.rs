@@ -8,6 +8,7 @@ mod hotkey_capture;
 mod i18n;
 mod inspector;
 mod launcher;
+mod launchpad_view;
 mod model;
 mod settings_modal;
 mod theme;

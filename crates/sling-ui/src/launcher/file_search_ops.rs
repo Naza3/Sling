@@ -32,7 +32,7 @@ pub(super) enum FileSearchUiState {
 
 impl SlingLauncher {
     pub(super) fn is_file_search_active(&self) -> bool {
-        self.view_mode == ViewMode::SearchList
+        (self.view_mode == ViewMode::SearchList || self.is_fullscreen)
             && !matches!(self.file_search_state, FileSearchUiState::Inactive)
     }
 
@@ -48,7 +48,7 @@ impl SlingLauncher {
     pub(super) fn sync_file_search_for_query(&mut self, query: &str, cx: &mut Context<Self>) {
         let ev_cfg = self.engine.config().everything;
         let Some(term_ref) = match_everything_query(query, &ev_cfg) else {
-            if self.is_file_search_active() {
+            if !matches!(self.file_search_state, FileSearchUiState::Inactive) {
                 self.file_search_gen.fetch_add(1, Ordering::SeqCst);
                 self.file_search_state = FileSearchUiState::Inactive;
             }
@@ -174,6 +174,13 @@ impl SlingLauncher {
                 .spawn(async move { executor.open_containing_folder(&target) })
                 .await;
             let _ = this.update(cx, |view, cx| {
+                if res.is_ok()
+                    && (view.always_on_top || view.is_fullscreen)
+                    && view.native_dialog_count == 0
+                {
+                    view.topmost_suspended_for_external = true;
+                    view.schedule_always_on_top_sync(false, cx);
+                }
                 view.status_toast = Some(match (view.lang, res) {
                     (UiLanguage::ZhCn, Ok(())) => {
                         (format!("已在资源管理器定位 {name}").into(), true)

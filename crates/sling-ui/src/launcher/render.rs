@@ -1,7 +1,6 @@
 use gpui_kit::{
     Context, ExternalPaths, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window,
-    component::{h_flex, v_flex},
-    prelude::FluentBuilder as _,
+    component::v_flex, prelude::FluentBuilder as _,
 };
 use sling_core::{AppId, SourceKind, StorageMode, ViewMode};
 use sling_engine::eval_quick_calc;
@@ -9,12 +8,12 @@ use sling_engine::eval_quick_calc;
 use super::{
     ConfirmItem, CopyPathAction, EditMetadata, EscapeAction, HideAppAction, NextFilter,
     OpenFolderAction, OpenSettings, PrevFilter, QuitApp, RunAsAdminAction, SelectDown, SelectLeft,
-    SelectRight, SelectUp, SlingLauncher, ToggleActions, ToggleGrid, ToggleInspector, TogglePin,
-    ToggleTheme, UninstallAppAction, ZoomIn, ZoomOut, ZoomReset,
+    SelectRight, SelectUp, SlingLauncher, ToggleActions, ToggleFullscreen, ToggleGrid,
+    ToggleInspector, TogglePin, ToggleTheme, UninstallAppAction, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::{
-    grid_view::{build_grid_model, render_category_grid},
-    inspector::render_inspector,
+    grid_view::build_grid_model,
+    launchpad_view::compute_launchpad_columns,
     model::{AppActionKind, actions_for},
     theme::Palette,
 };
@@ -96,7 +95,7 @@ impl Render for SlingLauncher {
         let provider_results = if compact_collapsed
             || file_mode
             || calc_result.is_some()
-            || self.view_mode != ViewMode::SearchList
+            || (self.view_mode != ViewMode::SearchList && !self.is_fullscreen)
         {
             Vec::new()
         } else {
@@ -105,18 +104,24 @@ impl Render for SlingLauncher {
         let p_len = provider_results.len();
         let total_selectable = if file_mode {
             self.file_search_items().len()
+        } else if self.is_fullscreen && p_len > 0 {
+            p_len
         } else {
             p_len + sel_items.len()
         };
         let sel_idx = self.selected_idx.min(total_selectable.saturating_sub(1));
-        let active_item =
-            if compact_collapsed || file_mode || calc_result.is_some() || sel_idx < p_len {
-                None
-            } else {
-                sel_items
-                    .get(sel_idx - p_len)
-                    .map(|&idx| self.items[idx].clone())
-            };
+        let active_item = if compact_collapsed
+            || file_mode
+            || calc_result.is_some()
+            || (self.is_fullscreen && p_len > 0)
+            || sel_idx < p_len
+        {
+            None
+        } else {
+            sel_items
+                .get(sel_idx - p_len)
+                .map(|&idx| self.items[idx].clone())
+        };
         let active_actions = active_item
             .as_ref()
             .map(|item| actions_for(item, self.lang))
@@ -129,43 +134,51 @@ impl Render for SlingLauncher {
 
         let viewport = window.viewport_size();
         let rem_px = f32::from(window.rem_size());
-        let header = self.render_header(&query, compact_collapsed, &p, cx);
-        let filter_bar = (!compact_collapsed).then(|| self.render_filter_bar(&p, cx));
-        let main_body = (!compact_collapsed).then(|| match self.view_mode {
-            ViewMode::SearchList if !file_mode => self
-                .render_list_body(
-                    rows,
-                    &query,
-                    calc_result,
-                    provider_results,
-                    sel_idx,
-                    rem_px,
-                    &p,
-                    cx,
-                )
-                .into_any_element(),
-            ViewMode::SearchList => self
-                .render_file_search_body(sel_idx, &p, cx)
-                .into_any_element(),
-            ViewMode::CategoryGrid => render_category_grid(
-                &self.items,
+        let shell_content = if self.is_fullscreen {
+            self.last_grid_cols = compute_launchpad_columns(
+                f32::from(viewport.width),
+                rem_px,
+                self.fullscreen_show_inspector,
+            );
+            self.render_fullscreen_launchpad(
+                &query,
+                file_mode,
+                calc_result,
+                provider_results,
                 grid_sidebar,
                 grid_sections,
-                &self.grid_category_filter,
                 grid_review_count,
+                total_matched,
                 ai_enabled,
-                self.ai_running,
                 sel_idx,
-                &self.grid_sidebar_scroll_handle,
-                &self.grid_scroll_handle,
-                self.lang,
+                active_item.as_ref(),
+                mode_tag,
+                scan_ms,
                 &p,
                 cx,
             )
-            .into_any_element(),
-        });
-        let footer = (!compact_collapsed)
-            .then(|| self.render_footer(mode_tag, scan_ms, total_matched, &p, cx));
+        } else {
+            self.render_floating_shell(
+                &query,
+                compact_collapsed,
+                file_mode,
+                rows,
+                calc_result,
+                provider_results,
+                grid_sidebar,
+                grid_sections,
+                grid_review_count,
+                total_matched,
+                ai_enabled,
+                sel_idx,
+                active_item.as_ref(),
+                rem_px,
+                mode_tag,
+                scan_ms,
+                &p,
+                cx,
+            )
+        };
 
         v_flex()
             .id("sling-root")
@@ -174,8 +187,9 @@ impl Render for SlingLauncher {
             .key_context("SlingLauncher")
             .bg(p.shell_bg)
             .text_color(p.text_primary)
-            .border_1()
-            .border_color(p.shell_border)
+            .when(!self.is_fullscreen, |this| {
+                this.border_1().border_color(p.shell_border)
+            })
             .overflow_hidden()
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.handle_external_drop(paths, window, cx);
@@ -192,20 +206,26 @@ impl Render for SlingLauncher {
                     cx.propagate();
                     return;
                 }
-                if this.is_compact_collapsed(cx) {
-                    return;
+                if !this.is_compact_collapsed(cx) {
+                    if this.uses_2d_grid_vertical_nav(cx) {
+                        this.move_grid_vertical(false, cx);
+                    } else {
+                        this.move_selection(-1, cx);
+                    }
                 }
-                this.move_selection(-1, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectDown, _, cx| {
                 if this.metadata_editor.is_some() || this.settings_modal.is_some() {
                     cx.propagate();
                     return;
                 }
-                if this.is_compact_collapsed(cx) {
-                    return;
+                if !this.is_compact_collapsed(cx) {
+                    if this.uses_2d_grid_vertical_nav(cx) {
+                        this.move_grid_vertical(true, cx);
+                    } else {
+                        this.move_selection(1, cx);
+                    }
                 }
-                this.move_selection(1, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectLeft, _, cx| {
                 if this.metadata_editor.is_some() || this.settings_modal.is_some() {
@@ -307,6 +327,12 @@ impl Render for SlingLauncher {
                 }
                 this.toggle_view_mode(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleFullscreen, window, cx| {
+                if this.metadata_editor.is_some() || this.settings_modal.is_some() {
+                    return;
+                }
+                this.toggle_fullscreen(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 if this.settings_modal.is_some() {
                     this.close_settings(window, cx);
@@ -386,28 +412,7 @@ impl Render for SlingLauncher {
             .on_action(cx.listener(|this, _: &QuitApp, _, cx| {
                 this.quit_cleanly(cx);
             }))
-            .child(header)
-            .when_some(filter_bar, |this, bar| this.child(bar))
-            .when_some(main_body, |this, body| {
-                this.child(
-                    h_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .overflow_hidden()
-                        .child(body)
-                        .when(self.show_inspector, |this| {
-                            this.child(render_inspector(
-                                active_item.as_ref(),
-                                &self.inspector_scroll_handle,
-                                self.lang,
-                                &p,
-                                cx,
-                            ))
-                        }),
-                )
-            })
-            .when_some(footer, |this, bar| this.child(bar))
+            .child(shell_content)
             .when(self.show_actions && !active_actions.is_empty(), |this| {
                 this.child(self.render_actions_overlay(
                     active_item.as_ref(),

@@ -9,6 +9,7 @@ use super::{ListRow, MAX_RENDERED_ITEMS, SlingLauncher};
 use crate::{
     grid_view::build_grid_model,
     i18n::{format_root_summary, strings},
+    launchpad_view::step_section_grid_vertical,
     model::{ActionEntry, FilterTab, UiItem, actions_for},
 };
 
@@ -128,7 +129,7 @@ impl SlingLauncher {
     }
 
     pub(super) fn active_provider_count(&self, query: &str) -> usize {
-        if self.view_mode != ViewMode::SearchList
+        if (self.view_mode != ViewMode::SearchList && !self.is_fullscreen)
             || self.is_file_search_active()
             || eval_quick_calc(query).is_some()
         {
@@ -142,7 +143,13 @@ impl SlingLauncher {
             return None;
         }
         let q = self.query(cx);
+        if eval_quick_calc(&q).is_some() {
+            return None;
+        }
         let p_len = self.active_provider_count(&q);
+        if self.is_fullscreen && p_len > 0 {
+            return None;
+        }
         if self.view_mode == ViewMode::SearchList && self.selected_idx < p_len {
             return None;
         }
@@ -231,6 +238,13 @@ impl SlingLauncher {
                 }
             }
             ViewMode::CategoryGrid => {
+                let p_len = self.active_provider_count(&q);
+                if self.is_fullscreen && p_len > 0 {
+                    let cur = self.selected_idx.min(p_len - 1);
+                    self.selected_idx = (cur as isize + delta).rem_euclid(p_len as isize) as usize;
+                    cx.notify();
+                    return;
+                }
                 let (matched, _) = self.matched_items_uncapped(&q);
                 let cats = self.engine.config().categories;
                 let (_, sections, ordered, review_count) = build_grid_model(
@@ -261,6 +275,44 @@ impl SlingLauncher {
                         .scroll_to_item(banner_offset + sec_idx);
                 }
             }
+        }
+        cx.notify();
+    }
+
+    /// Steps vertical selection across multi-section wrapped card rows in Fullscreen Launchpad
+    /// without skipping partial category sections.
+    pub(super) fn move_grid_vertical(&mut self, down: bool, cx: &mut Context<Self>) {
+        if self.metadata_editor.is_some() || self.settings_modal.is_some() {
+            return;
+        }
+        let q = self.query(cx);
+        let (matched, _) = self.matched_items_uncapped(&q);
+        let cats = self.engine.config().categories;
+        let (_, sections, ordered, review_count) = build_grid_model(
+            &self.items,
+            &matched,
+            &cats,
+            &self.grid_category_filter,
+            !q.trim().is_empty(),
+            self.lang,
+        );
+        if ordered.is_empty() {
+            return;
+        }
+        let cur = self.selected_idx.min(ordered.len() - 1);
+        let next = step_section_grid_vertical(&sections, self.last_grid_cols, cur, down);
+        self.selected_idx = next;
+        self.reset_inspector_scroll();
+        if let Some(sec_idx) = sections
+            .iter()
+            .position(|(_, cards)| cards.iter().any(|&(_, sel_ix)| sel_ix == next))
+        {
+            let banner_offset = usize::from(
+                self.grid_category_filter == super::GridCategoryFilter::NeedsReview
+                    && review_count > 0,
+            );
+            self.grid_scroll_handle
+                .scroll_to_item(banner_offset + sec_idx);
         }
         cx.notify();
     }

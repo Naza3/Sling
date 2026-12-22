@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use gpui_kit::{App, Context, ScrollStrategy, Window, component::Theme, point, px, size};
+use gpui_kit::{
+    App, Context, Pixels, Point, ScrollStrategy, Window, component::Theme, point, px, size,
+};
 use sling_core::{AppId, LauncherLayoutMode, ResidencyMode, SlingConfig, UiLanguage, ViewMode};
 
 use super::SlingLauncher;
@@ -33,7 +35,8 @@ pub(super) fn apply_theme_font_size(
 impl SlingLauncher {
     /// Returns `true` when Compact mode should render ONLY the single Raycast-style search bar.
     pub fn is_compact_collapsed(&self, cx: &App) -> bool {
-        self.layout_mode == LauncherLayoutMode::Compact
+        !self.is_fullscreen
+            && self.layout_mode == LauncherLayoutMode::Compact
             && self.query(cx).trim().is_empty()
             && self.view_mode == ViewMode::SearchList
             && self.filter == FilterTab::All
@@ -102,6 +105,9 @@ impl SlingLauncher {
     /// borrow) with generation coalescing so synchronous `WM_SIZE` -> `window.bounds_changed(cx)`
     /// never fails `AppCell::try_borrow_mut()` and `viewport_size` stays 100% synced.
     pub(super) fn sync_window_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_fullscreen {
+            return;
+        }
         let (target_w, target_h, _) = self.target_window_geometry(cx);
         let key = (target_w.round() as u32, target_h.round() as u32);
         if self.last_window_size == key {
@@ -124,34 +130,86 @@ impl SlingLauncher {
         }
     }
 
-    /// Switches between Standard detail mode and Raycast-style Compact single-bar mode.
-    pub fn set_layout_mode(
-        &mut self,
-        mode: LauncherLayoutMode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.layout_mode == mode {
-            return;
-        }
-        self.layout_mode = mode;
-        if mode == LauncherLayoutMode::Compact {
+    pub fn toggle_view_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_fullscreen {
+            self.is_fullscreen = false;
+            self.pre_fullscreen_view_mode = None;
             self.view_mode = ViewMode::SearchList;
-            self.filter = FilterTab::All;
             self.show_actions = false;
             self.actions_anchor = None;
             self.selected_idx = 0;
+            self.apply_fullscreen_window_mode(window, cx);
+            self.reconcile_focus(window, cx);
+            cx.notify();
+            return;
         }
+        self.view_mode = match self.view_mode {
+            ViewMode::SearchList => ViewMode::CategoryGrid,
+            ViewMode::CategoryGrid => ViewMode::SearchList,
+        };
+        self.show_actions = false;
+        self.actions_anchor = None;
+        self.selected_idx = 0;
         self.sync_window_size(window, cx);
-        self.persist_config_change(|cfg| cfg.layout_mode = mode, cx);
-        self.status_toast = Some((
-            match self.lang {
-                UiLanguage::ZhCn => format!("启动器形态已切换为 {}", mode.label(self.lang)),
-                UiLanguage::EnUs => format!("Layout switched to {}", mode.label(self.lang)),
-            }
-            .into(),
-            true,
-        ));
+        if self.layout_mode == LauncherLayoutMode::Standard {
+            let next_view = self.view_mode;
+            self.persist_config_change(|cfg| cfg.default_view = next_view, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn set_source_filter(
+        &mut self,
+        tab: FilterTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.filter = tab;
+        self.selected_idx = 0;
+        self.reset_list_scroll();
+        self.reset_inspector_scroll();
+        self.sync_window_size(window, cx);
+        self.focus_search_input(window, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
+        if self.is_fullscreen {
+            self.fullscreen_show_inspector = !self.fullscreen_show_inspector;
+            cx.notify();
+            return;
+        }
+        self.show_inspector = !self.show_inspector;
+        let show = self.show_inspector;
+        self.persist_config_change(|cfg| cfg.show_inspector = show, cx);
+        cx.notify();
+    }
+
+    pub fn select_index(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if self.show_actions {
+            return;
+        }
+        if self.selected_idx != idx {
+            self.selected_idx = idx;
+            self.reset_inspector_scroll();
+            cx.notify();
+        }
+    }
+
+    /// Selects a list item or grid card and opens the context actions menu directly (right-click).
+    pub fn open_context_menu_for(
+        &mut self,
+        selectable_idx: usize,
+        anchor: Option<Point<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_idx != selectable_idx {
+            self.selected_idx = selectable_idx;
+            self.reset_inspector_scroll();
+        }
+        self.show_actions = true;
+        self.actions_anchor = anchor;
+        self.action_idx = 0;
         cx.notify();
     }
 
@@ -206,6 +264,7 @@ impl SlingLauncher {
         self.settings_modal = None;
         self.settings_subscriptions.clear();
         self.metadata_editor = None;
+        self.resize_gen.fetch_add(1, Ordering::SeqCst);
         self.file_search_gen.fetch_add(1, Ordering::SeqCst);
         self.file_search_state = super::file_search_ops::FileSearchUiState::Inactive;
     }
@@ -229,7 +288,7 @@ impl SlingLauncher {
 
     /// Hides the launcher window in resident modes (`Tray` / `BackgroundSilent`), or flushes
     /// config and exits cleanly when configured for zero-residency `OnDemand` operation.
-    pub(super) fn dismiss_or_quit(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss_or_quit(&mut self, cx: &mut Context<Self>) {
         if self.residency_mode == ResidencyMode::OnDemand {
             self.quit_cleanly(cx);
         } else {
@@ -247,7 +306,11 @@ impl SlingLauncher {
     pub fn toggle_always_on_top(&mut self, cx: &mut Context<Self>) {
         let next = !self.always_on_top;
         self.always_on_top = next;
-        self.schedule_always_on_top_sync(next, cx);
+        // Fullscreen Launchpad remains topmost to cover the taskbar cleanly; sync immediately
+        // when floating or enabling topmost.
+        if !self.is_fullscreen || next {
+            self.schedule_always_on_top_sync(next, cx);
+        }
         self.persist_config_change(|cfg| cfg.always_on_top = next, cx);
         let t = strings(self.lang);
         self.status_toast = Some((

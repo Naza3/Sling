@@ -35,6 +35,7 @@ pub fn render_appearance_section(
     let layout_hint = match layout_mode {
         LauncherLayoutMode::Standard => t.app_layout_standard_hint,
         LauncherLayoutMode::Compact => t.app_layout_compact_hint,
+        LauncherLayoutMode::Fullscreen => t.app_layout_fullscreen_hint,
     };
     let residency_hint = match residency_mode {
         ResidencyMode::Tray => t.app_residency_tray_hint,
@@ -58,6 +59,7 @@ pub fn render_appearance_section(
                         let id = match mode {
                             LauncherLayoutMode::Standard => "layout-standard",
                             LauncherLayoutMode::Compact => "layout-compact",
+                            LauncherLayoutMode::Fullscreen => "layout-fullscreen",
                         };
                         option_chip(
                             SharedString::from(id),

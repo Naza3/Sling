@@ -35,7 +35,9 @@ impl SlingLauncher {
                 let t = strings(lang);
                 view.status_toast = Some(match res {
                     Ok(()) => {
-                        if view.always_on_top && view.native_dialog_count == 0 {
+                        if (view.always_on_top || view.is_fullscreen)
+                            && view.native_dialog_count == 0
+                        {
                             // Let the newly launched Windows Explorer window surface above Sling
                             // instead of hiding underneath our centered always-on-top modal.
                             view.topmost_suspended_for_external = true;

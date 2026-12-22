@@ -287,7 +287,9 @@ impl SlingLauncher {
                 let lang = view.lang;
                 view.status_toast = Some(match res {
                     Ok(()) => {
-                        if view.always_on_top && view.native_dialog_count == 0 {
+                        if (view.always_on_top || view.is_fullscreen)
+                            && view.native_dialog_count == 0
+                        {
                             view.topmost_suspended_for_external = true;
                             view.schedule_always_on_top_sync(false, cx);
                         }

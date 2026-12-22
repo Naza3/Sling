@@ -160,24 +160,27 @@ impl ResidencyMode {
     }
 }
 
-/// Launcher window presentation mode:
-/// - `Standard`: full detail view showing pinned + recently used apps immediately on open.
-/// - `Compact`: Raycast-style single search input bar that expands downward on query input.
+/// Launcher default presentation mode:
+/// - `Standard`: floating detail view showing pinned + recently used apps immediately on open.
+/// - `Compact`: Raycast-style single floating search bar that expands downward on query input.
+/// - `Fullscreen`: macOS Launchpad-style edge-to-edge blurred app gallery covering the taskbar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LauncherLayoutMode {
     #[default]
     Standard,
     Compact,
+    Fullscreen,
 }
 
 impl LauncherLayoutMode {
-    pub const ALL: [Self; 2] = [Self::Standard, Self::Compact];
+    pub const ALL: [Self; 3] = [Self::Standard, Self::Compact, Self::Fullscreen];
 
     pub fn label_zh(self) -> &'static str {
         match self {
-            Self::Standard => "详情模式",
-            Self::Compact => "简洁模式",
+            Self::Standard => "悬浮详情",
+            Self::Compact => "悬浮极简",
+            Self::Fullscreen => "全屏启动台",
         }
     }
 
@@ -185,10 +188,15 @@ impl LauncherLayoutMode {
         match lang {
             UiLanguage::ZhCn => self.label_zh(),
             UiLanguage::EnUs => match self {
-                Self::Standard => "Expanded",
+                Self::Standard => "Floating",
                 Self::Compact => "Compact",
+                Self::Fullscreen => "Fullscreen",
             },
         }
+    }
+
+    pub fn is_fullscreen(self) -> bool {
+        matches!(self, Self::Fullscreen)
     }
 }
 
@@ -526,6 +534,7 @@ mod tests {
         cfg.ai.reasoning_effort = AiReasoningEffort::Low;
         cfg.ai.web_lookup = AiWebLookupMode::BingThenGitHub;
         cfg.ai.timeout_secs = 120;
+        cfg.layout_mode = LauncherLayoutMode::Fullscreen;
         let custom = CategoryDef::new_custom("AI Workbench", "LLM proxies", &cfg.categories)
             .expect("custom category");
         cfg.categories.push(custom);

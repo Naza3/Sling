@@ -98,6 +98,12 @@ pub struct Palette {
 
     pub card_bg: Hsla,
     pub card_border: Hsla,
+    pub lp_dock_bg: Hsla,
+    pub lp_capsule_bg: Hsla,
+    pub lp_card_bg: Hsla,
+    pub lp_card_hover_bg: Hsla,
+    pub lp_card_selected_bg: Hsla,
+    pub lp_icon_plate_bg: Hsla,
     pub success: Hsla,
     pub success_bg: Hsla,
     pub danger: Hsla,
@@ -142,6 +148,12 @@ impl Palette {
 
             card_bg: rgba(0xFFFFFF0A).into(),
             card_border: rgba(0xFFFFFF15).into(),
+            lp_dock_bg: rgba(0x141722CC).into(),
+            lp_capsule_bg: rgba(0x161924E8).into(),
+            lp_card_bg: rgba(0xFFFFFF0C).into(),
+            lp_card_hover_bg: rgba(0xFFFFFF16).into(),
+            lp_card_selected_bg: rgba(0x6E7BF22C).into(),
+            lp_icon_plate_bg: rgba(0xFFFFFF12).into(),
             success: rgba(0x34D399FF).into(),
             success_bg: rgba(0x10B98124).into(),
             danger: rgba(0xF87171FF).into(),
@@ -186,6 +198,12 @@ impl Palette {
 
             card_bg: rgba(0x0F172A0D).into(),
             card_border: rgba(0x0F172A24).into(),
+            lp_dock_bg: rgba(0xEEF2F8EB).into(),
+            lp_capsule_bg: rgba(0xFFFFFFFF).into(),
+            lp_card_bg: rgba(0xF1F4FAFF).into(),
+            lp_card_hover_bg: rgba(0xE5ECF8FF).into(),
+            lp_card_selected_bg: rgba(0x5E6AD224).into(),
+            lp_icon_plate_bg: rgba(0xFFFFFFFF).into(),
             success: rgba(0x059669FF).into(),
             success_bg: rgba(0x10B9811C).into(),
             danger: rgba(0xDC2626FF).into(),
@@ -246,11 +264,19 @@ impl Palette {
             }
         }
         if backdrop != BackdropStyle::Solid {
-            // Gracefully soften Light kbd/pill backgrounds on glass instead of hard opaque bricks.
+            // Gracefully soften Light kbd/pill/Launchpad surfaces on glass instead of hard bricks.
             if !dark {
                 let chip_a = (0.55 + clamped * 0.40).clamp(0.55, 0.95);
                 p.kbd_bg.a = chip_a;
                 p.pill_active_bg.a = chip_a;
+                p.lp_dock_bg.a = (0.58 + clamped * 0.30).clamp(0.58, 0.88);
+                p.lp_capsule_bg.a = (0.76 + clamped * 0.20).clamp(0.76, 0.96);
+                p.lp_card_bg.a = (0.54 + clamped * 0.34).clamp(0.54, 0.88);
+                p.lp_card_hover_bg.a = (0.72 + clamped * 0.24).clamp(0.72, 0.96);
+                p.lp_icon_plate_bg.a = (0.74 + clamped * 0.22).clamp(0.74, 0.96);
+            } else {
+                p.lp_dock_bg.a = (0.48 + clamped * 0.32).clamp(0.48, 0.80);
+                p.lp_capsule_bg.a = (0.68 + clamped * 0.24).clamp(0.68, 0.92);
             }
             // Lift border, selection, and secondary text contrast at very low opacity (< 45%).
             if clamped < 0.45 {
@@ -260,10 +286,15 @@ impl Palette {
                 p.card_border.a = (p.card_border.a + 0.09 * boost).min(0.32);
                 p.row_selected_bg.a = (p.row_selected_bg.a + 0.08 * boost).min(0.24);
                 p.row_selected_border.a = (p.row_selected_border.a + 0.10 * boost).min(0.40);
+                p.lp_card_selected_bg.a = (p.lp_card_selected_bg.a + 0.12 * boost).min(0.38);
                 if dark {
+                    p.lp_dock_bg.a = (p.lp_dock_bg.a + 0.16 * boost).min(0.84);
+                    p.lp_card_bg.a = (p.lp_card_bg.a + 0.08 * boost).min(0.18);
                     p.text_muted = rgba(0xA4ACBFFF).into();
                     p.text_faint = rgba(0x7E879CFF).into();
                 } else {
+                    p.lp_dock_bg.a = (p.lp_dock_bg.a + 0.14 * boost).min(0.88);
+                    p.lp_card_bg.a = (p.lp_card_bg.a + 0.14 * boost).min(0.86);
                     p.text_muted = rgba(0x374151FF).into();
                     p.text_faint = rgba(0x4B5563FF).into();
                 }
@@ -377,6 +408,18 @@ mod tests {
         let high_dark = Palette::for_appearance(true, BackdropStyle::Acrylic, 0.85);
         assert!(low_dark.divider.a > high_dark.divider.a);
         assert!(low_dark.text_muted.l > high_dark.text_muted.l);
+        assert!(low_dark.lp_card_selected_bg.a > high_dark.lp_card_selected_bg.a);
+        assert!(low_dark.lp_card_selected_bg.a > low_dark.lp_card_hover_bg.a);
+
+        // Light Solid Launchpad cards & docks stay distinct from the #FAFAFC canvas and hover state.
+        let light_solid = Palette::for_appearance(false, BackdropStyle::Solid, 1.0);
+        assert_ne!(light_solid.lp_card_bg, light_solid.shell_bg);
+        assert_ne!(light_solid.lp_card_hover_bg, light_solid.lp_card_bg);
+        assert_ne!(
+            light_solid.lp_card_selected_bg,
+            light_solid.lp_card_hover_bg
+        );
+        assert_ne!(light_solid.lp_dock_bg, light_solid.shell_bg);
     }
 
     #[test]

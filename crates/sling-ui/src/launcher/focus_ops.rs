@@ -48,7 +48,7 @@ impl SlingLauncher {
 
     /// Focuses the main search input's inner text handle (skipping redundant cursor-blink
     /// restarts if already focused) and schedules a coalesced Win32 keyboard focus check.
-    pub(super) fn focus_search_input(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_search_input(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_search_input_focused(window, cx) {
             self.search_input
                 .update(cx, |input, cx| input.focus(window, cx));
@@ -187,6 +187,7 @@ impl SlingLauncher {
         } else if !self.query(cx).trim().is_empty() {
             self.search_input
                 .update(cx, |input, cx| input.set_value("", window, cx));
+            self.sync_file_search_for_query("", cx);
             self.selected_idx = 0;
             self.sync_window_size(window, cx);
         } else if self.view_mode == sling_core::ViewMode::CategoryGrid
@@ -199,7 +200,8 @@ impl SlingLauncher {
             self.filter = crate::model::FilterTab::All;
             self.selected_idx = 0;
             self.sync_window_size(window, cx);
-        } else if self.layout_mode == sling_core::LauncherLayoutMode::Compact
+        } else if !self.is_fullscreen
+            && self.layout_mode == sling_core::LauncherLayoutMode::Compact
             && self.view_mode == sling_core::ViewMode::CategoryGrid
         {
             self.view_mode = sling_core::ViewMode::SearchList;
@@ -209,6 +211,7 @@ impl SlingLauncher {
             if !self.query(cx).is_empty() {
                 self.search_input
                     .update(cx, |input, cx| input.set_value("", window, cx));
+                self.sync_file_search_for_query("", cx);
             }
             self.status_toast = None;
             self.dismiss_or_quit(cx);

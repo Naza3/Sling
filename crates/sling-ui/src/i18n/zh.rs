@@ -32,6 +32,7 @@ pub const ZH: Strings = Strings {
 
     grid_empty_title: "当前分类下暂无应用卡片",
     grid_empty_hint: "可切换左侧分类，或将便携软件目录拖拽到窗口中收录",
+    launchpad_empty_hint: "可切换上方分类分组，或将便携软件目录拖拽到窗口中收录",
     grid_drop_tip: "提示：右键卡片可一键归类；直接拖入便携目录或 .exe 即可自动收录扫描",
     grid_nav_pinned: "置顶常用",
     grid_nav_all: "全部分类",
@@ -42,8 +43,10 @@ pub const ZH: Strings = Strings {
     footer_filter: "筛选",
     footer_list: "列表",
     footer_grid: "网格",
+    footer_floating: "浮窗",
     footer_launch: "启动",
     footer_more_actions: "更多操作",
+    footer_close: "关闭",
 
     insp_empty: "选择条目查看详情",
     insp_source_cat: "来源 / 分类",
@@ -107,9 +110,10 @@ pub const ZH: Strings = Strings {
     storage_portable: "自身便携模式 (Portable · data/)",
     storage_standard: "标准安装模式 (Standard · %LOCALAPPDATA%)",
 
-    app_layout_heading: "启动器形态（详情 / Raycast 简洁单栏）",
-    app_layout_standard_hint: "默认展开完整窗口，空搜索时置顶展示最近常用的软件与详情栏。",
-    app_layout_compact_hint: "Raycast 极简风格：唤起仅显示单行搜索框，输入关键词后自动向下展开结果。",
+    app_layout_heading: "默认启动形态（悬浮窗 / 全屏启动台，任意视图可按 F11 切换）",
+    app_layout_standard_hint: "默认以悬浮详情窗唤起，空搜索时置顶展示最近常用软件与右侧检视栏。",
+    app_layout_compact_hint: "Raycast 极简悬浮单栏：唤起仅显示搜索框，输入关键词后自动向下展开结果。",
+    app_layout_fullscreen_hint: "macOS Launchpad 风格全屏毛玻璃分类墙（覆盖任务栏），点击空白或按 Esc 即刻隐藏并释放显存。",
     app_scale_suffix: "支持 Ctrl+- / Ctrl+= / Ctrl+0",
     app_font_label: "字体大小",
     app_font_reset: "恢复 16px",

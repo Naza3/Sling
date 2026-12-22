@@ -39,13 +39,9 @@ impl SlingLauncher {
         if matches!(kind, AppActionKind::CopyPath) {
             let q = self.query(cx);
             let p_len = self.active_provider_count(&q);
-            if p_len > 0 && self.selected_idx < p_len {
-                if let Some(res) = self
-                    .engine
-                    .query_custom_providers(&q)
-                    .into_iter()
-                    .nth(self.selected_idx)
-                {
+            if p_len > 0 && (self.is_fullscreen || self.selected_idx < p_len) {
+                let idx = self.selected_idx.min(p_len - 1);
+                if let Some(res) = self.engine.query_custom_providers(&q).into_iter().nth(idx) {
                     self.copy_provider_result(&res, cx);
                 }
                 return;
@@ -135,6 +131,13 @@ impl SlingLauncher {
                         .spawn(async move { executor.open_containing_folder(&target) })
                         .await;
                     let _ = this.update(cx, |view, cx| {
+                        if res.is_ok()
+                            && (view.always_on_top || view.is_fullscreen)
+                            && view.native_dialog_count == 0
+                        {
+                            view.topmost_suspended_for_external = true;
+                            view.schedule_always_on_top_sync(false, cx);
+                        }
                         view.status_toast = Some(match (view.lang, res) {
                             (UiLanguage::ZhCn, Ok(())) => {
                                 (format!("已在资源管理器定位 {wd}").into(), true)
@@ -265,7 +268,7 @@ impl SlingLauncher {
                 let on_rescan = Arc::clone(&self.callbacks.on_rescan);
                 let on_topmost = Arc::clone(&self.callbacks.on_always_on_top_change);
                 let on_focus_window = Arc::clone(&self.callbacks.on_focus_window);
-                let suspend_topmost = self.always_on_top;
+                let suspend_topmost = self.always_on_top || self.is_fullscreen;
                 self.native_dialog_count += 1;
 
                 cx.spawn_in(window, async move |this, cx| {
@@ -313,13 +316,13 @@ impl SlingLauncher {
                                             (on_hide)();
                                         })
                                         .detach();
-                                } else if view.always_on_top {
+                                } else if view.always_on_top || view.is_fullscreen {
                                     // Keep HWND_TOPMOST suspended while the external uninstaller is
                                     // active; `observe_window_activation` restores it on return.
                                     view.topmost_suspended_for_external = true;
                                 }
                             } else {
-                                should_restore_topmost = view.always_on_top;
+                                should_restore_topmost = view.always_on_top || view.is_fullscreen;
                                 should_reclaim_focus = true;
                                 view.reconcile_focus(window, cx);
                             }
@@ -398,16 +401,19 @@ impl SlingLauncher {
             cx.notify();
             return;
         }
-        let providers = self.engine.query_custom_providers(&q);
-        if !providers.is_empty() && self.selected_idx < providers.len() {
-            let chosen = providers[self.selected_idx].clone();
-            self.activate_provider_result(chosen, cx);
-            return;
+        if self.active_provider_count(&q) > 0 {
+            let providers = self.engine.query_custom_providers(&q);
+            if !providers.is_empty() && (self.is_fullscreen || self.selected_idx < providers.len())
+            {
+                let chosen = providers[self.selected_idx.min(providers.len() - 1)].clone();
+                self.activate_provider_result(chosen, cx);
+                return;
+            }
         }
         self.run_action_kind(AppActionKind::Open, window, cx);
     }
 
-    pub(super) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dark_mode = !self.dark_mode;
         let mode = if self.dark_mode {
             ThemeMode::Dark

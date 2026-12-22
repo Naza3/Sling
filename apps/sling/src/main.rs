@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod callbacks;
 mod runtime;
 mod shell_loop;
 mod startup;
@@ -18,29 +19,24 @@ use gpui_kit::{
 };
 use raw_window_handle::HasWindowHandle;
 use sling_core::{
-    AppExecutor, AppId, FileSearchBackend, JsonHttpClient, SecretStore as _, StorageMode,
-    StoragePaths, ThemePreference, UpdateInstaller, init_file_logger, install_panic_hook,
-    log_error, log_info,
+    AppExecutor, AppId, StorageMode, StoragePaths, ThemePreference, init_file_logger,
+    install_panic_hook, log_error, log_info,
 };
 use sling_engine::SlingEngine;
-use sling_ui::{LauncherCallbacks, SlingAssets, SlingLauncher, gpui_backdrop};
+use sling_ui::{SlingAssets, SlingLauncher, gpui_backdrop};
 use sling_win::{
-    DpapiSecretStore, EverythingClient, NativeWindowHandle, POST_UPDATE_FLAG, SingleInstanceGuard,
-    WinHttpClient, WinUpdateInstaller, WindowsPlatform, init_process_app_identity,
-    is_autostart_enabled, set_autostart_enabled, volume_serial_for_path,
+    NativeWindowHandle, POST_UPDATE_FLAG, SingleInstanceGuard, WindowsPlatform,
+    init_process_app_identity,
 };
 
-use runtime::{
-    AsyncFlag, AsyncSignalQueue, IDLE_TRIM_AFTER_HIDE, IdleMemoryCompactor, spawn_lazy_icon_loader,
-};
+use callbacks::build_launcher_callbacks;
+use runtime::{AsyncFlag, AsyncSignalQueue, IdleMemoryCompactor, spawn_lazy_icon_loader};
 use shell_loop::{coalesce_pre_ready_commands, initial_logical_size, run_shell_command_loop};
 use startup::{
     EarlyShellBoot, WatcherState, init_early_shell_host, spawn_background_rescan_loop,
     spawn_deferred_watcher_and_cleanup,
 };
 use update_helper::maybe_run_apply_update_helper;
-
-const AI_API_KEY_SECRET_NAME: &str = "ai_api_key";
 
 fn main() {
     // 0. Post-exit self-update swapper mode: runs inside staged `sling.exe` before acquiring
@@ -168,136 +164,25 @@ fn main() {
                 ..Default::default()
             };
 
-            let trigger_signal = Arc::clone(&rescan_for_app);
-            let manual_trigger = Arc::clone(&manual_rescan_for_app);
             let native_hwnd_slot = Arc::new(Mutex::new(None::<NativeWindowHandle>));
+            let hwnd_is_fullscreen = Arc::new(AtomicBool::new(false));
             let idle_trim = IdleMemoryCompactor::spawn(
                 Arc::clone(&engine_for_app),
                 Arc::clone(&native_hwnd_slot),
                 cx,
             );
-            let hide_slot = Arc::clone(&native_hwnd_slot);
-            let hide_trim = idle_trim.clone();
-            let backdrop_slot = Arc::clone(&native_hwnd_slot);
-            let topmost_slot = Arc::clone(&native_hwnd_slot);
-            let resize_slot = Arc::clone(&native_hwnd_slot);
-            let ensure_focus_slot = Arc::clone(&native_hwnd_slot);
-            let focus_window_slot = Arc::clone(&native_hwnd_slot);
-            let host_for_hk = shell_host_for_app.clone();
-            let host_for_hk_suspend = shell_host_for_app.clone();
-            let host_for_residency = shell_host_for_app.clone();
-            let host_for_lang = shell_host_for_app.clone();
-            let watcher_for_cb = Arc::clone(&watcher_state);
-            let icon_req_tx = Arc::clone(&icon_request_queue);
-            let secret_store = Arc::new(DpapiSecretStore::new(&engine_for_app.paths().root_dir));
-            let secret_has = Arc::clone(&secret_store);
-            let secret_load = Arc::clone(&secret_store);
-            let secret_save = Arc::clone(&secret_store);
-            let http_client: Arc<dyn JsonHttpClient> = Arc::new(WinHttpClient::new());
-            let file_search: Arc<dyn FileSearchBackend> = Arc::new(EverythingClient::new());
-            let update_installer: Arc<dyn UpdateInstaller> = Arc::new(WinUpdateInstaller::new());
-
-            let callbacks = LauncherCallbacks {
-                system_locale: system_locale.clone(),
-                on_rescan: Arc::new(move || {
-                    manual_trigger.store(true, Ordering::SeqCst);
-                    trigger_signal.trigger();
-                }),
-                on_hide: Arc::new(move || {
-                    if let Ok(guard) = hide_slot.lock()
-                        && let Some(hwnd) = *guard
-                    {
-                        hwnd.hide();
-                        hide_trim.schedule(IDLE_TRIM_AFTER_HIDE);
-                    }
-                }),
-                on_hotkey_change: Arc::new(move |spec| {
-                    host_for_hk
-                        .as_ref()
-                        .is_some_and(|host| host.update_hotkey(spec))
-                }),
-                on_hotkey_suspend: Arc::new(move |suspended| {
-                    if let Some(host) = host_for_hk_suspend.as_ref() {
-                        host.set_hotkey_suspended(suspended);
-                    }
-                }),
-                on_backdrop_change: Arc::new(move |style, dark| {
-                    if let Ok(guard) = backdrop_slot.lock()
-                        && let Some(hwnd) = *guard
-                    {
-                        return hwnd.apply_backdrop_forced(style, dark);
-                    }
-                    true
-                }),
-                on_always_on_top_change: Arc::new(move |enabled| {
-                    if let Ok(guard) = topmost_slot.lock()
-                        && let Some(hwnd) = *guard
-                    {
-                        hwnd.set_always_on_top(enabled);
-                    }
-                }),
-                on_resize_client: Some(Arc::new(move |w, h| {
-                    if let Ok(guard) = resize_slot.lock()
-                        && let Some(hwnd) = *guard
-                    {
-                        hwnd.resize_client_logical(w, h);
-                    }
-                })),
-                on_ensure_keyboard_focus: Arc::new(move || {
-                    if let Ok(guard) = ensure_focus_slot.lock()
-                        && let Some(hwnd) = *guard
-                    {
-                        let _ = hwnd.ensure_keyboard_focus();
-                    }
-                }),
-                on_focus_window: Arc::new(move || {
-                    if let Ok(guard) = focus_window_slot.lock()
-                        && let Some(hwnd) = *guard
-                    {
-                        let _ = hwnd.focus_if_visible();
-                    }
-                }),
-                on_residency_change: Arc::new(move |mode| {
-                    if let Some(host) = host_for_residency.as_ref() {
-                        host.set_tray_visible(mode.shows_tray());
-                    }
-                }),
-                on_language_change: Arc::new(move |lang| {
-                    if let Some(host) = host_for_lang.as_ref() {
-                        host.set_language(lang);
-                    }
-                }),
-                is_autostart_enabled: Arc::new(is_autostart_enabled),
-                set_autostart_enabled: Arc::new(|enabled| {
-                    set_autostart_enabled(enabled).map_err(|e| e.to_string())
-                }),
-                resolve_volume_serial: Arc::new(volume_serial_for_path),
-                on_watch_dir: Arc::new(move |dir| {
-                    WatcherState::watch_or_queue(&watcher_for_cb, dir);
-                }),
-                on_request_icons: Arc::new(move |ids| {
-                    if !ids.is_empty() {
-                        icon_req_tx.push(ids);
-                    }
-                }),
-                file_search_backend: Some(file_search),
-                ai_http_client: Some(Arc::clone(&http_client)),
-                update_http_client: Some(http_client),
-                update_installer: Some(update_installer),
-                on_quit_for_update: None,
-                has_ai_key: Arc::new(move || secret_has.has_secret(AI_API_KEY_SECRET_NAME)),
-                load_ai_key: Arc::new(move || {
-                    secret_load
-                        .load_secret(AI_API_KEY_SECRET_NAME)
-                        .ok()
-                        .flatten()
-                }),
-                save_ai_key: Arc::new(move |val| {
-                    secret_save
-                        .save_secret(AI_API_KEY_SECRET_NAME, val)
-                        .map_err(|e| e.to_string())
-                }),
-            };
+            let callbacks = build_launcher_callbacks(
+                system_locale.clone(),
+                &engine_for_app,
+                &native_hwnd_slot,
+                &hwnd_is_fullscreen,
+                &rescan_for_app,
+                &manual_rescan_for_app,
+                &idle_trim,
+                &shell_host_for_app,
+                &watcher_state,
+                &icon_request_queue,
+            );
 
             let engine_for_view = Arc::clone(&engine_for_app);
             let executor_for_view: Arc<dyn AppExecutor> = platform_for_app.clone();
@@ -311,6 +196,7 @@ fn main() {
             };
             let initial_font_px = boot_cfg.font_size_px_clamped();
             let initial_always_on_top = boot_cfg.always_on_top;
+            let initial_fullscreen = boot_cfg.layout_mode.is_fullscreen();
 
             Theme::change(initial_theme, None, cx);
             Theme::global_mut(cx).font_size = px(initial_font_px * init_scale);
@@ -348,6 +234,7 @@ fn main() {
             // positioning outside `&mut App` borrow BEFORE dispatching any early queued hotkey
             // commands so the window never flashes a Taskbar button and never drops early presses.
             let hwnd_for_init = Arc::clone(&native_hwnd_slot);
+            let fs_for_init = Arc::clone(&hwnd_is_fullscreen);
             let shell_queue_loop = Arc::clone(&shell_queue);
             let rescan_for_shell = Arc::clone(&rescan_for_app);
             let manual_for_shell = Arc::clone(&manual_rescan_for_app);
@@ -358,15 +245,22 @@ fn main() {
                 if let Some(hwnd) = hwnd_for_init.lock().ok().and_then(|g| *g) {
                     hwnd.apply_tool_window_style();
                     let _ = hwnd.apply_backdrop(initial_backdrop, initial_dark);
-                    hwnd.set_always_on_top(initial_always_on_top);
+                    hwnd.set_always_on_top(initial_always_on_top || initial_fullscreen);
                     if !start_hidden {
-                        hwnd.position_and_size_on_cursor_monitor(
-                            init_w,
-                            init_h,
-                            full_h,
-                            initial_always_on_top,
-                        );
-                        hwnd.show_and_focus(initial_always_on_top);
+                        if initial_fullscreen {
+                            fs_for_init.store(true, Ordering::SeqCst);
+                            hwnd.position_fullscreen_on_cursor_monitor();
+                            hwnd.show_and_focus(true);
+                        } else {
+                            fs_for_init.store(false, Ordering::SeqCst);
+                            hwnd.position_and_size_on_cursor_monitor(
+                                init_w,
+                                init_h,
+                                full_h,
+                                initial_always_on_top,
+                            );
+                            hwnd.show_and_focus(initial_always_on_top);
+                        }
                         if hwnd.needs_post_show_backdrop_refresh(initial_backdrop) {
                             let _ = hwnd.apply_backdrop(initial_backdrop, initial_dark);
                         }
@@ -383,6 +277,7 @@ fn main() {
                     initial_cmds,
                     shell_queue_loop,
                     hwnd_for_init,
+                    fs_for_init,
                     rescan_for_shell,
                     manual_for_shell,
                     engine_for_shell,

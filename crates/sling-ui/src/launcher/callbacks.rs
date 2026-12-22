@@ -33,6 +33,12 @@ pub type LoadSecretCallback = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 /// Live logical client-area resize hook injected by `apps/sling` (bypasses stale GPUI frame cache).
 pub type ResizeClientCallback = Arc<dyn Fn(f32, f32) + Send + Sync>;
 
+/// Enters edge-to-edge full-monitor Launchpad mode covering the cursor monitor taskbar.
+pub type EnterFullscreenCallback = Arc<dyn Fn() + Send + Sync>;
+
+/// Exits full-monitor Launchpad mode and restores rounded floating palette bounds `(w, h, full_h, always_on_top)`.
+pub type ExitFullscreenCallback = Arc<dyn Fn(f32, f32, f32, bool) + Send + Sync>;
+
 /// Win32 keyboard focus guard callback injected by `apps/sling` (`ensure_keyboard_focus` / `focus_if_visible`).
 pub type WindowFocusCallback = Arc<dyn Fn() + Send + Sync>;
 
@@ -49,6 +55,8 @@ pub struct LauncherCallbacks {
     pub on_backdrop_change: BackdropChangeCallback,
     pub on_always_on_top_change: AlwaysOnTopChangeCallback,
     pub on_resize_client: Option<ResizeClientCallback>,
+    pub on_enter_fullscreen: Option<EnterFullscreenCallback>,
+    pub on_exit_fullscreen: Option<ExitFullscreenCallback>,
     pub on_ensure_keyboard_focus: WindowFocusCallback,
     pub on_focus_window: WindowFocusCallback,
     pub on_residency_change: ResidencyChangeCallback,
@@ -79,6 +87,8 @@ impl Default for LauncherCallbacks {
             on_backdrop_change: Arc::new(|_, _| true),
             on_always_on_top_change: Arc::new(|_| {}),
             on_resize_client: None,
+            on_enter_fullscreen: None,
+            on_exit_fullscreen: None,
             on_ensure_keyboard_focus: Arc::new(|| {}),
             on_focus_window: Arc::new(|| {}),
             on_residency_change: Arc::new(|_| {}),

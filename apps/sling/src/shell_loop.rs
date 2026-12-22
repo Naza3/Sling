@@ -15,7 +15,7 @@ pub(crate) fn initial_logical_size(cfg: &SlingConfig) -> (f32, f32, f32) {
     let w = BASE_WINDOW_WIDTH * scale;
     let full_h = BASE_WINDOW_HEIGHT * scale;
     let h = match cfg.layout_mode {
-        LauncherLayoutMode::Standard => full_h,
+        LauncherLayoutMode::Standard | LauncherLayoutMode::Fullscreen => full_h,
         LauncherLayoutMode::Compact => {
             compact_bar_logical_height(cfg.font_size_px, cfg.ui_scale_percent)
         }
@@ -72,6 +72,7 @@ pub(crate) async fn run_shell_command_loop(
     initial_cmds: Vec<ShellCommand>,
     shell_queue: Arc<AsyncSignalQueue<ShellCommand>>,
     hwnd_slot: Arc<Mutex<Option<NativeWindowHandle>>>,
+    hwnd_is_fullscreen: Arc<AtomicBool>,
     rescan_signal: Arc<AsyncFlag>,
     manual_rescan: Arc<AtomicBool>,
     engine: Arc<SlingEngine>,
@@ -104,12 +105,17 @@ pub(crate) async fn run_shell_command_loop(
                         }
                         let _ = weak_view.update(cx, |view, cx| view.prepare_for_hide(cx));
                         hwnd.hide();
+                        if hwnd_is_fullscreen.swap(false, Ordering::SeqCst) {
+                            let (w, h, _) = initial_logical_size(&engine.config());
+                            hwnd.shrink_hidden_to_floating(w, h);
+                        }
                         idle_trim.schedule(IDLE_TRIM_AFTER_HIDE);
                     } else {
                         idle_trim.cancel();
                         let cfg = engine.config();
                         show_launcher_window(
                             hwnd,
+                            &hwnd_is_fullscreen,
                             &cfg,
                             RevealIntent::Default,
                             window_handle,
@@ -125,6 +131,7 @@ pub(crate) async fn run_shell_command_loop(
                     let cfg = engine.config();
                     show_launcher_window(
                         hwnd,
+                        &hwnd_is_fullscreen,
                         &cfg,
                         RevealIntent::Default,
                         window_handle,
@@ -139,6 +146,7 @@ pub(crate) async fn run_shell_command_loop(
                     let cfg = engine.config();
                     show_launcher_window(
                         hwnd,
+                        &hwnd_is_fullscreen,
                         &cfg,
                         RevealIntent::ToggleGrid,
                         window_handle,
@@ -153,6 +161,7 @@ pub(crate) async fn run_shell_command_loop(
                     let cfg = engine.config();
                     show_launcher_window(
                         hwnd,
+                        &hwnd_is_fullscreen,
                         &cfg,
                         RevealIntent::OpenSettings,
                         window_handle,
@@ -193,6 +202,7 @@ pub(crate) async fn run_shell_command_loop(
 
 pub(crate) fn show_launcher_window(
     hwnd: NativeWindowHandle,
+    hwnd_is_fullscreen: &AtomicBool,
     cfg: &SlingConfig,
     intent: RevealIntent,
     window_handle: gpui_kit::AnyWindowHandle,
@@ -201,7 +211,8 @@ pub(crate) fn show_launcher_window(
 ) {
     let was_visible = hwnd.is_visible();
     let mut target_geom = initial_logical_size(cfg);
-    // Step 1: Prepare UI state while still hidden so no stale query or 58px->548px jump flashes.
+    let mut want_fullscreen = cfg.layout_mode.is_fullscreen();
+    // Step 1: Prepare UI state while still hidden so no stale query or size jump flashes.
     let _ = window_handle.update(cx, |_, window, cx| {
         if let Some(view) = weak_view.upgrade() {
             view.update(cx, |launcher, cx| {
@@ -221,8 +232,13 @@ pub(crate) fn show_launcher_window(
                         launcher.open_settings(window, cx);
                     }
                 }
+                want_fullscreen = launcher.is_fullscreen();
                 let geom = launcher.target_window_geometry(cx);
-                launcher.mark_window_size_synced(geom.0, geom.1);
+                if want_fullscreen {
+                    launcher.mark_window_size_synced(0.0, 0.0);
+                } else {
+                    launcher.mark_window_size_synced(geom.0, geom.1);
+                }
                 target_geom = geom;
             });
         }
@@ -233,10 +249,16 @@ pub(crate) fn show_launcher_window(
     let (w, h, full_h) = target_geom;
     let dark = cfg.theme != ThemePreference::Light;
     let _ = hwnd.apply_backdrop(cfg.backdrop, dark);
-    hwnd.position_and_size_on_cursor_monitor(w, h, full_h, cfg.always_on_top);
-    hwnd.show_and_focus(cfg.always_on_top);
-    // Only WCA-backed styles (`Blur` or Win10 glass) need a post-show re-apply after ShowWindow;
-    // Win11 22H2+ native DWM backdrops persist cleanly without redundant frame/icon work.
+    if want_fullscreen {
+        hwnd_is_fullscreen.store(true, Ordering::SeqCst);
+        hwnd.position_fullscreen_on_cursor_monitor();
+        hwnd.show_and_focus(true);
+    } else {
+        hwnd_is_fullscreen.store(false, Ordering::SeqCst);
+        hwnd.set_rounded_corners(true);
+        hwnd.position_and_size_on_cursor_monitor(w, h, full_h, cfg.always_on_top);
+        hwnd.show_and_focus(cfg.always_on_top);
+    }
     if hwnd.needs_post_show_backdrop_refresh(cfg.backdrop) {
         let _ = hwnd.apply_backdrop(cfg.backdrop, dark);
     }

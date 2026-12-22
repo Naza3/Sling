@@ -236,7 +236,7 @@ impl SlingLauncher {
         self.flush_dirty_config_async(cx);
         if self.topmost_suspended_for_external {
             self.topmost_suspended_for_external = false;
-            if self.always_on_top && self.native_dialog_count == 0 {
+            if (self.always_on_top || self.is_fullscreen) && self.native_dialog_count == 0 {
                 self.schedule_always_on_top_sync(true, cx);
             }
         }

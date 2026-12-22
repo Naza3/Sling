@@ -169,6 +169,15 @@ impl SlingLauncher {
                         }),
                     ))
                     .child(self.icon_btn(
+                        "btn-fullscreen",
+                        IconName::Maximize2,
+                        self.is_fullscreen,
+                        p,
+                        cx.listener(|this, _, window, cx| {
+                            this.toggle_fullscreen(window, cx);
+                        }),
+                    ))
+                    .child(self.icon_btn(
                         "btn-settings",
                         IconName::Settings,
                         self.settings_modal.is_some(),

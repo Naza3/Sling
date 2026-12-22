@@ -40,6 +40,7 @@ pub struct Strings {
 
     pub grid_empty_title: &'static str,
     pub grid_empty_hint: &'static str,
+    pub launchpad_empty_hint: &'static str,
     pub grid_drop_tip: &'static str,
     pub grid_nav_pinned: &'static str,
     pub grid_nav_all: &'static str,
@@ -50,8 +51,10 @@ pub struct Strings {
     pub footer_filter: &'static str,
     pub footer_list: &'static str,
     pub footer_grid: &'static str,
+    pub footer_floating: &'static str,
     pub footer_launch: &'static str,
     pub footer_more_actions: &'static str,
+    pub footer_close: &'static str,
 
     pub insp_empty: &'static str,
     pub insp_source_cat: &'static str,
@@ -118,6 +121,7 @@ pub struct Strings {
     pub app_layout_heading: &'static str,
     pub app_layout_standard_hint: &'static str,
     pub app_layout_compact_hint: &'static str,
+    pub app_layout_fullscreen_hint: &'static str,
     pub app_scale_suffix: &'static str,
     pub app_font_label: &'static str,
     pub app_font_reset: &'static str,

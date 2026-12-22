@@ -26,6 +26,8 @@ icon_assets!(
         LayoutGrid,
         List,
         Lock,
+        Maximize2,
+        Minimize2,
         Moon,
         Music,
         PanelRight,

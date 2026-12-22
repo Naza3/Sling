@@ -32,6 +32,7 @@ pub const EN: Strings = Strings {
 
     grid_empty_title: "No apps in this category",
     grid_empty_hint: "Pick another category on the left or drag & drop a portable folder onto Sling",
+    launchpad_empty_hint: "Pick another category above or drag & drop a portable folder onto Sling",
     grid_drop_tip: "Tip: right-click any card to move categories in 1 click, or drop portable folders to scan",
     grid_nav_pinned: "Pinned",
     grid_nav_all: "All Apps",
@@ -42,8 +43,10 @@ pub const EN: Strings = Strings {
     footer_filter: "Filter",
     footer_list: "List",
     footer_grid: "Grid",
+    footer_floating: "Floating",
     footer_launch: "Launch",
     footer_more_actions: "Actions",
+    footer_close: "Close",
 
     insp_empty: "Select an item to view details",
     insp_source_cat: "Source / Category",
@@ -107,9 +110,10 @@ pub const EN: Strings = Strings {
     storage_portable: "Self-Portable Mode (data/)",
     storage_standard: "Standard Mode (%LOCALAPPDATA%)",
 
-    app_layout_heading: "Launcher Layout (Expanded / Raycast Compact Bar)",
-    app_layout_standard_hint: "Opens the full launcher immediately with pinned/recent apps and inspector.",
-    app_layout_compact_hint: "Raycast-style single search bar that expands downward as you type.",
+    app_layout_heading: "Default Launch Mode (Floating / Fullscreen Launchpad · F11 toggles live)",
+    app_layout_standard_hint: "Opens as a floating palette immediately with pinned/recent apps and inspector.",
+    app_layout_compact_hint: "Raycast-style floating single search bar that expands downward as you type.",
+    app_layout_fullscreen_hint: "macOS Launchpad-style frosted fullscreen app deck covering the taskbar; hides and releases VRAM on dismiss.",
     app_scale_suffix: "Ctrl+- / Ctrl+= / Ctrl+0",
     app_font_label: "Font Size",
     app_font_reset: "Reset 16px",

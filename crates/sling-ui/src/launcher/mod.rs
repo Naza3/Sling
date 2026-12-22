@@ -11,6 +11,7 @@ mod file_search_ops;
 mod file_search_view;
 mod focus_ops;
 mod footer;
+mod fullscreen_ops;
 mod hotkey_ops;
 mod keybindings;
 mod list_view;
@@ -93,6 +94,10 @@ pub struct SlingLauncher {
     items: Vec<UiItem>,
     id_to_idx: HashMap<AppId, usize>,
     view_mode: ViewMode,
+    pre_fullscreen_view_mode: Option<ViewMode>,
+    is_fullscreen: bool,
+    fullscreen_show_inspector: bool,
+    last_grid_cols: usize,
     filter: FilterTab,
     grid_category_filter: GridCategoryFilter,
     selected_idx: usize,
@@ -203,7 +208,7 @@ impl SlingLauncher {
             if window.is_window_active() {
                 if this.topmost_suspended_for_external {
                     this.topmost_suspended_for_external = false;
-                    if this.always_on_top && this.native_dialog_count == 0 {
+                    if (this.always_on_top || this.is_fullscreen) && this.native_dialog_count == 0 {
                         this.schedule_always_on_top_sync(true, cx);
                     }
                 }
@@ -231,7 +236,10 @@ impl SlingLauncher {
         let has_portable_roots = !cfg.portable_roots.is_empty();
         let portable_root_label = format_root_summary(&cfg, lang);
         let (items, id_to_idx) = project_items(&snapshot, &engine, &cfg.categories, lang);
-        let initial_view_mode = if cfg.layout_mode == LauncherLayoutMode::Compact {
+        let is_fullscreen = cfg.layout_mode.is_fullscreen();
+        let initial_view_mode = if is_fullscreen {
+            ViewMode::CategoryGrid
+        } else if cfg.layout_mode == LauncherLayoutMode::Compact {
             ViewMode::SearchList
         } else {
             cfg.default_view
@@ -239,7 +247,9 @@ impl SlingLauncher {
         let init_scale = f32::from(ui_scale_percent) / 100.0;
         let init_w = BASE_WINDOW_WIDTH * init_scale;
         let init_h = match cfg.layout_mode {
-            LauncherLayoutMode::Standard => BASE_WINDOW_HEIGHT * init_scale,
+            LauncherLayoutMode::Standard | LauncherLayoutMode::Fullscreen => {
+                BASE_WINDOW_HEIGHT * init_scale
+            }
             LauncherLayoutMode::Compact => {
                 compact_bar_logical_height(font_size_px, ui_scale_percent)
             }
@@ -269,6 +279,10 @@ impl SlingLauncher {
             items,
             id_to_idx,
             view_mode: initial_view_mode,
+            pre_fullscreen_view_mode: None,
+            is_fullscreen,
+            fullscreen_show_inspector: false,
+            last_grid_cols: 1,
             filter: FilterTab::All,
             grid_category_filter: GridCategoryFilter::All,
             selected_idx: 0,
@@ -332,8 +346,16 @@ impl SlingLauncher {
         self.status_toast = None;
         self.filter = FilterTab::All;
         self.grid_category_filter = GridCategoryFilter::All;
-        if self.layout_mode == LauncherLayoutMode::Compact {
+        self.topmost_suspended_for_external = false;
+        self.pre_fullscreen_view_mode = None;
+        self.is_fullscreen = self.layout_mode.is_fullscreen();
+        self.fullscreen_show_inspector = false;
+        if self.is_fullscreen {
+            self.view_mode = ViewMode::CategoryGrid;
+        } else if self.layout_mode == LauncherLayoutMode::Compact {
             self.view_mode = ViewMode::SearchList;
+        } else {
+            self.view_mode = self.engine.config().default_view;
         }
         self.selected_idx = 0;
         self.file_search_gen
@@ -370,6 +392,14 @@ impl SlingLauncher {
         self.view_mode
     }
 
+    pub fn is_fullscreen(&self) -> bool {
+        self.is_fullscreen
+    }
+
+    pub(crate) fn has_open_overlay(&self) -> bool {
+        self.show_actions || self.settings_modal.is_some() || self.metadata_editor.is_some()
+    }
+
     pub(super) fn persist_config_change(
         &mut self,
         mutate: impl FnOnce(&mut sling_core::SlingConfig),
@@ -383,59 +413,6 @@ impl SlingLauncher {
                 let _ = engine.flush_config();
             })
             .detach();
-    }
-
-    pub fn toggle_view_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.view_mode = match self.view_mode {
-            ViewMode::SearchList => ViewMode::CategoryGrid,
-            ViewMode::CategoryGrid => ViewMode::SearchList,
-        };
-        self.show_actions = false;
-        self.actions_anchor = None;
-        self.selected_idx = 0;
-        self.sync_window_size(window, cx);
-        if self.layout_mode == LauncherLayoutMode::Standard {
-            let next_view = self.view_mode;
-            self.persist_config_change(|cfg| cfg.default_view = next_view, cx);
-        }
-        cx.notify();
-    }
-
-    pub fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
-        self.show_inspector = !self.show_inspector;
-        let show = self.show_inspector;
-        self.persist_config_change(|cfg| cfg.show_inspector = show, cx);
-        cx.notify();
-    }
-
-    pub fn select_index(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if self.show_actions {
-            return;
-        }
-        if self.selected_idx != idx {
-            self.selected_idx = idx;
-            self.reset_inspector_scroll();
-            cx.notify();
-        }
-    }
-
-    /// Selects a list item or grid card and opens the context actions menu directly (right-click).
-    /// When `anchor` is `Some(pos)`, the menu follows the cursor with automatic viewport edge clamping;
-    /// when `None`, it docks at the bottom-right footer trigger (`Ctrl+K`).
-    pub fn open_context_menu_for(
-        &mut self,
-        selectable_idx: usize,
-        anchor: Option<Point<Pixels>>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.selected_idx != selectable_idx {
-            self.selected_idx = selectable_idx;
-            self.reset_inspector_scroll();
-        }
-        self.show_actions = true;
-        self.actions_anchor = anchor;
-        self.action_idx = 0;
-        cx.notify();
     }
 }
 

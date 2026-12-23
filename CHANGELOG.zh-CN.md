@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+### 新增
+- **更新进度实时遥测、代理停滞诊断与一键直连重试恢复（M6.14）**：
+  - **纯 Rust 传输遥测与 3 秒滑动窗口速率引擎（`sling-core::{update_transfer,update_speed}`）**：新增无锁 `TransferProgressTracker`（原子 `begin_downloading` 与 Release-Acquire `snapshot()`）、3 秒滑动窗口 `SpeedMeter`（断流 `2 s` 速率诚实归零、回退重试自动重置窗口、`6 s` 触发琥珀停滞预警、持续 `< 30 KiB/s` 满 `8 s` 温和提示慢速而不误杀慢连接）、结构化 `UpdateTransferError`（支持代理网关 `502..=504` 一键直连重试并隔离本地安装器启动错误 `InstallLaunchFailed`）以及脱敏 `NetworkRouteInfo`。
+  - **代理感知 WinHTTP 诊断与分层超时（`sling-win::http::{proxy,typed_get,download,download_io}`、`updater/mod.rs`、`sling-engine::update`）**：新增零依赖 `WinHttpGetIEProxyConfigForCurrentUser` 探测（RAII `GlobalFree` 托管、脱敏 `host:port` 与分协议 HTTPS/SOCKS 精确解析），将单次接收超时从 `120 s` 压降至 `20 s`（校验文件 `12 s`），补齐 `Content-Length` 预检与断流提前 EOF 识别（准确归类为 `ConnectionReset` 而非伪报 SHA-256 校验失败），跨校验文件与安装包复用有效 `HTTPS_PROXY` 回退通道，按 `GetLastError()` 与 HTTP `407` 精准分类错误（且不将 Windows 默认 `AutoDetectWpad` 的普通直连失败误判为代理软件未启动），并接入协作式取消与 `UpdateProxyMode::Direct`（`WINHTTP_ACCESS_TYPE_NO_PROXY`）直连绕过。
+  - **场景自适应双形态进度 UI（`sling-ui`）**：在「设置 → 关于」更新横幅中实现 `4 px` 极细线性进度条 + 单行大小/百分比/速率/剩余时间遥测 + 当前代理通道展示 + 琥珀停滞逃生操作（`直连重试` / `取消` / `查看发布页`）以及窄窗防挤压布局（兼容 `680×500 / 22px`），并在检查更新行、设置左侧栏「关于」标签、悬浮主窗底栏与全屏启动台底栏复用 `12–14 px` 纯 GPU 矢量 `ProgressCircle` 迷你进度环；由有界 `5 Hz`（`200 ms`）心跳驱动（空闲与停滞静止 `0 FPS`），支持被动检查无闪烁平滑提升与 `0 ms` 即时取消。
+
 ## [0.3.4] - 2026-12-23
 
 ### 新增与修复

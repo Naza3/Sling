@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Context-Adaptive Update Progress Telemetry, Proxy Stall Diagnostics & One-Click Direct Retry (M6.14)**:
+  - **Pure-Rust Transfer Telemetry & Sliding-Window Speed Meter (`sling-core::{update_transfer,update_speed}`)**: Added lock-free `TransferProgressTracker` (atomic `begin_downloading` + Release-Acquire `snapshot()`), 3-second sliding-window `SpeedMeter` (honestly dropping displayed speed to `0 KB/s` after `2 s` without bytes, resetting cleanly across fallback retries, escalating to an amber stall state at `6 s`, and gently surfacing slow transfers `< 30 KiB/s` after `8 s` without killing slow links), structured `UpdateTransferError` (including proxy gateway `502..=504` Direct Retry support and local `InstallLaunchFailed` isolation), and route-aware `NetworkRouteInfo`.
+  - **Proxy-Aware WinHTTP Diagnostics & Layered Timeouts (`sling-win::http::{proxy,typed_get,download,download_io}`, `updater/mod.rs`, `sling-engine::update`)**: Added zero-dependency `WinHttpGetIEProxyConfigForCurrentUser` inspection (RAII `GlobalFree`, redacted `host:port`, per-scheme HTTPS/SOCKS parsing), lowered per-read receive timeouts from `120 s` to `20 s` (`12 s` for `SHA256SUMS.txt`), added `Content-Length` pre-validation + premature-EOF `ConnectionReset` detection (preventing truncated reads from misreporting as SHA-256 failures), cached working `HTTPS_PROXY` fallback across checksum & archive downloads, classified WinHTTP `GetLastError()` and HTTP `407` cleanly (without misdiagnosing Windows default `AutoDetectWpad` direct failures as unreachable proxies), and wired cooperative cancellation plus one-click `UpdateProxyMode::Direct` (`WINHTTP_ACCESS_TYPE_NO_PROXY`) bypass.
+  - **Context-Adaptive Dual-Scale Progress UI (`sling-ui`)**: Added a `4 px` hairline linear progress bar with 1-line size/percent/speed/ETA telemetry, active proxy route label, amber stall recovery actions (`Retry Direct` / `Cancel` / `Open Releases`), and stacked narrow-window (`680×500 / 22px`) card layout in Settings → About, paired with `12–14 px` pure-GPU `ProgressCircle` mini rings in the checking row, Settings sidebar `About` tab, Floating Launcher footer, and Fullscreen Launchpad footer — driven by a bounded `5 Hz` (`200 ms`) heartbeat (`0 FPS` when idle or stalled), flash-free passive-to-manual check promotion, and instant cooperative cancel.
+
 ## [0.3.4] - 2026-12-23
 
 ### Added & Fixed

@@ -1,0 +1,246 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 364" width="1200" height="364" fill="none">
+  <defs>
+    <clipPath id="mzl_vp1_clip"><rect x="18" y="18" width="354" height="236" rx="12"/></clipPath>
+    <clipPath id="mzl_vp2_clip"><rect x="423" y="18" width="354" height="236" rx="12"/></clipPath>
+    <clipPath id="mzl_vp3_clip"><rect x="828" y="18" width="354" height="236" rx="12"/></clipPath>
+
+    <linearGradient id="mzl_card_bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F8FAFC"/>
+    </linearGradient>
+
+    <linearGradient id="mzl_vp_compact" x1="18" y1="18" x2="372" y2="254" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EDF2FE"/>
+      <stop offset="100%" stop-color="#E8F8F2"/>
+    </linearGradient>
+    <linearGradient id="mzl_vp_launchpad" x1="423" y1="18" x2="777" y2="254" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EAEFFE"/>
+      <stop offset="55%" stop-color="#EFF4FB"/>
+      <stop offset="100%" stop-color="#E6F7F2"/>
+    </linearGradient>
+    <linearGradient id="mzl_vp_settings" x1="828" y1="18" x2="1182" y2="254" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EEF2FB"/>
+      <stop offset="100%" stop-color="#EAF6F3"/>
+    </linearGradient>
+
+    <pattern id="mzl_grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#0F172A" stroke-opacity="0.032" stroke-width="1"/>
+    </pattern>
+
+    <radialGradient id="mzl_glow_1a" cx="85" cy="60" r="150" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="mzl_glow_1b" cx="325" cy="225" r="145" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="mzl_glow_2a" cx="490" cy="52" r="165" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="mzl_glow_2b" cx="735" cy="230" r="165" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.19"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="mzl_glow_3a" cx="1135" cy="55" r="150" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.17"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="mzl_glow_3b" cx="875" cy="225" r="145" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.17"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
+    </radialGradient>
+
+    <filter id="mzl_float_shadow" x="-15%" y="-15%" width="130%" height="145%">
+      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#0F172A" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+
+  <g font-family="'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif">
+
+    <!-- ==================== CARD 1: 悬浮极简单栏 ==================== -->
+    <rect x="4" y="4" width="382" height="356" rx="18" fill="url(#mzl_card_bg)" stroke="#0F172A" stroke-opacity="0.10" stroke-width="1"/>
+
+    <g clip-path="url(#mzl_vp1_clip)">
+      <rect x="18" y="18" width="354" height="236" fill="url(#mzl_vp_compact)"/>
+      <rect x="18" y="18" width="354" height="236" fill="url(#mzl_grid)"/>
+      <rect x="18" y="18" width="354" height="236" fill="url(#mzl_glow_1a)"/>
+      <rect x="18" y="18" width="354" height="236" fill="url(#mzl_glow_1b)"/>
+
+      <g filter="url(#mzl_float_shadow)">
+        <rect x="46" y="82" width="298" height="48" rx="12" fill="#FFFFFF" fill-opacity="0.96" stroke="#5E6AD2" stroke-opacity="0.46" stroke-width="1.2"/>
+      </g>
+      <rect x="59" y="94" width="24" height="24" rx="6" fill="#5E6AD2" fill-opacity="0.13" stroke="#5E6AD2" stroke-opacity="0.30" stroke-width="1"/>
+      <circle cx="70" cy="105" r="4.2" stroke="#4F46E5" stroke-width="1.5"/>
+      <line x1="73.2" y1="108.2" x2="76.2" y2="111.2" stroke="#4F46E5" stroke-width="1.5" stroke-linecap="round"/>
+      <rect x="95" y="96" width="2" height="20" rx="1" fill="#5E6AD2"/>
+      <rect x="278" y="95" width="54" height="22" rx="5.5" fill="#F3F4F6" stroke="#0F172A" stroke-opacity="0.10" stroke-width="1"/>
+      <text x="305" y="109.5" fill="#4B5563" font-size="10" font-weight="500" text-anchor="middle">极简栏</text>
+
+      <rect x="58" y="142" width="274" height="32" rx="8" fill="#FFFFFF" fill-opacity="0.68" stroke="#0F172A" stroke-opacity="0.11" stroke-dasharray="4 3"/>
+      <circle cx="76" cy="158" r="6" fill="#10B981" fill-opacity="0.24"/>
+      <rect x="92" y="155" width="96" height="6" rx="3" fill="#0F172A" fill-opacity="0.14"/>
+      <rect x="274" y="153" width="44" height="10" rx="4" fill="#10B981" fill-opacity="0.18"/>
+      <text x="195" y="213" fill="#4B5563" font-size="10.5" font-weight="500" text-anchor="middle">零占位提示词 · 仅在键入时向下平滑展开</text>
+    </g>
+    <rect x="18.5" y="18.5" width="353" height="235" rx="11.5" stroke="#0F172A" stroke-opacity="0.08" stroke-width="1"/>
+
+    <text x="22" y="284" fill="#111827" font-size="15" font-weight="700">悬浮极简单栏</text>
+    <rect x="284" y="268" width="84" height="22" rx="6" fill="#5E6AD2" fill-opacity="0.11" stroke="#5E6AD2" stroke-opacity="0.28" stroke-width="1"/>
+    <text x="326" y="282.5" fill="#4F46E5" font-size="10.5" font-weight="600" text-anchor="middle">Alt + Space</text>
+    <text x="22" y="311" fill="#4B5563" font-size="12">去除输入框提示词干扰的纯粹悬浮搜索条，</text>
+    <text x="22" y="331" fill="#4B5563" font-size="12">黄金中上位置锚定，打字即刻向下展开列表。</text>
+
+    <!-- ==================== CARD 2: 全屏启动台 ==================== -->
+    <rect x="409" y="4" width="382" height="356" rx="18" fill="url(#mzl_card_bg)" stroke="#0F172A" stroke-opacity="0.10" stroke-width="1"/>
+
+    <g clip-path="url(#mzl_vp2_clip)">
+      <rect x="423" y="18" width="354" height="236" fill="url(#mzl_vp_launchpad)"/>
+      <rect x="423" y="18" width="354" height="236" fill="url(#mzl_grid)"/>
+      <rect x="423" y="18" width="354" height="236" fill="url(#mzl_glow_2a)"/>
+      <rect x="423" y="18" width="354" height="236" fill="url(#mzl_glow_2b)"/>
+
+      <rect x="437" y="32" width="54" height="20" rx="10" fill="#FFFFFF" fill-opacity="0.82" stroke="#0F172A" stroke-opacity="0.09"/>
+      <circle cx="449" cy="42" r="3" fill="#059669"/>
+      <rect x="457" y="40" width="24" height="4" rx="2" fill="#0F172A" fill-opacity="0.20"/>
+
+      <rect x="524" y="30" width="152" height="24" rx="12" fill="#FFFFFF" fill-opacity="0.95" stroke="#0F172A" stroke-opacity="0.12"/>
+      <circle cx="539" cy="42" r="3.5" stroke="#4F46E5" stroke-width="1.3"/>
+      <rect x="549" y="40" width="66" height="4" rx="2" fill="#0F172A" fill-opacity="0.20"/>
+
+      <rect x="709" y="32" width="54" height="20" rx="10" fill="#FFFFFF" fill-opacity="0.82" stroke="#0F172A" stroke-opacity="0.09"/>
+      <rect x="720" y="40" width="32" height="4" rx="2" fill="#0F172A" fill-opacity="0.20"/>
+
+      <!-- Category Ribbon (centered at x=600) -->
+      <rect x="497" y="64" width="38" height="16" rx="8" fill="#5E6AD2" fill-opacity="0.16" stroke="#5E6AD2" stroke-opacity="0.36"/>
+      <text x="516" y="75.5" fill="#4338CA" font-size="8.5" font-weight="600" text-anchor="middle">置顶</text>
+      <rect x="541" y="64" width="36" height="16" rx="8" fill="#FFFFFF" fill-opacity="0.76"/>
+      <text x="559" y="75.5" fill="#4B5563" font-size="8.5" text-anchor="middle">全部</text>
+      <rect x="583" y="64" width="36" height="16" rx="8" fill="#FFFFFF" fill-opacity="0.76"/>
+      <text x="601" y="75.5" fill="#4B5563" font-size="8.5" text-anchor="middle">开发</text>
+      <rect x="625" y="64" width="36" height="16" rx="8" fill="#FFFFFF" fill-opacity="0.76"/>
+      <text x="643" y="75.5" fill="#4B5563" font-size="8.5" text-anchor="middle">影音</text>
+      <rect x="667" y="64" width="36" height="16" rx="8" fill="#FFFFFF" fill-opacity="0.76"/>
+      <text x="685" y="75.5" fill="#4B5563" font-size="8.5" text-anchor="middle">工具</text>
+
+      <!-- 4x2 Launchpad Icon Grid -->
+      <rect x="441" y="92" width="74" height="62" rx="10" fill="#5E6AD2" fill-opacity="0.14" stroke="#5E6AD2" stroke-opacity="0.50" stroke-width="1.2"/>
+      <rect x="464" y="102" width="28" height="28" rx="8" fill="#6366F1"/>
+      <path d="M 475 110.5 L 484.5 116 L 475 121.5 Z" fill="#FFFFFF"/>
+      <rect x="456" y="138" width="44" height="4.5" rx="2.2" fill="#312E81" fill-opacity="0.72"/>
+
+      <rect x="524" y="92" width="74" height="62" rx="10" fill="#FFFFFF" fill-opacity="0.86" stroke="#0F172A" stroke-opacity="0.08"/>
+      <rect x="547" y="102" width="28" height="28" rx="8" fill="#10B981"/>
+      <rect x="556" y="111" width="10" height="10" rx="2" stroke="#FFFFFF" stroke-width="1.6"/>
+      <rect x="540" y="138" width="42" height="4.5" rx="2.2" fill="#0F172A" fill-opacity="0.22"/>
+
+      <rect x="607" y="92" width="74" height="62" rx="10" fill="#FFFFFF" fill-opacity="0.86" stroke="#0F172A" stroke-opacity="0.08"/>
+      <rect x="630" y="102" width="28" height="28" rx="8" fill="#0EA5E9"/>
+      <path d="M 641 112 L 637 116 L 641 120 M 647 112 L 651 116 L 647 120" stroke="#FFFFFF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="625" y="138" width="38" height="4.5" rx="2.2" fill="#0F172A" fill-opacity="0.22"/>
+
+      <rect x="690" y="92" width="74" height="62" rx="10" fill="#FFFFFF" fill-opacity="0.86" stroke="#0F172A" stroke-opacity="0.08"/>
+      <rect x="713" y="102" width="28" height="28" rx="8" fill="#F59E0B"/>
+      <circle cx="725.5" cy="114.5" r="4.2" stroke="#FFFFFF" stroke-width="1.6"/>
+      <line x1="728.8" y1="117.8" x2="732" y2="121" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/>
+      <rect x="706" y="138" width="42" height="4.5" rx="2.2" fill="#0F172A" fill-opacity="0.22"/>
+
+      <rect x="441" y="164" width="74" height="62" rx="10" fill="#FFFFFF" fill-opacity="0.86" stroke="#0F172A" stroke-opacity="0.08"/>
+      <rect x="464" y="174" width="28" height="28" rx="8" fill="#A855F7"/>
+      <path d="M 472 184 L 476.5 188 L 472 192 M 479 192 L 485 192" stroke="#FFFFFF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="458" y="210" width="40" height="4.5" rx="2.2" fill="#0F172A" fill-opacity="0.22"/>
+
+      <rect x="524" y="164" width="74" height="62" rx="10" fill="#FFFFFF" fill-opacity="0.86" stroke="#0F172A" stroke-opacity="0.08"/>
+      <rect x="547" y="174" width="28" height="28" rx="8" fill="#EC4899"/>
+      <path d="M 561 181 L 563 186 L 568 188 L 563 190 L 561 195 L 559 190 L 554 188 L 559 186 Z" fill="#FFFFFF"/>
+      <rect x="543" y="210" width="36" height="4.5" rx="2.2" fill="#0F172A" fill-opacity="0.22"/>
+
+      <rect x="607" y="164" width="74" height="62" rx="10" fill="#FFFFFF" fill-opacity="0.86" stroke="#0F172A" stroke-opacity="0.08"/>
+      <rect x="630" y="174" width="28" height="28" rx="8" fill="#14B8A6"/>
+      <path d="M 637 184 H 642 L 644 186 H 651 V 193 H 637 Z" stroke="#FFFFFF" stroke-width="1.6" stroke-linejoin="round"/>
+      <rect x="622" y="210" width="44" height="4.5" rx="2.2" fill="#0F172A" fill-opacity="0.22"/>
+
+      <rect x="690" y="164" width="74" height="62" rx="10" fill="#FFFFFF" fill-opacity="0.86" stroke="#0F172A" stroke-opacity="0.08"/>
+      <rect x="713" y="174" width="28" height="28" rx="8" fill="#3B82F6"/>
+      <circle cx="727" cy="188" r="5.5" stroke="#FFFFFF" stroke-width="1.5"/>
+      <line x1="721.8" y1="188" x2="732.2" y2="188" stroke="#FFFFFF" stroke-width="1.3"/>
+      <rect x="709" y="210" width="36" height="4.5" rx="2.2" fill="#0F172A" fill-opacity="0.22"/>
+    </g>
+    <rect x="423.5" y="18.5" width="353" height="235" rx="11.5" stroke="#0F172A" stroke-opacity="0.08" stroke-width="1"/>
+
+    <text x="427" y="284" fill="#111827" font-size="15" font-weight="700">全屏毛玻璃启动台</text>
+    <rect x="717" y="268" width="56" height="22" rx="6" fill="#10B981" fill-opacity="0.12" stroke="#10B981" stroke-opacity="0.32" stroke-width="1"/>
+    <text x="745" y="282.5" fill="#047857" font-size="10.5" font-weight="600" text-anchor="middle">F11</text>
+    <text x="427" y="311" fill="#4B5563" font-size="12">覆盖任务栏的沉浸式毛玻璃图标画廊，支持</text>
+    <text x="427" y="331" fill="#4B5563" font-size="12">二维方向键导航、分类胶囊与居中聚光灯检索。</text>
+
+    <!-- ==================== CARD 3: 分类网格与独立设置 ==================== -->
+    <rect x="814" y="4" width="382" height="356" rx="18" fill="url(#mzl_card_bg)" stroke="#0F172A" stroke-opacity="0.10" stroke-width="1"/>
+
+    <g clip-path="url(#mzl_vp3_clip)">
+      <rect x="828" y="18" width="354" height="236" fill="url(#mzl_vp_settings)"/>
+      <rect x="828" y="18" width="354" height="236" fill="url(#mzl_grid)"/>
+      <rect x="828" y="18" width="354" height="236" fill="url(#mzl_glow_3a)"/>
+      <rect x="828" y="18" width="354" height="236" fill="url(#mzl_glow_3b)"/>
+
+      <g filter="url(#mzl_float_shadow)">
+        <rect x="848" y="36" width="314" height="200" rx="10" fill="#FFFFFF" fill-opacity="0.97" stroke="#0F172A" stroke-opacity="0.12" stroke-width="1"/>
+      </g>
+      <line x1="848" y1="62" x2="1162" y2="62" stroke="#0F172A" stroke-opacity="0.08"/>
+      <text x="862" y="53" fill="#1F2937" font-size="10" font-weight="600">Sling 独立设置</text>
+      <circle cx="1134" cy="49" r="3.2" fill="#0F172A" fill-opacity="0.16"/>
+      <circle cx="1147" cy="49" r="3.2" fill="#EF4444" fill-opacity="0.65"/>
+
+      <line x1="944" y1="62" x2="944" y2="236" stroke="#0F172A" stroke-opacity="0.08"/>
+      <text x="860" y="81" fill="#6B7280" font-size="9.5">常规与热键</text>
+      <text x="860" y="102" fill="#6B7280" font-size="9.5">外观与材质</text>
+      <text x="860" y="123" fill="#6B7280" font-size="9.5">目录与索引</text>
+      <rect x="854" y="131" width="84" height="21" rx="5.5" fill="#5E6AD2" fill-opacity="0.13" stroke="#5E6AD2" stroke-opacity="0.32"/>
+      <text x="860" y="145" fill="#4338CA" font-size="9.5" font-weight="600">分类与排序</text>
+      <text x="860" y="167" fill="#6B7280" font-size="9.5">扩展与检索</text>
+      <text x="860" y="188" fill="#6B7280" font-size="9.5">AI 与隐私</text>
+      <text x="860" y="209" fill="#6B7280" font-size="9.5">关于与更新</text>
+
+      <text x="958" y="81" fill="#111827" font-size="10.5" font-weight="600">软件分类与排序</text>
+      <text x="1148" y="81" fill="#6B7280" font-size="9" text-anchor="end">拖拽排序</text>
+
+      <rect x="958" y="92" width="190" height="32" rx="7" fill="#5E6AD2" fill-opacity="0.08" stroke="#5E6AD2" stroke-opacity="0.34"/>
+      <circle cx="968" cy="105" r="1.2" fill="#4F46E5"/><circle cx="972" cy="105" r="1.2" fill="#4F46E5"/>
+      <circle cx="968" cy="111" r="1.2" fill="#4F46E5"/><circle cx="972" cy="111" r="1.2" fill="#4F46E5"/>
+      <circle cx="984" cy="108" r="3.5" fill="#5E6AD2"/>
+      <text x="995" y="111.5" fill="#111827" font-size="10" font-weight="600">开发工具</text>
+      <text x="1102" y="111" fill="#6B7280" font-size="9" text-anchor="middle">↑↓</text>
+      <rect x="1114" y="100" width="26" height="16" rx="4" fill="#5E6AD2" fill-opacity="0.14"/>
+      <text x="1127" y="111" fill="#4338CA" font-size="9" font-weight="600" text-anchor="middle">28</text>
+
+      <rect x="958" y="131" width="190" height="32" rx="7" fill="#F8FAFC" stroke="#0F172A" stroke-opacity="0.08"/>
+      <circle cx="968" cy="144" r="1.2" fill="#9CA3AF"/><circle cx="972" cy="144" r="1.2" fill="#9CA3AF"/>
+      <circle cx="968" cy="150" r="1.2" fill="#9CA3AF"/><circle cx="972" cy="150" r="1.2" fill="#9CA3AF"/>
+      <circle cx="984" cy="147" r="3.5" fill="#059669"/>
+      <text x="995" y="150.5" fill="#374151" font-size="10" font-weight="500">系统实用</text>
+      <rect x="1114" y="139" width="26" height="16" rx="4" fill="#EEF2F6"/>
+      <text x="1127" y="150" fill="#4B5563" font-size="9" text-anchor="middle">34</text>
+
+      <rect x="958" y="170" width="190" height="32" rx="7" fill="#F8FAFC" stroke="#0F172A" stroke-opacity="0.08"/>
+      <circle cx="968" cy="183" r="1.2" fill="#9CA3AF"/><circle cx="972" cy="183" r="1.2" fill="#9CA3AF"/>
+      <circle cx="968" cy="189" r="1.2" fill="#9CA3AF"/><circle cx="972" cy="189" r="1.2" fill="#9CA3AF"/>
+      <circle cx="984" cy="186" r="3.5" fill="#D97706"/>
+      <text x="995" y="189.5" fill="#374151" font-size="10" font-weight="500">影音媒体</text>
+      <rect x="1114" y="178" width="26" height="16" rx="4" fill="#EEF2F6"/>
+      <text x="1127" y="189" fill="#4B5563" font-size="9" text-anchor="middle">19</text>
+
+      <text x="958" y="222" fill="#059669" font-size="8.8" font-weight="600">● 按需创建独立窗口 · 关闭即释放显存</text>
+    </g>
+    <rect x="828.5" y="18.5" width="353" height="235" rx="11.5" stroke="#0F172A" stroke-opacity="0.08" stroke-width="1"/>
+
+    <text x="832" y="284" fill="#111827" font-size="15" font-weight="700">分类网格与独立设置</text>
+    <rect x="1080" y="268" width="98" height="22" rx="6" fill="#F3F4F6" stroke="#0F172A" stroke-opacity="0.12" stroke-width="1"/>
+    <text x="1129" y="282.5" fill="#374151" font-size="10.5" font-weight="600" text-anchor="middle">Ctrl+G · Ctrl+,</text>
+    <text x="832" y="311" fill="#4B5563" font-size="12">侧栏分类抽屉、5 步毛玻璃欢迎向导，以及</text>
+    <text x="832" y="331" fill="#4B5563" font-size="12">可调大小 7 分区独立设置与拖拽分类排序。</text>
+
+  </g>
+</svg>

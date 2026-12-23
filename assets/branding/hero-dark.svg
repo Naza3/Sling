@@ -1,0 +1,263 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" width="1200" height="560" fill="none">
+  <defs>
+    <clipPath id="hd_stage_clip">
+      <rect x="0" y="0" width="1200" height="560" rx="22"/>
+    </clipPath>
+    <clipPath id="hd_win_clip">
+      <rect x="120" y="46" width="960" height="468" rx="16"/>
+    </clipPath>
+
+    <linearGradient id="hd_stage_bg" x1="0" y1="0" x2="1200" y2="560" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#090C14"/>
+      <stop offset="50%" stop-color="#0C111E"/>
+      <stop offset="100%" stop-color="#080D16"/>
+    </linearGradient>
+
+    <radialGradient id="hd_orb_indigo" cx="190" cy="80" r="460" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.30"/>
+      <stop offset="55%" stop-color="#4F46E5" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#4F46E5" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="hd_orb_emerald" cx="1040" cy="495" r="490" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.28"/>
+      <stop offset="52%" stop-color="#059669" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#059669" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="hd_orb_sky" cx="960" cy="70" r="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0EA5E9" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0EA5E9" stop-opacity="0"/>
+    </radialGradient>
+
+    <pattern id="hd_grid" width="36" height="36" patternUnits="userSpaceOnUse">
+      <path d="M 36 0 L 0 0 0 36" fill="none" stroke="#FFFFFF" stroke-opacity="0.032" stroke-width="1"/>
+    </pattern>
+
+    <linearGradient id="hd_win_sheen" x1="600" y1="46" x2="600" y2="170" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.075"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="hd_btn_primary" x1="746" y1="414" x2="910" y2="452" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6E7BF2"/>
+      <stop offset="100%" stop-color="#5360E2"/>
+    </linearGradient>
+
+    <linearGradient id="hd_ic_pot" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="hd_ic_code" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+    <linearGradient id="hd_ic_ev" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#EA580C"/>
+    </linearGradient>
+    <linearGradient id="hd_ic_cpu" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+    <linearGradient id="hd_ic_calc" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#C084FC"/>
+      <stop offset="100%" stop-color="#7C3AED"/>
+    </linearGradient>
+
+    <radialGradient id="hd_mini_orb" cx="0.35" cy="0.35" r="0.7">
+      <stop offset="0%" stop-color="#86EFAC"/>
+      <stop offset="55%" stop-color="#22C58B"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </radialGradient>
+
+    <filter id="hd_win_shadow" x="60" y="10" width="1080" height="545" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="24" stdDeviation="24" flood-color="#000000" flood-opacity="0.62"/>
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.36"/>
+    </filter>
+
+    <filter id="hd_icon_glow" x="850" y="112" width="104" height="104" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#6366F1" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+
+  <!-- Abstract Glass Desktop Stage -->
+  <g clip-path="url(#hd_stage_clip)">
+    <rect x="0" y="0" width="1200" height="560" fill="url(#hd_stage_bg)"/>
+    <rect x="0" y="0" width="1200" height="560" fill="url(#hd_grid)"/>
+    <rect x="0" y="0" width="1200" height="560" fill="url(#hd_orb_indigo)"/>
+    <rect x="0" y="0" width="1200" height="560" fill="url(#hd_orb_emerald)"/>
+    <rect x="0" y="0" width="1200" height="560" fill="url(#hd_orb_sky)"/>
+    <!-- Subtle diagonal glass light ribbon -->
+    <path d="M -80 430 Q 410 210 1280 310" stroke="#6E7BF2" stroke-opacity="0.10" stroke-width="1.5" fill="none"/>
+    <path d="M -80 465 Q 480 265 1280 360" stroke="#10B981" stroke-opacity="0.10" stroke-width="1.2" fill="none"/>
+  </g>
+
+  <!-- Floating Glass Launcher Window -->
+  <g filter="url(#hd_win_shadow)">
+    <rect x="120" y="46" width="960" height="468" rx="16" fill="#0E1118" fill-opacity="0.92"/>
+  </g>
+
+  <g clip-path="url(#hd_win_clip)" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Inter', 'Helvetica Neue', Arial, sans-serif">
+    <!-- Top specular glass sheen -->
+    <rect x="120" y="46" width="960" height="124" fill="url(#hd_win_sheen)"/>
+
+    <!-- Right Inspector surface tint -->
+    <rect x="724" y="108" width="356" height="364" fill="#090B10" fill-opacity="0.46"/>
+
+    <!-- Bottom Footer surface tint -->
+    <rect x="120" y="472" width="960" height="42" fill="#080A0F" fill-opacity="0.62"/>
+
+    <!-- Structural Hairline Dividers -->
+    <line x1="120" y1="108" x2="1080" y2="108" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="1"/>
+    <line x1="724" y1="108" x2="724" y2="472" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1"/>
+    <line x1="120" y1="472" x2="1080" y2="472" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="1"/>
+
+    <!-- ================= HEADER SEARCH BAR ================= -->
+    <!-- Search Icon Badge -->
+    <rect x="140" y="63" width="28" height="28" rx="7" fill="#6E7BF2" fill-opacity="0.18" stroke="#6E7BF2" stroke-opacity="0.38" stroke-width="1"/>
+    <circle cx="152.5" cy="75.5" r="5" stroke="#9BA6FF" stroke-width="1.6"/>
+    <line x1="156.2" y1="79.2" x2="160" y2="83" stroke="#9BA6FF" stroke-width="1.6" stroke-linecap="round"/>
+
+    <!-- Active Query Text + Caret -->
+    <text x="182" y="83" fill="#F3F4F6" font-size="18" font-weight="500">pot</text>
+    <rect x="215" y="66" width="2" height="22" rx="1" fill="#6E7BF2"/>
+
+    <!-- Scope Filter Pills -->
+    <text x="642" y="81" fill="#7C8598" font-size="12" font-weight="500" text-anchor="middle">All</text>
+    <rect x="670" y="64" width="88" height="26" rx="13" fill="#10B981" fill-opacity="0.16" stroke="#10B981" stroke-opacity="0.38" stroke-width="1"/>
+    <circle cx="685" cy="77" r="3.2" fill="#34D399"/>
+    <text x="695" y="81" fill="#34D399" font-size="12" font-weight="600">Portable</text>
+    <text x="795" y="81" fill="#7C8598" font-size="12" font-weight="500" text-anchor="middle">Installed</text>
+    <text x="862" y="81" fill="#7C8598" font-size="12" font-weight="500" text-anchor="middle">Scoop</text>
+
+    <!-- Hotkey Cap -->
+    <rect x="970" y="64" width="90" height="26" rx="6.5" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
+    <text x="1015" y="81" fill="#A1A7B5" font-size="11.5" font-weight="500" text-anchor="middle">Alt + Space</text>
+
+    <!-- ================= LEFT RESULTS LIST ================= -->
+    <text x="140" y="130" fill="#757D8F" font-size="10.5" font-weight="600" letter-spacing="1">RECENT · PINNED</text>
+    <circle cx="596" cy="126.5" r="2.8" fill="#34D399"/>
+    <text x="706" y="130" fill="#757D8F" font-size="10.5" font-weight="500" text-anchor="end">1.2 ms · 2,140 indexed</text>
+
+    <!-- Row 1: PotPlayer (Selected) -->
+    <rect x="136" y="142" width="572" height="58" rx="10" fill="#FFFFFF" fill-opacity="0.075" stroke="#6E7BF2" stroke-opacity="0.45" stroke-width="1"/>
+    <rect x="137" y="154" width="3" height="34" rx="1.5" fill="#6E7BF2"/>
+    <rect x="150" y="153" width="36" height="36" rx="9" fill="url(#hd_ic_pot)"/>
+    <path d="M 164 164 L 176 171 L 164 178 Z" fill="#FFFFFF"/>
+    <text x="198" y="167" font-size="14" font-weight="600">
+      <tspan fill="#9BA6FF">Pot</tspan><tspan fill="#F3F4F6">Player</tspan>
+    </text>
+    <rect x="266" y="154" width="44" height="16" rx="4" fill="#6E7BF2" fill-opacity="0.18"/>
+    <text x="288" y="165.5" fill="#9BA6FF" font-size="9.5" font-weight="600" text-anchor="middle">PINNED</text>
+    <text x="198" y="186" fill="#8A92A3" font-size="11.5">Media player · D:\Portable\PotPlayer\PotPlayerMini64.exe</text>
+    <rect x="622" y="160" width="74" height="22" rx="6" fill="#10B981" fill-opacity="0.15" stroke="#10B981" stroke-opacity="0.34" stroke-width="1"/>
+    <text x="659" y="174.5" fill="#34D399" font-size="11" font-weight="600" text-anchor="middle">Portable</text>
+
+    <!-- Row 2: Visual Studio Code -->
+    <rect x="150" y="217" width="36" height="36" rx="9" fill="url(#hd_ic_code)"/>
+    <path d="M 164 230 L 159 235 L 164 240 M 172 230 L 177 235 L 172 240" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="198" y="231" fill="#E5E7EB" font-size="14" font-weight="600">Visual Studio Code</text>
+    <text x="198" y="250" fill="#757D8F" font-size="11.5">Code editor · Start Menu · x64 GUI</text>
+    <rect x="622" y="224" width="74" height="22" rx="6" fill="#6366F1" fill-opacity="0.16" stroke="#6366F1" stroke-opacity="0.34" stroke-width="1"/>
+    <text x="659" y="238.5" fill="#9BA6FF" font-size="11" font-weight="600" text-anchor="middle">Installed</text>
+
+    <!-- Row 3: Everything -->
+    <rect x="150" y="281" width="36" height="36" rx="9" fill="url(#hd_ic_ev)"/>
+    <circle cx="166.5" cy="297.5" r="5.5" stroke="#FFFFFF" stroke-width="2"/>
+    <line x1="170.8" y1="301.8" x2="175.5" y2="306.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/>
+    <text x="198" y="295" fill="#E5E7EB" font-size="14" font-weight="600">Everything</text>
+    <text x="198" y="314" fill="#757D8F" font-size="11.5">Instant NTFS file search · Zero-DLL IPC via f &lt;query&gt;</text>
+    <rect x="634" y="288" width="62" height="22" rx="6" fill="#F59E0B" fill-opacity="0.15" stroke="#F59E0B" stroke-opacity="0.34" stroke-width="1"/>
+    <text x="665" y="302.5" fill="#FBBF24" font-size="11" font-weight="600" text-anchor="middle">Scoop</text>
+
+    <!-- Row 4: CPU-Z -->
+    <rect x="150" y="345" width="36" height="36" rx="9" fill="url(#hd_ic_cpu)"/>
+    <rect x="161" y="356" width="14" height="14" rx="2.5" stroke="#FFFFFF" stroke-width="1.8"/>
+    <line x1="165" y1="353" x2="165" y2="356" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/>
+    <line x1="171" y1="353" x2="171" y2="356" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/>
+    <line x1="165" y1="370" x2="165" y2="373" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/>
+    <line x1="171" y1="370" x2="171" y2="373" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/>
+    <text x="198" y="359" fill="#E5E7EB" font-size="14" font-weight="600">CPU-Z</text>
+    <text x="198" y="378" fill="#757D8F" font-size="11.5">Hardware monitor · x64 collapsed · USB serial bound</text>
+    <rect x="622" y="352" width="74" height="22" rx="6" fill="#10B981" fill-opacity="0.15" stroke="#10B981" stroke-opacity="0.34" stroke-width="1"/>
+    <text x="659" y="366.5" fill="#34D399" font-size="11" font-weight="600" text-anchor="middle">Portable</text>
+
+    <!-- Row 5: Inline Calculator -->
+    <rect x="150" y="409" width="36" height="36" rx="9" fill="url(#hd_ic_calc)"/>
+    <line x1="161" y1="424" x2="175" y2="424" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round"/>
+    <line x1="161" y1="430" x2="175" y2="430" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round"/>
+    <text x="198" y="423" font-size="14" font-weight="600">
+      <tspan fill="#E5E7EB">= 4,096</tspan><tspan fill="#757D8F" font-size="12" font-weight="400">   128 * 32</tspan>
+    </text>
+    <text x="198" y="442" fill="#757D8F" font-size="11.5">Inline calculator · Press Enter to copy result</text>
+    <rect x="618" y="416" width="78" height="22" rx="6" fill="#A855F7" fill-opacity="0.16" stroke="#A855F7" stroke-opacity="0.34" stroke-width="1"/>
+    <text x="657" y="430.5" fill="#C084FC" font-size="11" font-weight="600" text-anchor="middle">Command</text>
+
+    <!-- ================= RIGHT INSPECTOR PANE ================= -->
+    <g filter="url(#hd_icon_glow)">
+      <rect x="873" y="130" width="58" height="58" rx="14" fill="url(#hd_ic_pot)"/>
+      <path d="M 896 148 L 914 159 L 896 170 Z" fill="#FFFFFF"/>
+    </g>
+
+    <text x="902" y="213" fill="#F3F4F6" font-size="16" font-weight="700" text-anchor="middle">PotPlayer</text>
+    <rect x="830" y="223" width="144" height="22" rx="11" fill="#10B981" fill-opacity="0.14" stroke="#10B981" stroke-opacity="0.34" stroke-width="1"/>
+    <circle cx="849" cy="234" r="3" fill="#34D399"/>
+    <text x="908" y="238" fill="#34D399" font-size="11" font-weight="600" text-anchor="middle">Portable · x64 GUI</text>
+
+    <!-- Metadata Card -->
+    <rect x="746" y="259" width="312" height="140" rx="10" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="1"/>
+
+    <text x="762" y="284" fill="#757D8F" font-size="11.5">Category</text>
+    <text x="1042" y="284" fill="#E5E7EB" font-size="11.5" font-weight="500" text-anchor="end">Media &amp; Video</text>
+    <line x1="762" y1="295" x2="1042" y2="295" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1"/>
+
+    <text x="762" y="318" fill="#757D8F" font-size="11.5">Working Dir</text>
+    <text x="1042" y="318" fill="#E5E7EB" font-size="11.5" font-weight="500" text-anchor="end">Auto (exe parent)</text>
+    <line x1="762" y1="329" x2="1042" y2="329" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1"/>
+
+    <text x="762" y="352" fill="#757D8F" font-size="11.5">Drive Binding</text>
+    <text x="1042" y="352" fill="#E5E7EB" font-size="11.5" font-weight="500" text-anchor="end">Volume Serial · Safe</text>
+    <line x1="762" y1="363" x2="1042" y2="363" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1"/>
+
+    <text x="762" y="386" fill="#757D8F" font-size="11.5">Deduplication</text>
+    <text x="1042" y="386" fill="#34D399" font-size="11.5" font-weight="600" text-anchor="end">2 sources merged</text>
+
+    <!-- Primary & Secondary Action Buttons -->
+    <rect x="746" y="414" width="164" height="38" rx="9" fill="url(#hd_btn_primary)"/>
+    <text x="828" y="437.5" fill="#FFFFFF" font-size="12.5" font-weight="600" text-anchor="middle">↵  Launch</text>
+
+    <rect x="920" y="414" width="138" height="38" rx="9" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.13" stroke-width="1"/>
+    <text x="989" y="437.5" fill="#D1D5DB" font-size="12" font-weight="500" text-anchor="middle">Ctrl+K  Actions</text>
+
+    <!-- ================= FOOTER BAR ================= -->
+    <!-- Mini Sling Kinetic Arc Emblem -->
+    <g transform="translate(140 483)">
+      <rect x="0" y="0" width="20" height="20" rx="5.5" fill="#181D29" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1"/>
+      <g transform="translate(10.5 9.8) rotate(-45) scale(0.088)">
+        <path d="M 18 -54.4 A 58 58 0 1 0 18 54.4 A 5.4 5.4 0 0 0 18 43.6 A 45 45 0 1 1 18 -43.6 A 5.4 5.4 0 0 0 18 -54.4 Z" fill="#E2E8F0"/>
+      </g>
+      <circle cx="12.4" cy="7.8" r="2.5" fill="url(#hd_mini_orb)"/>
+    </g>
+    <text x="169" y="497" fill="#8A92A3" font-size="11.5" font-weight="500">Sling · Native GPU Glass</text>
+
+    <!-- Right Footer Shortcut Hints (right-aligned to x=1060) -->
+    <rect x="764" y="482" width="48" height="21" rx="5" fill="#FFFFFF" fill-opacity="0.065" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
+    <text x="788" y="496" fill="#B4BAC8" font-size="10.5" font-weight="500" text-anchor="middle">Ctrl+G</text>
+    <text x="819" y="496.5" fill="#757D8F" font-size="11">Grid</text>
+
+    <rect x="856" y="482" width="32" height="21" rx="5" fill="#FFFFFF" fill-opacity="0.065" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
+    <text x="872" y="496" fill="#B4BAC8" font-size="10.5" font-weight="500" text-anchor="middle">F11</text>
+    <text x="895" y="496.5" fill="#757D8F" font-size="11">Launchpad</text>
+
+    <rect x="966" y="482" width="44" height="21" rx="5" fill="#FFFFFF" fill-opacity="0.065" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
+    <text x="988" y="496" fill="#B4BAC8" font-size="10.5" font-weight="500" text-anchor="middle">Ctrl+,</text>
+    <text x="1060" y="496.5" fill="#757D8F" font-size="11" text-anchor="end">Settings</text>
+  </g>
+
+  <!-- Crisp Window Outer Specular Rim -->
+  <rect x="120.5" y="46.5" width="959" height="467" rx="15.5" stroke="#FFFFFF" stroke-opacity="0.17" stroke-width="1"/>
+
+  <!-- Stage Outer Border -->
+  <rect x="0.75" y="0.75" width="1198.5" height="558.5" rx="21.5" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="1.2"/>
+</svg>

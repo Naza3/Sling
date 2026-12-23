@@ -8,6 +8,7 @@ mod hotkey;
 pub mod http;
 mod icon;
 mod locale;
+mod msi_shortcut;
 mod registry;
 mod scoop;
 pub mod secret;
@@ -46,6 +47,55 @@ pub use updater::{
 };
 pub use volume::{enumerate_drive_volumes, volume_serial_for_path};
 pub use window_ctrl::{NativeWindowHandle, supports_win11_backdrop};
+
+/// Detects the real native Windows OS CPU architecture (`IMAGE_FILE_MACHINE_*`, e.g. `0x8664`
+/// for x64, `0xAA64` for ARM64, `0x014C` for x86) via `IsWow64Process2`, ensuring an x64
+/// `sling.exe` running under Windows 11 ARM64 Prism emulation still recognizes native ARM64 apps.
+pub fn detect_native_machine() -> u16 {
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    use windows::core::{s, w};
+
+    type IsWow64Process2Fn = unsafe extern "system" fn(*mut c_void, *mut u16, *mut u16) -> i32;
+
+    static CACHED: OnceLock<u16> = OnceLock::new();
+    *CACHED.get_or_init(|| {
+        let fallback = if cfg!(target_arch = "aarch64") {
+            0xAA64
+        } else if cfg!(target_arch = "x86") {
+            0x014C
+        } else {
+            0x8664
+        };
+        // SAFETY: `kernel32.dll` is loaded strictly from System32; `GetCurrentProcess()` returns a
+        // valid pseudo-handle and stack-allocated out-params satisfy `IsWow64Process2` ABI.
+        unsafe {
+            let Ok(k32) = LoadLibraryExW(w!("kernel32.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+            else {
+                return fallback;
+            };
+            let Some(proc) = GetProcAddress(k32, s!("IsWow64Process2")) else {
+                return fallback;
+            };
+            let func: IsWow64Process2Fn = std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                IsWow64Process2Fn,
+            >(proc);
+            let mut proc_machine: u16 = 0;
+            let mut native_machine: u16 = 0;
+            let handle = GetCurrentProcess();
+            if func(handle.0, &mut proc_machine, &mut native_machine) != 0 && native_machine != 0 {
+                native_machine
+            } else {
+                fallback
+            }
+        }
+    })
+}
 
 /// RAII guard that lowers the current OS thread to Windows background CPU, memory-page, and
 /// `Very Low` disk I/O priority (`THREAD_MODE_BACKGROUND_BEGIN`), automatically restoring normal
@@ -241,5 +291,14 @@ mod tests {
         let second = BackgroundIoGuard::enter();
         assert!(second.is_active());
         drop(second);
+    }
+
+    #[test]
+    fn detect_native_machine_returns_valid_windows_coff_architecture() {
+        let machine = detect_native_machine();
+        assert!(
+            matches!(machine, 0x014C | 0x8664 | 0xAA64),
+            "unexpected native COFF machine constant: 0x{machine:04X}"
+        );
     }
 }

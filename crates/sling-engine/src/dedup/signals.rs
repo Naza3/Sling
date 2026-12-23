@@ -155,6 +155,9 @@ pub(super) fn canonical_exe_stem(raw_stem: &str) -> Option<String> {
         "_x86_64",
         "-x86_64",
         "x86_64",
+        "_x86_32",
+        "-x86_32",
+        "x86_32",
         "_win64",
         "-win64",
         "win64",
@@ -167,6 +170,24 @@ pub(super) fn canonical_exe_stem(raw_stem: &str) -> Option<String> {
         "_x86",
         "-x86",
         "x86",
+        "_x32",
+        "-x32",
+        "x32",
+        "_i686",
+        "-i686",
+        "i686",
+        "_i386",
+        "-i386",
+        "i386",
+        "_ia32",
+        "-ia32",
+        "ia32",
+        "_64bit",
+        "-64bit",
+        "64bit",
+        "_32bit",
+        "-32bit",
+        "32bit",
         "_portable",
         "-portable",
         "portable",
@@ -216,6 +237,11 @@ pub(super) fn normalize_display_name(raw_name: &str) -> Option<String> {
     const PAREN_NOISE: &[&str] = &[
         "(x64)",
         "(x86)",
+        "(x32)",
+        "(i386)",
+        "(i686)",
+        "(ia32)",
+        "(x86_32)",
         "(64-bit)",
         "(32-bit)",
         "(64bit)",
@@ -237,6 +263,7 @@ pub(super) fn normalize_display_name(raw_name: &str) -> Option<String> {
         "(32位)",
         "（x64）",
         "（x86）",
+        "（x32）",
         "（桌面版）",
         "（便携版）",
         "（绿色版）",
@@ -247,6 +274,16 @@ pub(super) fn normalize_display_name(raw_name: &str) -> Option<String> {
     ];
     for noise in PAREN_NOISE {
         s = s.replace(noise, " ");
+    }
+
+    // Collapse hyphen/underscore compound arch qualifiers before `_`/`-` -> space splitting.
+    for (compound, canonical) in [
+        ("x86_32", "x32"),
+        ("x86-32", "x32"),
+        ("64-bit", "64bit"),
+        ("32-bit", "32bit"),
+    ] {
+        s = s.replace(compound, canonical);
     }
 
     // Normalize `_` and `-` into spaces while preserving `+` (e.g. `notepad++`, `dism++`).
@@ -261,8 +298,10 @@ pub(super) fn normalize_display_name(raw_name: &str) -> Option<String> {
         "scoop",
         "x64",
         "x86",
-        "64-bit",
-        "32-bit",
+        "x32",
+        "i386",
+        "i686",
+        "ia32",
         "64bit",
         "32bit",
         "arm64",

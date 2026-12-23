@@ -32,9 +32,9 @@ pub use dedup::{DedupMergeRecord, DedupResult, deduplicate_entries};
 pub use icons::{IconCache, compute_icon_key};
 pub use providers::{
     CMD_EMPTY_RECYCLE_ID, CMD_GRID_ID, CMD_LOCK_ID, CMD_RESCAN_ID, CMD_RESTART_EXPLORER_ID,
-    CMD_SETTINGS_ID, CMD_SLEEP_ID, CalculatorProvider, SystemCommandProvider,
+    CMD_SETTINGS_ID, CMD_SLEEP_ID, CMD_WELCOME_ID, CalculatorProvider, SystemCommandProvider,
 };
-pub use sling_portable::VolumeMount as EngineVolumeMount;
+pub use sling_portable::{HostArch, VolumeMount as EngineVolumeMount};
 pub use sling_search::eval_quick_calc;
 pub use store::{AiEnrichmentRecord, IndexedApp};
 pub use update::{
@@ -105,6 +105,7 @@ pub struct SlingEngine {
     pub(crate) paths: StoragePaths,
     pub(crate) config: Arc<RwLock<SlingConfig>>,
     pub(crate) config_io_lock: Mutex<()>,
+    pub(crate) host_arch: RwLock<HostArch>,
     pub(crate) store: Mutex<store::Store>,
     pub(crate) icons: IconCache,
     pruned_stale_icons: AtomicBool,
@@ -166,6 +167,7 @@ impl SlingEngine {
             paths,
             config: shared_config,
             config_io_lock: Mutex::new(()),
+            host_arch: RwLock::new(HostArch::current()),
             store: Mutex::new(store),
             icons,
             pruned_stale_icons: AtomicBool::new(false),
@@ -178,6 +180,16 @@ impl SlingEngine {
 
     pub fn paths(&self) -> &StoragePaths {
         &self.paths
+    }
+
+    /// Overrides the detected host OS architecture (e.g. from Win32 `IsWow64Process2` so an x64
+    /// build running under Windows 11 ARM64 Prism emulation keeps native ARM64 apps).
+    pub fn set_host_arch(&self, arch: HostArch) {
+        *self.host_arch.write() = arch;
+    }
+
+    pub fn host_arch(&self) -> HostArch {
+        *self.host_arch.read()
     }
 
     pub fn icons(&self) -> &IconCache {

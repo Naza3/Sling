@@ -9,8 +9,7 @@ pub mod volume;
 
 use std::path::PathBuf;
 
-use pe::HostArch;
-pub use pe::{PeArch, PeMetadata, PeSubsystem, VersionStrings};
+pub use pe::{HostArch, PeArch, PeMetadata, PeSubsystem, VersionStrings};
 pub use pe_cache::{PeCacheEntry, PeScanCache};
 use sling_core::{AppDiscoverer, AppEntry, PortableRoot, SlingResult, normalize_windows_path};
 pub use volume::VolumeMount;
@@ -337,6 +336,20 @@ mod tests {
         )
         .unwrap();
 
+        // 5) `_x32` / `_x64` naming (e.g. CPU-Z) -> collapse cleanly to x64 only
+        let cpuz_dir = root_path.join("cpu-z_2.18");
+        fs::create_dir_all(&cpuz_dir).unwrap();
+        fs::write(
+            cpuz_dir.join("cpuz_x32.exe"),
+            build_synthetic_pe_with_arch(0x014C, 2, true, Some("CPU-Z")),
+        )
+        .unwrap();
+        fs::write(
+            cpuz_dir.join("cpuz_x64.exe"),
+            build_synthetic_pe_with_arch(0x8664, 2, true, Some("CPU-Z")),
+        )
+        .unwrap();
+
         let cfg = SlingConfig::default();
         let root = PortableRoot {
             root_id: "usb".into(),
@@ -352,12 +365,13 @@ mod tests {
         let found = discoverer.discover().unwrap();
 
         let ids: Vec<&str> = found.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids.len(), 5, "expected 5 collapsed entries, got: {ids:?}");
+        assert_eq!(ids.len(), 6, "expected 6 collapsed entries, got: {ids:?}");
         assert!(ids.contains(&"portable::usb::potplayer/potplayermini64.exe"));
         assert!(ids.contains(&"portable::usb::everything/x64/everything.exe"));
         assert!(ids.contains(&"portable::usb::sysinternals/procexp64.exe"));
         assert!(ids.contains(&"portable::usb::sysinternals/procmon64.exe"));
         assert!(ids.contains(&"portable::usb::legacytool/legacytool.exe"));
+        assert!(ids.contains(&"portable::usb::cpu-z_2.18/cpuz_x64.exe"));
     }
 
     #[test]

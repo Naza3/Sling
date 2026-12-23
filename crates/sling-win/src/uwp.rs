@@ -75,8 +75,46 @@ pub fn discover_uwp_apps() -> Vec<AppEntry> {
     entries
 }
 
+/// Validates genuine Windows Store / MSIX Application User Model IDs (`<PackageFamilyName>!<AppId>`).
+///
+/// Rejects Win32 file paths, shell GUID paths, and Base85-encoded MSI Advertised Shortcut Darwin
+/// descriptors (e.g. `*tVs5!bxI=pID7e^z8]\`>%,Y2Gwodi9dNLs71(f_0`) whose Base85 alphabet happens to
+/// contain `!`.
 pub(crate) fn is_uwp_aumid(parsing_name: &str) -> bool {
-    parsing_name.contains('!') && !parsing_name.contains('\\') && !parsing_name.contains(':')
+    let trimmed = parsing_name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed.contains('/')
+        || trimmed.contains(':')
+    {
+        return false;
+    }
+    let Some((pfn, app_id)) = trimmed.split_once('!') else {
+        return false;
+    };
+    if pfn.is_empty() || app_id.is_empty() || app_id.contains('!') {
+        return false;
+    }
+    let Some((pkg_name, publisher_id)) = pfn.rsplit_once('_') else {
+        return false;
+    };
+    if pkg_name.is_empty()
+        || publisher_id.len() != 13
+        || !publisher_id.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return false;
+    }
+    let pkg_valid = pkg_name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric())
+        && pkg_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
+    let app_valid = app_id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    pkg_valid && app_valid
 }
 
 unsafe fn read_display_name(
@@ -104,11 +142,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recognizes_msix_aumid_format() {
+    fn recognizes_msix_aumid_format_and_rejects_msi_darwin_descriptors() {
         assert!(is_uwp_aumid("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"));
+        assert!(is_uwp_aumid("Tencent.WeChat_8wekyb3d8bbwe!App"));
+        assert!(is_uwp_aumid("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"));
+        assert!(is_uwp_aumid("Microsoft.ScreenSketch_8wekyb3d8bbwe!App.0"));
         assert!(!is_uwp_aumid(r"C:\Program Files\App\app.exe"));
         assert!(!is_uwp_aumid(
             "{6D809377-6AF0-444B-8957-A3773F02200E}\\foo.exe"
         ));
+        // Base85 MSI Darwin descriptor from `shell:AppsFolder` contains `!` but is NOT a UWP AUMID.
+        assert!(!is_uwp_aumid("*tVs5!bxI=pID7e^z8]`>%,Y2Gwodi9dNLs71(f_0"));
+        assert!(!is_uwp_aumid("Short_12345!App"));
+        assert!(!is_uwp_aumid("NoPublisher!App"));
+        assert!(!is_uwp_aumid("Valid.Pkg_8wekyb3d8bbwe!Two!Bangs"));
     }
 }

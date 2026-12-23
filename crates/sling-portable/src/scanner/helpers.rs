@@ -98,9 +98,15 @@ fn is_arch_dir_segment(seg: &str) -> bool {
     matches!(
         seg,
         "x86"
+            | "x32"
             | "x64"
+            | "x86_32"
+            | "x86_64"
             | "win32"
             | "win64"
+            | "win-x86"
+            | "win-x64"
+            | "win-arm64"
             | "amd64"
             | "arm64"
             | "aarch64"
@@ -111,6 +117,7 @@ fn is_arch_dir_segment(seg: &str) -> bool {
             | "32bit"
             | "64bit"
             | "i386"
+            | "i686"
             | "ia32"
     )
 }
@@ -119,8 +126,10 @@ fn strip_arch_suffix(lower_stem: &str) -> String {
     const SUFFIXES: &[&str] = &[
         "_aarch64", "-aarch64", "aarch64", "_arm64", "-arm64", "arm64", "_amd64", "-amd64",
         "amd64", "_win64", "-win64", "win64", "_win32", "-win32", "win32", "_x86_64", "-x86_64",
-        "x86_64", "_x64", "-x64", "x64", "_x86", "-x86", "x86", "_64bit", "-64bit", "64bit",
-        "_32bit", "-32bit", "32bit", "_64a", "-64a", "64a", "_64", "-64", "64", "_32", "-32", "32",
+        "x86_64", "_x86_32", "-x86_32", "x86_32", "_x64", "-x64", "x64", "_x86", "-x86", "x86",
+        "_x32", "-x32", "x32", "_i686", "-i686", "i686", "_i386", "-i386", "i386", "_ia32",
+        "-ia32", "ia32", "_64bit", "-64bit", "64bit", "_32bit", "-32bit", "32bit", "_64a", "-64a",
+        "64a", "_64", "-64", "64", "_32", "-32", "32",
     ];
     for suf in SUFFIXES {
         if let Some(stripped) = lower_stem.strip_suffix(suf) {

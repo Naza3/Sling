@@ -32,6 +32,16 @@ impl HostArch {
             Self::X64
         }
     }
+
+    /// Maps a Windows COFF `IMAGE_FILE_MACHINE_*` value (e.g. from `IsWow64Process2`) to [`HostArch`].
+    pub fn from_machine(machine: u16) -> Self {
+        match machine {
+            0x014C => Self::X86,
+            0x8664 => Self::X64,
+            0xAA64 | 0xA641 => Self::Arm64,
+            _ => Self::current(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +49,7 @@ pub enum PeArch {
     X86,
     X64,
     Arm64,
+    Arm64Ec,
     Other(u16),
 }
 
@@ -48,6 +59,7 @@ impl PeArch {
             0x014C => Self::X86,
             0x8664 => Self::X64,
             0xAA64 => Self::Arm64,
+            0xA641 => Self::Arm64Ec,
             other => Self::Other(other),
         }
     }
@@ -57,6 +69,7 @@ impl PeArch {
             Self::X86 => 0x014C,
             Self::X64 => 0x8664,
             Self::Arm64 => 0xAA64,
+            Self::Arm64Ec => 0xA641,
             Self::Other(other) => other,
         }
     }
@@ -66,6 +79,7 @@ impl PeArch {
             Self::X86 => Some("x86"),
             Self::X64 => Some("x64"),
             Self::Arm64 => Some("arm64"),
+            Self::Arm64Ec => Some("arm64ec"),
             Self::Other(_) => None,
         }
     }
@@ -76,6 +90,7 @@ impl PeArch {
             (HostArch::X64, Self::X64) => Some(100),
             (HostArch::X64, Self::X86) => Some(50),
             (HostArch::Arm64, Self::Arm64) => Some(100),
+            (HostArch::Arm64, Self::Arm64Ec) => Some(95),
             (HostArch::Arm64, Self::X64) => Some(70),
             (HostArch::Arm64, Self::X86) => Some(40),
             (HostArch::X86, Self::X86) => Some(100),
@@ -573,5 +588,22 @@ mod tests {
         assert_eq!(meta.subsystem, PeSubsystem::WindowsGui);
         assert!(!meta.has_icon_resource);
         assert_eq!(meta.version.product_name, None);
+    }
+
+    #[test]
+    fn host_arch_from_machine_and_arm64ec_compatibility_ranks() {
+        assert_eq!(HostArch::from_machine(0x014C), HostArch::X86);
+        assert_eq!(HostArch::from_machine(0x8664), HostArch::X64);
+        assert_eq!(HostArch::from_machine(0xAA64), HostArch::Arm64);
+        assert_eq!(HostArch::from_machine(0xA641), HostArch::Arm64);
+        assert_eq!(HostArch::from_machine(0x0000), HostArch::current());
+
+        assert_eq!(PeArch::from_machine(0xA641), PeArch::Arm64Ec);
+        assert_eq!(
+            PeArch::Arm64Ec.compatibility_rank(HostArch::Arm64),
+            Some(95)
+        );
+        assert_eq!(PeArch::Arm64Ec.compatibility_rank(HostArch::X64), None);
+        assert_eq!(PeArch::Arm64Ec.compatibility_rank(HostArch::X86), None);
     }
 }

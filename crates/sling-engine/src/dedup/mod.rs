@@ -244,12 +244,25 @@ fn merge_compatible_buckets(dsu: &mut ClusterDsu, buckets: impl Iterator<Item = 
 
 /// Orders candidates with the best winner first (`Ordering::Less`).
 fn compare_candidates(a: &AppEntry, b: &AppEntry, policy: DeduplicationPolicy) -> Ordering {
-    source_rank(b, policy)
-        .cmp(&source_rank(a, policy))
+    is_installer_icon_stub(a)
+        .cmp(&is_installer_icon_stub(b))
+        .then_with(|| source_rank(b, policy).cmp(&source_rank(a, policy)))
         .then_with(|| is_scoop_shim(a).cmp(&is_scoop_shim(b)))
         .then_with(|| metadata_richness(b).cmp(&metadata_richness(a)))
         .then_with(|| is_lnk_launch(a).cmp(&is_lnk_launch(b)))
         .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+}
+
+fn is_installer_icon_stub(entry: &AppEntry) -> bool {
+    if entry.tags.iter().any(|t| t == "msi-unresolved") {
+        return true;
+    }
+    let norm = entry
+        .effective_target_path()
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    norm.contains(r"\windows\installer\{") || norm.contains(r"\microsoft\installer\{")
 }
 
 fn source_rank(entry: &AppEntry, policy: DeduplicationPolicy) -> u8 {
@@ -276,7 +289,7 @@ fn source_rank(entry: &AppEntry, policy: DeduplicationPolicy) -> u8 {
     }
 }
 
-fn is_registry_entry(entry: &AppEntry) -> bool {
+pub(crate) fn is_registry_entry(entry: &AppEntry) -> bool {
     entry.source == SourceKind::Installed
         && (entry.id.as_str().starts_with("apppath::")
             || entry.tags.iter().any(|t| t == "registry"))
@@ -720,5 +733,70 @@ mod tests {
         assert_eq!(res.entries.len(), 2);
         assert_eq!(res.entries[0].id, pot_port.id);
         assert_eq!(res.entries[1].id, rufus_port.id);
+    }
+
+    #[test]
+    fn msi_advertised_lnk_collapses_in_exact_path_mode_and_icon_stub_never_beats_real_exe() {
+        let mut msi_lnk = mk(
+            "lnk::craft-anything",
+            SourceKind::Installed,
+            "Craft Anything",
+            r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Craft Anything.lnk",
+        );
+        msi_lnk.resolved_target = Some(PathBuf::from(
+            r"C:\Program Files\Craft Anything\craft-anything.exe",
+        ));
+        let mut reg_exe = mk(
+            "apppath::craft-anything.exe",
+            SourceKind::Installed,
+            "Craft-anything",
+            r"C:\Program Files\Craft Anything\craft-anything.exe",
+        );
+        reg_exe.version = Some("0.7.0".into());
+
+        // Under ExactPathOnly, resolved MSI target must merge cleanly with Registry App Paths.
+        let exact = deduplicate_entries(
+            vec![msi_lnk.clone(), reg_exe.clone()],
+            DeduplicationPolicy::ExactPathOnly,
+        );
+        assert_eq!(exact.entries.len(), 1);
+        assert_eq!(exact.entries[0].id, msi_lnk.id);
+        assert_eq!(exact.entries[0].version.as_deref(), Some("0.7.0"));
+
+        // If an unresolved Start Menu entry points directly to a `\Windows\Installer\{GUID}\` icon
+        // stub, a genuine executable in Registry must win even though Start Menu normally outranks it.
+        let bad_stub = mk(
+            "lnk::broken-stub",
+            SourceKind::Installed,
+            "Craft Anything",
+            r"C:\Windows\Installer\{379F6B6F-6C47-45B1-8B46-64BBB9190AAD}\CraftAnythingIcon.exe",
+        );
+        let fallback = deduplicate_entries(
+            vec![bad_stub, reg_exe.clone()],
+            DeduplicationPolicy::PortableFirst,
+        );
+        assert_eq!(fallback.entries.len(), 1);
+        assert_eq!(
+            fallback.entries[0].id.as_str(),
+            "apppath::craft-anything.exe"
+        );
+        // An unresolved MSI Start Menu `.lnk` tagged `msi-unresolved` must also be demoted below
+        // a genuine Registry executable in Tier-2 dedup.
+        let mut unresolved_msi_lnk = mk(
+            "lnk::unresolved-msi",
+            SourceKind::Installed,
+            "Craft Anything",
+            r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Craft Anything.lnk",
+        );
+        unresolved_msi_lnk.tags.push("msi-unresolved".into());
+        let fallback_tag = deduplicate_entries(
+            vec![unresolved_msi_lnk, reg_exe],
+            DeduplicationPolicy::PortableFirst,
+        );
+        assert_eq!(fallback_tag.entries.len(), 1);
+        assert_eq!(
+            fallback_tag.entries[0].id.as_str(),
+            "apppath::craft-anything.exe"
+        );
     }
 }

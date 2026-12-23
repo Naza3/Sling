@@ -10,6 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR};
 
 use self::portable::{normalize_win_path, resolve_and_trash_portable};
+pub(crate) use self::registry::{expand_env_vars, split_command_line};
 use self::registry::{find_installed_uninstall_command, launch_uninstall_command};
 
 /// Safely uninstalls an installed/UWP/Scoop app or sends a portable package to Windows Recycle Bin

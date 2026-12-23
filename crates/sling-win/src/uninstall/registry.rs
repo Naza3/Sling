@@ -1,87 +1,128 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-use sling_core::{AppEntry, SlingError, SlingResult};
+use sling_core::{AppEntry, SlingError, SlingResult, normalize_windows_path};
 use winreg::RegKey;
-use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
 
-use super::portable::normalize_win_path;
 use super::{resolve_system_binary, shell_open, system32_dir};
+use crate::uninstall_discovery::extract_display_icon_exe;
 
-const UNINSTALL_SUBKEYS: &[&str] = &[
-    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-    r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+const UNINSTALL_HIVES: &[(winreg::HKEY, &str, u32)] = &[
+    (
+        HKEY_CURRENT_USER,
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        KEY_READ,
+    ),
+    (
+        HKEY_CURRENT_USER,
+        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        KEY_READ,
+    ),
+    (
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        KEY_READ | KEY_WOW64_64KEY,
+    ),
+    (
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        KEY_READ,
+    ),
 ];
 
+struct UninstallKeyCandidate {
+    display_name: String,
+    display_icon: String,
+    install_loc: String,
+    uninstall_cmd: String,
+}
+
 pub(super) fn find_installed_uninstall_command(entry: &AppEntry) -> Option<String> {
-    let target_lower = normalize_win_path(&entry.target_path);
-    let name_lower = entry.name.trim().to_ascii_lowercase();
-
-    let hives = [
-        RegKey::predef(HKEY_CURRENT_USER),
-        RegKey::predef(HKEY_LOCAL_MACHINE),
-    ];
-    let mut best_fallback: Option<((bool, usize), String)> = None;
-
-    for hive in hives {
-        for subkey in UNINSTALL_SUBKEYS {
-            let Ok(root) = hive.open_subkey_with_flags(subkey, KEY_READ) else {
+    let mut candidates = Vec::new();
+    for &(hive, subkey, flags) in UNINSTALL_HIVES {
+        let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(subkey, flags) else {
+            continue;
+        };
+        for key_name in root.enum_keys().flatten() {
+            let Ok(app_key) = root.open_subkey_with_flags(&key_name, KEY_READ) else {
                 continue;
             };
-            for key_name in root.enum_keys().flatten() {
-                let Ok(app_key) = root.open_subkey_with_flags(&key_name, KEY_READ) else {
-                    continue;
-                };
-                if app_key.get_value::<u32, _>("SystemComponent").unwrap_or(0) == 1
-                    || app_key.get_value::<u32, _>("NoRemove").unwrap_or(0) == 1
-                {
-                    continue;
-                }
-                let uninstall: String = app_key.get_value("UninstallString").unwrap_or_default();
-                let uninstall = uninstall.trim();
-                if uninstall.is_empty() {
-                    continue;
-                }
-
-                let display_name: String = app_key.get_value("DisplayName").unwrap_or_default();
-                if !name_lower.is_empty() && display_name.trim().to_ascii_lowercase() == name_lower
-                {
-                    return Some(uninstall.to_string());
-                }
-
-                let install_loc: String = app_key.get_value("InstallLocation").unwrap_or_default();
-                let loc_clean = install_loc.trim().trim_matches('"');
-                let loc_norm = normalize_win_path(Path::new(loc_clean));
-                let display_icon: String = app_key.get_value("DisplayIcon").unwrap_or_default();
-                let icon_exe = display_icon
-                    .trim()
-                    .trim_matches('"')
-                    .split(',')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .trim_matches('"');
-                let icon_matches =
-                    !icon_exe.is_empty() && normalize_win_path(Path::new(icon_exe)) == target_lower;
-
-                let loc_matches = !is_generic_install_parent(&loc_norm)
-                    && target_lower
-                        .strip_prefix(&loc_norm)
-                        .is_some_and(|rest| rest.starts_with('\\'));
-
-                if icon_matches || loc_matches {
-                    let rank = (icon_matches, loc_norm.len());
-                    if best_fallback
-                        .as_ref()
-                        .is_none_or(|(best_rank, _)| rank > *best_rank)
-                    {
-                        best_fallback = Some((rank, uninstall.to_string()));
-                    }
-                }
+            if app_key.get_value::<u32, _>("SystemComponent").unwrap_or(0) != 0
+                || app_key.get_value::<u32, _>("NoRemove").unwrap_or(0) != 0
+            {
+                continue;
             }
+            let uninstall: String = app_key.get_value("UninstallString").unwrap_or_default();
+            let uninstall = uninstall.trim();
+            if uninstall.is_empty() {
+                continue;
+            }
+            candidates.push(UninstallKeyCandidate {
+                display_name: app_key.get_value("DisplayName").unwrap_or_default(),
+                display_icon: app_key.get_value("DisplayIcon").unwrap_or_default(),
+                install_loc: app_key.get_value("InstallLocation").unwrap_or_default(),
+                uninstall_cmd: uninstall.to_string(),
+            });
+        }
+    }
+    select_uninstall_command(entry, &candidates)
+}
+
+fn select_uninstall_command(
+    entry: &AppEntry,
+    candidates: &[UninstallKeyCandidate],
+) -> Option<String> {
+    let target_lower = normalize_windows_path(entry.effective_target_path());
+    let name_lower = entry.name.trim().to_lowercase();
+    let mut best_fallback: Option<((bool, usize), String)> = None;
+
+    for cand in candidates {
+        let uninstall = cand.uninstall_cmd.trim();
+        if uninstall.is_empty() {
+            continue;
+        }
+        if !name_lower.is_empty() && cand.display_name.trim().to_lowercase() == name_lower {
+            return Some(uninstall.to_string());
+        }
+        // Distinct parameterized instances (browser Web Apps / PWAs / profiles / script wrappers)
+        // share a host binary like `firefox.exe` or `python.exe`: allow exact `DisplayName`
+        // matching above (for PWAs with dedicated Uninstall keys), but NEVER fall back to
+        // matching the shared host executable or install folder lest right-click Uninstall wipe
+        // the host browser/runtime itself.
+        if entry.distinct_instance {
+            continue;
+        }
+        if let Some(rank) =
+            match_uninstall_fallback_rank(&target_lower, &cand.display_icon, &cand.install_loc)
+            && best_fallback
+                .as_ref()
+                .is_none_or(|(best_rank, _)| rank > *best_rank)
+        {
+            best_fallback = Some((rank, uninstall.to_string()));
         }
     }
     best_fallback.map(|(_, cmd)| cmd)
+}
+
+pub(crate) fn match_uninstall_fallback_rank(
+    target_norm: &str,
+    display_icon: &str,
+    install_loc: &str,
+) -> Option<(bool, usize)> {
+    let icon_matches = extract_display_icon_exe(display_icon)
+        .is_some_and(|icon_exe| normalize_windows_path(&icon_exe) == target_norm);
+
+    let loc_expanded = expand_env_vars(install_loc);
+    let loc_clean = loc_expanded.trim().trim_matches('"');
+    let loc_norm = normalize_windows_path(Path::new(loc_clean));
+    let loc_matches = !is_generic_install_parent(&loc_norm)
+        && target_norm
+            .strip_prefix(&loc_norm)
+            .is_some_and(|rest| rest.starts_with('\\'));
+
+    (icon_matches || loc_matches)
+        .then_some((icon_matches, if loc_matches { loc_norm.len() } else { 0 }))
 }
 
 pub(crate) fn is_generic_install_parent(loc_norm: &str) -> bool {
@@ -273,4 +314,125 @@ pub(super) fn launch_uninstall_command(cmd: &str) -> SlingResult<()> {
         (!args.is_empty()).then_some(args.as_str()),
         Some(&cwd),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_display_icon_with_env_vars_and_comma_dirs_for_cleaned_uninstall_entries() {
+        let local_app =
+            env::var("LOCALAPPDATA").unwrap_or_else(|_| r"C:\Users\Test\AppData\Local".into());
+        let target = normalize_windows_path(Path::new(&format!(
+            r"{local_app}\Programs\PI-Desktop\PI-Desktop.exe"
+        )));
+        assert_eq!(
+            match_uninstall_fallback_rank(
+                &target,
+                r#"%LOCALAPPDATA%\Programs\PI-Desktop\PI-Desktop.exe,0"#,
+                "",
+            ),
+            Some((true, 0))
+        );
+
+        let comma_target = normalize_windows_path(Path::new(r"C:\Dir, Inc\app.exe"));
+        assert_eq!(
+            match_uninstall_fallback_rank(&comma_target, r#""C:\Dir, Inc\app.exe,0""#, ""),
+            Some((true, 0))
+        );
+        // Non-matching InstallLocation must contribute 0 (not its raw length) to the tie-breaker.
+        assert_eq!(
+            match_uninstall_fallback_rank(
+                &comma_target,
+                r#""C:\Dir, Inc\app.exe,0""#,
+                r"C:\Completely\Unrelated\Very\Long\InstallLocation"
+            ),
+            Some((true, 0))
+        );
+    }
+
+    #[test]
+    fn distinct_instance_never_falls_back_to_host_browser_uninstaller() {
+        use sling_core::{AppId, SourceKind};
+
+        let host_browser = UninstallKeyCandidate {
+            display_name: "Mozilla Firefox (x64 zh-CN)".into(),
+            display_icon: r"C:\Program Files\Mozilla Firefox\firefox.exe,0".into(),
+            install_loc: r"C:\Program Files\Mozilla Firefox".into(),
+            uninstall_cmd: r#""C:\Program Files\Mozilla Firefox\uninstall\helper.exe""#.into(),
+        };
+        let dedicated_pwa = UninstallKeyCandidate {
+            display_name: "YouTube Music".into(),
+            display_icon: r"C:\Program Files\Google\Chrome\Application\chrome_proxy.exe,0".into(),
+            install_loc: r"C:\Program Files\Google\Chrome\Application".into(),
+            uninstall_cmd:
+                r#""C:\Program Files\Google\Chrome\Application\chrome.exe" --uninstall-app-id=ytm"#
+                    .into(),
+        };
+
+        let mut web_app = AppEntry {
+            id: AppId::new("lnk::webapp"),
+            source: SourceKind::Installed,
+            name: "Bilibili".into(),
+            subtitle: String::new(),
+            description: String::new(),
+            target_path: PathBuf::from(r"C:\StartMenu\Web Apps\Bilibili.lnk"),
+            working_dir: PathBuf::from(r"C:\Program Files\Mozilla Firefox"),
+            version: None,
+            aliases: Vec::new(),
+            category: None,
+            tags: Vec::new(),
+            icon_key: None,
+            score: None,
+            usb_relative: false,
+            resolved_target: Some(PathBuf::from(
+                r"C:\Program Files\Mozilla Firefox\firefox.exe",
+            )),
+            distinct_instance: true,
+        };
+
+        // Distinct Web App without its own Uninstall key must NOT match host Firefox's uninstaller.
+        assert_eq!(
+            select_uninstall_command(&web_app, &[host_browser, dedicated_pwa]),
+            None
+        );
+
+        // Distinct PWA WITH its own exact DisplayName Uninstall key still resolves cleanly.
+        web_app.name = "YouTube Music".into();
+        web_app.resolved_target = Some(PathBuf::from(
+            r"C:\Program Files\Google\Chrome\Application\chrome_proxy.exe",
+        ));
+        let dedicated_pwa_again = UninstallKeyCandidate {
+            display_name: "YouTube Music".into(),
+            display_icon: r"C:\Program Files\Google\Chrome\Application\chrome_proxy.exe,0".into(),
+            install_loc: r"C:\Program Files\Google\Chrome\Application".into(),
+            uninstall_cmd:
+                r#""C:\Program Files\Google\Chrome\Application\chrome.exe" --uninstall-app-id=ytm"#
+                    .into(),
+        };
+        assert_eq!(
+            select_uninstall_command(&web_app, &[dedicated_pwa_again]).as_deref(),
+            Some(
+                r#""C:\Program Files\Google\Chrome\Application\chrome.exe" --uninstall-app-id=ytm"#
+            )
+        );
+
+        // Non-distinct primary browser entry still resolves via DisplayIcon/InstallLocation fallback.
+        web_app.name = "Firefox".into();
+        web_app.resolved_target = Some(PathBuf::from(
+            r"C:\Program Files\Mozilla Firefox\firefox.exe",
+        ));
+        web_app.distinct_instance = false;
+        let host_browser_again = UninstallKeyCandidate {
+            display_name: "Mozilla Firefox (x64 zh-CN)".into(),
+            display_icon: r"C:\Program Files\Mozilla Firefox\firefox.exe,0".into(),
+            install_loc: r"C:\Program Files\Mozilla Firefox".into(),
+            uninstall_cmd: r#""C:\Program Files\Mozilla Firefox\uninstall\helper.exe""#.into(),
+        };
+        assert_eq!(
+            select_uninstall_command(&web_app, &[host_browser_again]).as_deref(),
+            Some(r#""C:\Program Files\Mozilla Firefox\uninstall\helper.exe""#)
+        );
+    }
 }

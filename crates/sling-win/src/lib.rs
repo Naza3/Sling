@@ -13,10 +13,12 @@ mod registry;
 mod scoop;
 pub mod secret;
 pub mod shell_host;
+mod shortcut_classify;
 pub mod single_instance;
 mod start_menu;
 pub mod sys_commands;
 pub mod uninstall;
+mod uninstall_discovery;
 pub mod updater;
 mod uwp;
 pub mod volume;
@@ -196,7 +198,9 @@ impl WindowsPlatform {
             });
             let reg = {
                 let _bg = background_io.then(BackgroundIoGuard::enter);
-                registry::discover_app_paths()
+                let mut reg_entries = registry::discover_app_paths();
+                reg_entries.extend(uninstall_discovery::discover_uninstall_apps());
+                reg_entries
             };
             [
                 sm.join().unwrap_or_default(),

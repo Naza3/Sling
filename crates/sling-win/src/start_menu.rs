@@ -16,20 +16,8 @@ use crate::msi_shortcut::{
     SLDF_HAS_DARWINID, has_launchable_ext, is_msi_installer_icon_path,
     plan_msi_advertised_shortcut, resolve_msi_shortcut_target,
 };
-
-const NOISE_KEYWORDS: &[&str] = &[
-    "uninstall",
-    "卸载",
-    "readme",
-    "help",
-    "帮助",
-    "manual",
-    "documentation",
-    "website",
-    "release notes",
-    "changelog",
-    "license",
-];
+pub(crate) use crate::shortcut_classify::is_noise_shortcut;
+use crate::shortcut_classify::{extract_squirrel_target, is_distinct_shortcut};
 
 /// Returns existing User + Common Start Menu Programs directories on Windows.
 pub fn start_menu_dirs() -> Vec<PathBuf> {
@@ -147,13 +135,16 @@ pub fn discover_start_menu() -> Vec<AppEntry> {
                     .filter(|d| !d.as_os_str().is_empty())
                     .or_else(|| effective_target.parent().map(PathBuf::from))
                     .unwrap_or_default();
-                let mut aliases = Vec::new();
-                if !target_stem.is_empty() && !target_stem.eq_ignore_ascii_case(name) {
-                    aliases.push(target_stem.to_ascii_lowercase());
-                }
                 let has_arguments = !resolved.arguments.is_empty();
                 let distinct_instance = squirrel_target.is_none()
                     && is_distinct_shortcut(&resolved.target_path, &resolved.arguments);
+                let mut aliases = Vec::new();
+                if !distinct_instance
+                    && !target_stem.is_empty()
+                    && !target_stem.eq_ignore_ascii_case(name)
+                {
+                    aliases.push(target_stem.to_ascii_lowercase());
+                }
                 let (launch_target, resolved_target) = if has_arguments {
                     (lnk_path.to_path_buf(), Some(effective_target.clone()))
                 } else {
@@ -195,11 +186,6 @@ pub fn discover_start_menu() -> Vec<AppEntry> {
     entries
 }
 
-pub(crate) fn is_noise_shortcut(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    NOISE_KEYWORDS.iter().any(|kw| lower.contains(kw))
-}
-
 fn is_launchable_target(path: &Path) -> bool {
     path.is_file() && has_launchable_ext(path)
 }
@@ -216,144 +202,6 @@ struct ResolvedLink {
     description: String,
     arguments: String,
     has_darwin_id: bool,
-}
-
-/// Identifies parameterized shortcuts that represent standalone apps/profiles/scripts (e.g.
-/// Chrome/Edge PWAs `--app-id=...`, custom browser profiles, `cmd /c`, `javaw -jar`) and must
-/// never be merged into their host executable.
-pub(crate) fn is_distinct_shortcut(target: &Path, args: &str) -> bool {
-    let stem = target
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if matches!(
-        stem.as_str(),
-        "chrome_proxy" | "msedge_proxy" | "brave_proxy"
-    ) {
-        return true;
-    }
-    let trimmed = args.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if matches!(
-        stem.as_str(),
-        "cmd"
-            | "powershell"
-            | "pwsh"
-            | "wscript"
-            | "cscript"
-            | "python"
-            | "pythonw"
-            | "java"
-            | "javaw"
-            | "node"
-            | "wt"
-            | "mshta"
-            | "rundll32"
-            | "mmc"
-            | "control"
-            | "explorer"
-    ) {
-        return true;
-    }
-    let lower = format!(" {} ", trimmed.to_ascii_lowercase());
-    [
-        "--app-id=",
-        "--app-id ",
-        "--app=",
-        "--app ",
-        "--profile-directory=",
-        "--profile-directory ",
-        "--user-data-dir=",
-        "--user-data-dir ",
-        " -profile ",
-        " --profile ",
-        " -p ",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker))
-}
-
-/// Extracts the true application executable from Squirrel/Electron `Update.exe --processStart
-/// <App.exe>` shortcuts, resolving an existing `app-*` sibling when present on disk.
-pub(crate) fn extract_squirrel_target(target: &Path, args: &str) -> Option<PathBuf> {
-    let stem = target.file_stem().and_then(|s| s.to_str())?;
-    if !stem.eq_ignore_ascii_case("update") {
-        return None;
-    }
-    let mut rest = find_flag_value(args, "--processstart")?;
-    if let Some(after_eq) = rest.strip_prefix('=') {
-        rest = after_eq.trim_start();
-    }
-    let exe_token = if let Some(quoted) = rest.strip_prefix('"') {
-        quoted.split('"').next().unwrap_or("").trim()
-    } else {
-        rest.split_whitespace().next().unwrap_or("").trim()
-    };
-    if exe_token.is_empty()
-        || exe_token.contains('\\')
-        || exe_token.contains('/')
-        || exe_token.contains("..")
-    {
-        return None;
-    }
-    let exe_name = if exe_token.to_ascii_lowercase().ends_with(".exe") {
-        exe_token.to_string()
-    } else {
-        format!("{exe_token}.exe")
-    };
-    let parent = target.parent()?;
-    // Prefer the highest semantic `app-*` directory containing `<exe_name>` when Squirrel installed locally.
-    if let Ok(read_dir) = std::fs::read_dir(parent) {
-        let mut best: Option<(Vec<u64>, String, PathBuf)> = None;
-        for dir in read_dir.flatten() {
-            let dir_name = dir.file_name().to_string_lossy().into_owned();
-            if dir_name.to_ascii_lowercase().starts_with("app-") && dir.path().is_dir() {
-                let candidate = dir.path().join(&exe_name);
-                if candidate.is_file() {
-                    let ver = parse_squirrel_version(&dir_name);
-                    let is_newer = best.as_ref().is_none_or(|(prev_ver, prev_name, _)| {
-                        (&ver, dir_name.as_str()) > (prev_ver, prev_name.as_str())
-                    });
-                    if is_newer {
-                        best = Some((ver, dir_name, candidate));
-                    }
-                }
-            }
-        }
-        if let Some((_, _, found)) = best {
-            return Some(found);
-        }
-    }
-    Some(parent.join(exe_name))
-}
-
-fn find_flag_value<'a>(args: &'a str, flag_lower: &str) -> Option<&'a str> {
-    let lower = args.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    for (idx, _) in lower.match_indices(flag_lower) {
-        let before_ok = idx == 0 || bytes[idx - 1].is_ascii_whitespace();
-        let after_idx = idx + flag_lower.len();
-        let after_ok = match bytes.get(after_idx) {
-            None => true,
-            Some(&b) => b.is_ascii_whitespace() || b == b'=',
-        };
-        if before_ok && after_ok {
-            return Some(args[after_idx..].trim_start());
-        }
-    }
-    None
-}
-
-fn parse_squirrel_version(dir_name: &str) -> Vec<u64> {
-    dir_name
-        .get(4..)
-        .unwrap_or("")
-        .split('.')
-        .map(|seg| seg.parse::<u64>().unwrap_or(0))
-        .collect()
 }
 
 fn resolve_lnk(lnk_path: &Path) -> Option<ResolvedLink> {
@@ -440,80 +288,5 @@ impl Drop for ComApartmentGuard {
                 CoUninitialize();
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn filters_uninstall_and_help_shortcuts() {
-        assert!(is_noise_shortcut("Uninstall MyApp"));
-        assert!(is_noise_shortcut("卸载软件"));
-        assert!(is_noise_shortcut("App Documentation"));
-        assert!(!is_noise_shortcut("Visual Studio Code"));
-    }
-
-    #[test]
-    fn detects_distinct_pwas_profiles_and_script_wrappers() {
-        assert!(is_distinct_shortcut(
-            Path::new(r"C:\Program Files\Google\Chrome\Application\chrome_proxy.exe"),
-            ""
-        ));
-        assert!(is_distinct_shortcut(
-            Path::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-            r#"--profile-directory="Profile 2" --app-id=abc123"#
-        ));
-        assert!(is_distinct_shortcut(
-            Path::new(r"C:\Windows\System32\cmd.exe"),
-            "/k call vcvars64.bat"
-        ));
-        assert!(is_distinct_shortcut(
-            Path::new(r"C:\Program Files\Java\bin\javaw.exe"),
-            "-jar app.jar"
-        ));
-        // Plain browser or benign app flags are NOT distinct standalone instances.
-        assert!(!is_distinct_shortcut(
-            Path::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-            ""
-        ));
-        assert!(!is_distinct_shortcut(
-            Path::new(r"C:\Program Files\Microsoft VS Code\Code.exe"),
-            "--disable-gpu"
-        ));
-        assert!(!is_distinct_shortcut(
-            Path::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-            "--new-window"
-        ));
-    }
-
-    #[test]
-    fn extracts_squirrel_target_preferring_highest_semver_app_dir() {
-        let tmp = tempfile::tempdir().unwrap();
-        let update_exe = tmp.path().join("Update.exe");
-        std::fs::write(&update_exe, b"").unwrap();
-        let old_dir = tmp.path().join("app-1.0.9");
-        let new_dir = tmp.path().join("app-1.0.10");
-        std::fs::create_dir_all(&old_dir).unwrap();
-        std::fs::create_dir_all(&new_dir).unwrap();
-        std::fs::write(old_dir.join("Discord.exe"), b"").unwrap();
-        let expected = new_dir.join("Discord.exe");
-        std::fs::write(&expected, b"").unwrap();
-
-        let extracted =
-            extract_squirrel_target(&update_exe, r#"--processStart "Discord.exe""#).unwrap();
-        assert_eq!(extracted, expected);
-        // Must skip `--processStartArgs` and still locate `--processStart`.
-        let with_args = extract_squirrel_target(
-            &update_exe,
-            r#"--processStartArgs "--minimized" --processStart=Discord.exe"#,
-        )
-        .unwrap();
-        assert_eq!(with_args, expected);
-        assert!(extract_squirrel_target(&update_exe, r#"--processStartArgs "--foo""#).is_none());
-        // Must reject path traversal tokens.
-        assert!(extract_squirrel_target(&update_exe, r#"--processStart ..\..\evil.exe"#).is_none());
-        assert!(extract_squirrel_target(Path::new(r"C:\Apps\Code.exe"), "--foo").is_none());
     }
 }

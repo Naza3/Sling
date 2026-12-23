@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-23
+
 ### Added
 - **Context-Adaptive Update Progress Telemetry, Proxy Stall Diagnostics & One-Click Direct Retry (M6.14)**:
   - **Pure-Rust Transfer Telemetry & Sliding-Window Speed Meter (`sling-core::{update_transfer,update_speed}`)**: Added lock-free `TransferProgressTracker` (atomic `begin_downloading` + Release-Acquire `snapshot()`), 3-second sliding-window `SpeedMeter` (honestly dropping displayed speed to `0 KB/s` after `2 s` without bytes, resetting cleanly across fallback retries, escalating to an amber stall state at `6 s`, and gently surfacing slow transfers `< 30 KiB/s` after `8 s` without killing slow links), structured `UpdateTransferError` (including proxy gateway `502..=504` Direct Retry support and local `InstallLaunchFailed` isolation), and route-aware `NetworkRouteInfo`.

@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-23
+
 ### 新增
 - **更新进度实时遥测、代理停滞诊断与一键直连重试恢复（M6.14）**：
   - **纯 Rust 传输遥测与 3 秒滑动窗口速率引擎（`sling-core::{update_transfer,update_speed}`）**：新增无锁 `TransferProgressTracker`（原子 `begin_downloading` 与 Release-Acquire `snapshot()`）、3 秒滑动窗口 `SpeedMeter`（断流 `2 s` 速率诚实归零、回退重试自动重置窗口、`6 s` 触发琥珀停滞预警、持续 `< 30 KiB/s` 满 `8 s` 温和提示慢速而不误杀慢连接）、结构化 `UpdateTransferError`（支持代理网关 `502..=504` 一键直连重试并隔离本地安装器启动错误 `InstallLaunchFailed`）以及脱敏 `NetworkRouteInfo`。

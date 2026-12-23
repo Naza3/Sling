@@ -1,13 +1,24 @@
 mod download;
+mod download_io;
+mod proxy;
+mod typed_get;
 mod url;
 
 use std::ffi::c_void;
 use std::ptr;
+use std::sync::atomic::AtomicBool;
 
-use sling_core::{JsonHttpClient, SlingError, SlingResult};
+use sling_core::{
+    JsonHttpClient, NetworkRouteInfo, SlingError, SlingResult, UpdateProxyMode, UpdateTransferError,
+};
 
-pub use self::download::download_bytes_with_redirect_allowlist;
-use self::download::{open_winhttp_session, resolve_env_proxy};
+pub use self::download::{
+    DownloadTimeouts, StreamDownloadOptions, download_bytes_streaming,
+    download_bytes_streaming_with_cache, download_bytes_with_redirect_allowlist,
+};
+pub use self::proxy::inspect_windows_proxy_route;
+use self::proxy::{open_winhttp_session, resolve_env_proxy};
+use self::typed_get::get_json_typed;
 use self::url::{is_loopback_host, parse_http_url, validate_bearer_token};
 
 pub(super) const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;
@@ -22,7 +33,7 @@ pub(super) const WINHTTP_DISABLE_COOKIES: u32 = 0x0000_0001;
 pub(super) const WINHTTP_DISABLE_AUTHENTICATION: u32 = 0x0000_0002;
 pub(super) const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
 pub(super) const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
-const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ERROR_RESPONSE_BYTES: usize = 4_096;
 
 pub(super) type HInternet = *mut c_void;
@@ -179,7 +190,11 @@ impl WinHttpClient {
         timeout_ms: u32,
         explicit_proxy: Option<&str>,
     ) -> SlingResult<String> {
-        let session = open_winhttp_session(is_loopback_host(&parsed.host), explicit_proxy)?;
+        let session = open_winhttp_session(
+            is_loopback_host(&parsed.host),
+            UpdateProxyMode::Auto,
+            explicit_proxy,
+        )?;
 
         let timeout_i32 = timeout_ms.clamp(1_000, 180_000) as i32;
         // SAFETY: `session.0` is a valid open WinHTTP session handle.
@@ -398,6 +413,20 @@ impl JsonHttpClient for WinHttpClient {
         timeout_ms: u32,
     ) -> SlingResult<String> {
         self.send_request("GET", url, bearer_token, None, timeout_ms)
+    }
+
+    fn inspect_proxy_route(&self, https: bool, proxy_mode: UpdateProxyMode) -> NetworkRouteInfo {
+        inspect_windows_proxy_route(https, proxy_mode)
+    }
+
+    fn get_json_with_options(
+        &self,
+        url: &str,
+        timeout_ms: u32,
+        proxy_mode: UpdateProxyMode,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(String, NetworkRouteInfo), UpdateTransferError> {
+        get_json_typed(url, timeout_ms, proxy_mode, cancel)
     }
 }
 

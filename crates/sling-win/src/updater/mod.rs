@@ -9,21 +9,36 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sling_core::{
-    PackageManagerKind, SemVer, SlingError, SlingResult, StagedUpdate, UpdateInstaller,
-    detect_package_manager_for_exe, is_safe_apply_update_target, is_trusted_github_cdn_url,
-    is_trusted_release_asset_url, is_valid_sha256_hex, parse_sha256sums_for_asset,
-    release_asset_download_url, release_asset_filename, release_checksums_url,
+    NetworkRouteInfo, PackageManagerKind, SemVer, SlingError, SlingResult, StagedUpdate,
+    TransferProgressTracker, UpdateInstaller, UpdateProxyMode, UpdateTransferError,
+    UpdateTransferStage, detect_package_manager_for_exe, is_safe_apply_update_target,
+    is_trusted_github_cdn_url, is_trusted_release_asset_url, is_valid_sha256_hex,
+    parse_sha256sums_for_asset, release_asset_download_url, release_asset_filename,
+    release_checksums_url,
 };
 
 use self::apply::{APPLY_UPDATE_FLAG, current_process_creation_time_100ns};
 use self::sha256::sha256_hex;
 use self::zip_extract::{MAX_STAGED_EXE_BYTES, extract_sling_exe_from_zip, is_valid_host_pe};
-use crate::http::download_bytes_with_redirect_allowlist;
+use crate::http::{
+    DownloadTimeouts, StreamDownloadOptions, download_bytes_streaming_with_cache,
+    inspect_windows_proxy_route,
+};
 use crate::scoop::scoop_roots;
 
 const MAX_CHECKSUMS_BYTES: usize = 64 * 1024;
-const CHECKSUMS_TIMEOUT_MS: u32 = 15_000;
-const ASSET_DOWNLOAD_TIMEOUT_MS: u32 = 120_000;
+const CHECKSUMS_TIMEOUTS: DownloadTimeouts = DownloadTimeouts {
+    resolve_ms: 5_000,
+    connect_ms: 8_000,
+    send_ms: 8_000,
+    receive_ms: 12_000,
+};
+const ASSET_TIMEOUTS: DownloadTimeouts = DownloadTimeouts {
+    resolve_ms: 5_000,
+    connect_ms: 8_000,
+    send_ms: 10_000,
+    receive_ms: 20_000,
+};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -61,6 +76,10 @@ impl UpdateInstaller for WinUpdateInstaller {
         is_directory_writable(dir)
     }
 
+    fn inspect_proxy_route(&self, proxy_mode: UpdateProxyMode) -> NetworkRouteInfo {
+        inspect_windows_proxy_route(true, proxy_mode)
+    }
+
     fn find_staged_update(&self, version: &str, staging_dir: &Path) -> Option<StagedUpdate> {
         let ver = SemVer::parse(version)?;
         let norm_ver = ver.to_string();
@@ -96,55 +115,108 @@ impl UpdateInstaller for WinUpdateInstaller {
         portable_mode: bool,
         staging_dir: &Path,
     ) -> SlingResult<StagedUpdate> {
+        self.download_and_stage_with_progress(
+            version,
+            portable_mode,
+            staging_dir,
+            UpdateProxyMode::Auto,
+            None,
+        )
+        .map_err(|err| SlingError::Platform(format!("{err:?}")))
+    }
+
+    fn download_and_stage_with_progress(
+        &self,
+        version: &str,
+        portable_mode: bool,
+        staging_dir: &Path,
+        proxy_mode: UpdateProxyMode,
+        tracker: Option<&TransferProgressTracker>,
+    ) -> Result<StagedUpdate, UpdateTransferError> {
+        if tracker.is_some_and(TransferProgressTracker::is_cancelled) {
+            return Err(UpdateTransferError::Cancelled);
+        }
         let ver = SemVer::parse(version).ok_or_else(|| {
-            SlingError::Platform(format!("invalid target update version: {version}"))
+            UpdateTransferError::InvalidPayload(format!("invalid target update version: {version}"))
         })?;
         let norm_ver = ver.to_string();
         if let Some(existing) = self.find_staged_update(&norm_ver, staging_dir) {
             return Ok(existing);
         }
 
-        let asset_name = release_asset_filename(&norm_ver, portable_mode)
-            .ok_or_else(|| SlingError::Platform("failed to resolve release asset name".into()))?;
-        let asset_url = release_asset_download_url(&norm_ver, portable_mode)
-            .ok_or_else(|| SlingError::Platform("failed to resolve release asset URL".into()))?;
-        let sums_url = release_checksums_url(&norm_ver)
-            .ok_or_else(|| SlingError::Platform("failed to resolve SHA256SUMS URL".into()))?;
+        let asset_name = release_asset_filename(&norm_ver, portable_mode).ok_or_else(|| {
+            UpdateTransferError::InvalidPayload("failed to resolve release asset name".into())
+        })?;
+        let asset_url = release_asset_download_url(&norm_ver, portable_mode).ok_or_else(|| {
+            UpdateTransferError::InvalidPayload("failed to resolve release asset URL".into())
+        })?;
+        let sums_url = release_checksums_url(&norm_ver).ok_or_else(|| {
+            UpdateTransferError::InvalidPayload("failed to resolve SHA256SUMS URL".into())
+        })?;
 
         if !is_trusted_release_asset_url(&asset_url) || !is_trusted_release_asset_url(&sums_url) {
-            return Err(SlingError::Platform(
+            return Err(UpdateTransferError::InvalidPayload(
                 "release download URL failed allowlist validation".into(),
             ));
         }
 
-        let sums_bytes = download_bytes_with_redirect_allowlist(
+        if let Some(t) = tracker {
+            t.set_route(self.inspect_proxy_route(proxy_mode));
+            t.set_stage(UpdateTransferStage::FetchingChecksums);
+        }
+        let sums_opts = StreamDownloadOptions {
+            max_bytes: MAX_CHECKSUMS_BYTES,
+            timeouts: CHECKSUMS_TIMEOUTS,
+            proxy_mode,
+            tracker,
+            track_payload_progress: false,
+        };
+        let mut cached_env_proxy: Option<String> = None;
+        let sums_bytes = download_bytes_streaming_with_cache(
             &sums_url,
-            MAX_CHECKSUMS_BYTES,
-            CHECKSUMS_TIMEOUT_MS,
+            &sums_opts,
+            &mut cached_env_proxy,
             is_allowed_release_redirect,
         )?;
         let sums_text = String::from_utf8_lossy(&sums_bytes);
         let expected_zip_hash =
             parse_sha256sums_for_asset(&sums_text, &asset_name).ok_or_else(|| {
-                SlingError::Platform(format!(
+                UpdateTransferError::InvalidPayload(format!(
                     "SHA256SUMS.txt does not contain a valid digest for {asset_name}"
                 ))
             })?;
 
-        let zip_bytes = download_bytes_with_redirect_allowlist(
+        if let Some(t) = tracker {
+            t.set_stage(UpdateTransferStage::Connecting);
+        }
+        let asset_opts = StreamDownloadOptions {
+            max_bytes: MAX_STAGED_EXE_BYTES,
+            timeouts: ASSET_TIMEOUTS,
+            proxy_mode,
+            tracker,
+            track_payload_progress: true,
+        };
+        let zip_bytes = download_bytes_streaming_with_cache(
             &asset_url,
-            MAX_STAGED_EXE_BYTES,
-            ASSET_DOWNLOAD_TIMEOUT_MS,
+            &asset_opts,
+            &mut cached_env_proxy,
             is_allowed_release_redirect,
         )?;
-        let actual_zip_hash = sha256_hex(&zip_bytes)?;
+        if tracker.is_some_and(TransferProgressTracker::is_cancelled) {
+            return Err(UpdateTransferError::Cancelled);
+        }
+
+        if let Some(t) = tracker {
+            t.set_stage(UpdateTransferStage::Verifying);
+        }
+        let actual_zip_hash = sha256_hex(&zip_bytes)
+            .map_err(|e| UpdateTransferError::InvalidPayload(e.to_string()))?;
         if actual_zip_hash != expected_zip_hash {
-            return Err(SlingError::Platform(
-                "downloaded archive SHA-256 verification failed".into(),
-            ));
+            return Err(UpdateTransferError::ChecksumMismatch);
         }
 
         stage_verified_zip_bytes(&norm_ver, &zip_bytes, staging_dir)
+            .map_err(|e| UpdateTransferError::InvalidPayload(e.to_string()))
     }
 
     fn launch_apply_on_exit(&self, staged: &StagedUpdate) -> SlingResult<()> {

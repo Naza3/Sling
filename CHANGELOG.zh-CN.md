@@ -8,7 +8,11 @@
 
 ## [Unreleased]
 
-### 修复
+### 新增与修复
+- **带参/网页应用快捷方式隔离与零噪声 Windows `Uninstall` 兜底发现**：
+  - 将 `sling-win::shortcut_classify::is_distinct_shortcut` 升级为遵循 Windows `CommandLineToArgvW` 规则的引号/反斜杠命令行 Token 解析器，统一隔离带引号的浏览器 Web 应用 / PWA / 多配置标志（`--app`、`--app-id`、`-taskbar-tab`、`-profile`、`-P`、`-ssb`、隐私窗口等）与携带 `http(s)://` 网址的浏览器快捷方式为独立 `distinct_instance`（持久化至 SQLite `discovered_apps.distinct_instance`，`user_version = 6`），既不继承宿主浏览器的别名与离线分类（重置分类后亦然），也防止右键卸载误回退到宿主浏览器/运行时卸载器。
+  - 修复 `sling-engine::dedup::compare_candidates` 同源权重倒挂：无参数直启 `.exe` 始终优先于带参 `.lnk`，并移除异名 `aliases` 加分偏差，彻底防止副入口反杀主程序。
+  - 新增 `sling-win::uninstall_discovery` 六级零噪声 Windows `Uninstall` 注册表兜底发现器（覆盖 `HKLM`/`HKCU` 64/32 位视图，以规范化 `.exe` 哈希生成稳定 `uninstall::<hash>`，过滤系统组件/补丁、`DisplayIcon == UninstallString` 卸载桩含多层 `cmd /c` 包装与本地 8.3 短路径且绝不对 UNC/相对卸载命令做磁盘探测、UNC/相对 `DisplayIcon` 路径、安装与临时缓存目录及驱动/服务/运行库噪声，并在 `sling-engine::refresh` 经增量 `pe_cache` fail-closed 门控宿主架构兼容 + `WindowsGui` + 嵌入式图标，设为全来源最低去重权重），即使清空桌面图标仍能精准发现仅建桌面入口的已安装图形应用，并同步对齐右键卸载对环境变量、含逗号路径与 64 位 `HKLM` 视图的匹配。
 - **全屏启动台右侧检视栏被挤压修复**：在 `sling-ui::inspector` 拆分 `InspectorPresentation::{DockedPane, FloatingCard}` 两种容器模式，并将全屏启动台检视抽屉宽度（`296px`）与 `36%` 视口上限移至全屏横排直接子容器（同步更新 `compute_launchpad_columns`），根治原内层 `max_w(relative(0.38))` 在自适配浮卡容器内被二次折算导致右侧内容被挤压成左 38% 窄条、右侧大面积留白的问题，同时消除浮卡内双层边框并加固底部操作按钮的防溢出截断。
 
 ## [0.3.3] - 2026-12-23

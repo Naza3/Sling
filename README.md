@@ -68,7 +68,7 @@ Switch effortlessly between **Standard Detail**, distraction-free **Zen Compact*
     </td>
     <td width="50%" valign="top">
       <strong>Canonical Cross-Source Dedup</strong><br />
-      Unifies Start Menu (including MSI advertised shortcuts), Portable roots, Scoop, UWP/MSIX, and Registry <code>App Paths</code> under configurable policies while preserving PWAs, side-by-side channels, multi-version tools, pins, and launch history.
+      Unifies Start Menu (including MSI advertised shortcuts), Portable roots, Scoop, UWP/MSIX, and Windows Registry under configurable policies while preserving PWAs, side-by-side channels, multi-version tools, pins, and launch history.
     </td>
   </tr>
   <tr>
@@ -144,7 +144,7 @@ Switch effortlessly between **Standard Detail**, distraction-free **Zen Compact*
 | **Start Menu** | Win32 `IShellLinkW` + lazy `msi.dll` | Resolves MSI advertised shortcut targets while preserving native `.lnk` launch &amp; icons |
 | **UWP / MSIX** | `shell:AppsFolder` (`IShellItem`) | Strict MSIX AUMID validation for Microsoft Store &amp; packaged apps |
 | **Scoop** | `apps/` &amp; `shims/` + `manifest.json` | User and global installations with junction-safe deduplication |
-| **Registry `App Paths`** | `HKLM` / `HKCU` App Paths | Classic Win32 tools with iconless CLI companion filtering |
+| **Registry (`App Paths` &amp; `Uninstall`)** | `HKLM` / `HKCU` App Paths + GUI `Uninstall` fallback | Classic Win32 tools &amp; desktop-only GUI apps with strict PE / CLI / cache noise filtering |
 | **Built-in Providers** | `ResultProvider` trait &amp; Everything IPC | Calculator, customizable web prefixes, direct URLs, Everything file search (`f `), system commands |
 
 Storage layout (`<exe_dir>/data/` when a `portable` file or `data/` folder exists beside `sling.exe`; otherwise `%LOCALAPPDATA%\Sling\`):

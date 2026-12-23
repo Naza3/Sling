@@ -144,7 +144,7 @@
 | **开始菜单** | Win32 `IShellLinkW` + 延迟加载 `msi.dll` | 自动解析 MSI 广告快捷方式真目标，同时保留原生 `.lnk` 启动与图标 |
 | **UWP / MSIX** | `shell:AppsFolder`（`IShellItem`） | 严格校验 MSIX AUMID，完整收录微软商店与现代打包应用 |
 | **Scoop** | `apps/` &amp; `shims/` + `manifest.json` | 兼容用户级与全局安装，自动穿透联接点去重 |
-| **注册表 `App Paths`** | `HKLM` / `HKCU` App Paths | 收录传统 Win32 注册工具并过滤无图标命令行伴生程序 |
+| **注册表（`App Paths` &amp; `Uninstall`）** | `HKLM` / `HKCU` App Paths + GUI 卸载表兜底 | 覆盖传统 Win32 与仅建桌面入口的图形软件，严滤无图标命令行与系统噪声 |
 | **内置扩展与检索** | `ResultProvider` &amp; Everything IPC | 计算器、自定义网页前缀、网址直达、免 DLL Everything 文件搜索（`f `）与系统命令 |
 
 存储目录（在 `sling.exe` 同级存在 `portable` 文件或 `data/` 目录时使用 `<exe_dir>/data/`；否则默认 `%LOCALAPPDATA%\Sling\`）：

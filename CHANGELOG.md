@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
+### Added & Fixed
+- **Parameterized Web App / Profile Shortcut Isolation & Zero-Noise Windows `Uninstall` Fallback**:
+  - Upgraded `sling-win::shortcut_classify::is_distinct_shortcut` to Windows `CommandLineToArgvW`-compliant quote/backslash tokenization, isolating quoted browser Web App / Taskbar Tab / PWA / profile flags (`--app`, `--app-id`, `-taskbar-tab`, `-profile`, `-P`, `-ssb`, private-window flags) and URL-bearing browser shortcuts as standalone `distinct_instance` entries (persisted in SQLite `discovered_apps.distinct_instance`, `user_version = 6`) without inheriting host-browser aliases, offline catalog categories (even across category resets), or host-browser right-click Uninstall fallbacks.
+  - Hardened `sling-engine::dedup::compare_candidates` so direct no-arg `.exe` launchers always outrank parameterized `.lnk` shortcuts within the same source tier, and removed the mismatched-alias richness bonus so secondary shortcuts never hijack primary executables.
+  - Added `sling-win::uninstall_discovery` (6-stage zero-noise `HKLM`/`HKCU` `Uninstall` registry fallback keyed by canonical executable hash `uninstall::<hash>`, filtering system components/patches, self-uninstaller `DisplayIcon == UninstallString` stubs including `cmd /c` wrappers and local 8.3 paths without probing UNC/relative commands, UNC/relative `DisplayIcon` paths, installer/temp caches, driver/service/runtime noise, and failing closed in `sling-engine::refresh` unless cached PE headers verify host-compatible `WindowsGui` + embedded icon) at lowest dedup priority, keeping installed desktop-only GUI apps discoverable even with an empty Desktop and aligning right-click Uninstall lookup with `%ENV%` / comma-containing paths and 64-bit `HKLM` views.
 - **Fullscreen Launchpad Right Inspector Layout**: Split `InspectorPresentation::{DockedPane, FloatingCard}` in `sling-ui::inspector` and moved the Fullscreen Launchpad drawer width (`296px`) and responsive `36%` viewport cap onto the direct screen-row container (`launchpad_view/mod.rs` & `compute_launchpad_columns`), fixing the Taffy percentage `max_w(relative(0.38))` self-squish that crushed Fullscreen Inspector content into the left 38% strip of its floating card while eliminating duplicate inner borders and hardening Inspector action buttons against overflow.
 
 ## [0.3.3] - 2026-12-23

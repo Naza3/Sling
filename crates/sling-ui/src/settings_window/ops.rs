@@ -96,6 +96,15 @@ impl SlingSettingsWindow {
         }
     }
 
+    pub(super) fn open_welcome_guide(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let launcher_win = self.launcher_window;
+        let _ = launcher_win.update(cx, |_, lwin, cx| {
+            self.launcher.update(cx, |l, cx| {
+                l.open_welcome(lwin, cx);
+            });
+        });
+    }
+
     pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finalize_on_close(window, cx);
         window.remove_window();
@@ -112,12 +121,13 @@ impl SlingSettingsWindow {
         self.cancel_hotkey_recording(cx);
 
         let bounds = self.read_current_bounds(window, cx);
+        let closing_handle = window.window_handle();
         let launcher_win = self.launcher_window;
         self.launcher.update(cx, |l, cx| {
             if let Some(b) = bounds {
                 l.save_settings_window_bounds(b, cx);
             }
-            l.on_settings_window_closed(launcher_win, cx);
+            l.on_settings_window_closed(closing_handle, launcher_win, cx);
         });
     }
 
@@ -231,16 +241,18 @@ impl SlingSettingsWindow {
     pub(super) fn handle_external_drop(
         &mut self,
         paths: &ExternalPaths,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let dropped = paths.clone();
         let launcher_win = self.launcher_window;
         let _ = launcher_win.update(cx, |_, lwin, cx| {
             self.launcher.update(cx, |l, cx| {
-                l.handle_external_drop(&dropped, lwin, cx);
+                l.handle_external_drop_with_focus(&dropped, false, lwin, cx);
+                l.focus_settings_window(cx);
             });
         });
+        window.activate_window();
         cx.notify();
     }
 

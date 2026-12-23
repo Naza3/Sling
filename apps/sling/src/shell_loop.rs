@@ -49,7 +49,7 @@ pub(crate) fn coalesce_pre_ready_commands(
                     want_show = true;
                 }
             }
-            ShellCommand::ToggleGrid | ShellCommand::OpenSettings => {
+            ShellCommand::ToggleGrid | ShellCommand::OpenSettings | ShellCommand::OpenWelcome => {
                 has_explicit_reveal = true;
                 out.push(cmd);
             }
@@ -91,12 +91,12 @@ pub(crate) async fn run_shell_command_loop(
             ShellCommand::ToggleWindow => {
                 if let Some(hwnd) = native {
                     if hwnd.is_visible() {
-                        let settings_open = weak_view
-                            .read_with(cx, |view, _| view.is_settings_open())
+                        let aux_open = weak_view
+                            .read_with(cx, |view, _| {
+                                view.is_settings_open() || view.is_welcome_open()
+                            })
                             .unwrap_or(false);
-                        if engine.config().residency_mode == ResidencyMode::OnDemand
-                            && !settings_open
-                        {
+                        if engine.config().residency_mode == ResidencyMode::OnDemand && !aux_open {
                             let eng = Arc::clone(&engine);
                             cx.background_executor()
                                 .spawn(async move {
@@ -165,6 +165,16 @@ pub(crate) async fn run_shell_command_loop(
                     if let Some(view) = weak_view.upgrade() {
                         view.update(cx, |launcher, cx| {
                             launcher.open_settings(window, cx);
+                        });
+                    }
+                });
+            }
+            ShellCommand::OpenWelcome => {
+                idle_trim.cancel();
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    if let Some(view) = weak_view.upgrade() {
+                        view.update(cx, |launcher, cx| {
+                            launcher.open_welcome(window, cx);
                         });
                     }
                 });
@@ -295,6 +305,18 @@ mod tests {
                 true
             ),
             vec![ShellCommand::Rescan]
+        );
+        assert_eq!(
+            coalesce_pre_ready_commands(
+                vec![
+                    ShellCommand::ToggleWindow,
+                    ShellCommand::ShowWindow,
+                    ShellCommand::OpenWelcome,
+                    ShellCommand::Rescan
+                ],
+                true
+            ),
+            vec![ShellCommand::OpenWelcome, ShellCommand::Rescan]
         );
         assert_eq!(
             coalesce_pre_ready_commands(

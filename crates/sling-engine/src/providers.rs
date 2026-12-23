@@ -5,6 +5,7 @@ use sling_search::eval_quick_calc;
 
 pub const CMD_RESCAN_ID: &str = "cmd::rescan";
 pub const CMD_SETTINGS_ID: &str = "cmd::settings";
+pub const CMD_WELCOME_ID: &str = "cmd::welcome";
 pub const CMD_GRID_ID: &str = "cmd::toggle-grid";
 pub const CMD_LOCK_ID: &str = "cmd::lock";
 pub const CMD_SLEEP_ID: &str = "cmd::sleep";
@@ -115,6 +116,27 @@ impl SystemCommandProvider {
                     "sz",
                     "设置",
                     "配置",
+                ],
+            ),
+            cmd_entry(
+                CMD_WELCOME_ID,
+                "Welcome Guide (欢迎向导)",
+                "Sling Onboarding · 快速配置主题材质、启动形态、全局热键与便携目录",
+                "重新打开 Sling 欢迎引导页，交互式预览并配置核心偏好。",
+                "sling://ui/welcome",
+                &[
+                    "welcome",
+                    "guide",
+                    "onboarding",
+                    "wizard",
+                    "huanying",
+                    "hy",
+                    "xiangdao",
+                    "xd",
+                    "yindao",
+                    "欢迎",
+                    "向导",
+                    "引导",
                 ],
             ),
             cmd_entry(

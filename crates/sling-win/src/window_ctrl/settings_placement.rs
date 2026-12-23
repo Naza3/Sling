@@ -267,6 +267,63 @@ pub(super) fn capture_settings_window_bounds(hwnd: HWND) -> Option<SettingsWindo
     }
 }
 
+/// Positions a fixed-size studio dialog (e.g. Welcome Guide) centered on the cursor monitor's
+/// work area with per-monitor DPI + live frame inset compensation and reveals it as a normal
+/// non-topmost window.
+pub(super) fn position_and_show_centered_window(hwnd: HWND, logical_w: f32, logical_h: f32) {
+    let Some((hmon, info)) = placement::query_cursor_monitor_info(hwnd) else {
+        // SAFETY: Fallback reveal on valid HWND.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+            let _ = SetForegroundWindow(hwnd);
+        }
+        return;
+    };
+    let work = info.rcWork;
+    let work_w = (work.right - work.left).max(320);
+    let work_h = (work.bottom - work.top).max(240);
+    let dpi = placement::query_monitor_dpi(hmon, hwnd);
+    let (fw, fh) = placement::live_frame_insets(hwnd);
+    let (raw_w, raw_h) = placement::compute_physical_outer_size(logical_w, logical_h, dpi, fw, fh);
+    let w = raw_w.min(work_w);
+    let h = raw_h.min(work_h);
+    let x = work.left + ((work_w - w).max(0)) / 2;
+    let y = work.top + ((work_h - h).max(0)) / 2;
+
+    // SAFETY: Standard Win32 placement & reveal on valid HWND.
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        let post_dpi = placement::query_monitor_dpi(hmon, hwnd);
+        let (post_fw, post_fh) = placement::live_frame_insets(hwnd);
+        let (pw, ph) = placement::compute_physical_outer_size(
+            logical_w, logical_h, post_dpi, post_fw, post_fh,
+        );
+        let fw_clamped = pw.min(work_w);
+        let fh_clamped = ph.min(work_h);
+        let fx = work.left + ((work_w - fw_clamped).max(0)) / 2;
+        let fy = work.top + ((work_h - fh_clamped).max(0)) / 2;
+        let mut actual = RECT::default();
+        if GetWindowRect(hwnd, &mut actual).is_ok()
+            && (actual.left != fx
+                || actual.top != fy
+                || (actual.right - actual.left) != fw_clamped
+                || (actual.bottom - actual.top) != fh_clamped)
+        {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                fx,
+                fy,
+                fw_clamped,
+                fh_clamped,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+    }
+    let _ = focus::focus_visible_window(hwnd);
+}
+
 /// Brings an already-open Settings window to the foreground, restoring it only if minimized.
 pub(super) fn restore_and_focus_settings_window(hwnd: HWND) {
     // SAFETY: Standard Win32 restore & foreground activation on valid HWND.

@@ -7,6 +7,8 @@ icon_assets!(
     [
         Archive,
         ArrowDown,
+        ArrowLeft,
+        ArrowRight,
         ArrowUp,
         Calculator,
         Check,

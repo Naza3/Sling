@@ -249,6 +249,53 @@ pub(super) fn render_general_section(
                         .child(t.app_language_hint),
                 ),
         )
+        // 5. Welcome Studio Quick Re-entry
+        .child(
+            h_flex()
+                .p(s(12.0))
+                .rounded(s(10.0))
+                .bg(p.card_bg)
+                .border_1()
+                .border_color(p.card_border)
+                .items_center()
+                .justify_between()
+                .gap(s(10.0))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(s(2.0))
+                        .child(section_heading(t.welcome_title, p))
+                        .child(
+                            div()
+                                .text_size(s(10.0))
+                                .text_color(p.text_muted)
+                                .child(t.welcome_hero_subtitle),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("settings-reopen-welcome-general")
+                        .test_support()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .px(s(11.0))
+                        .py(s(5.5))
+                        .rounded(s(7.0))
+                        .bg(p.accent_soft)
+                        .border_1()
+                        .border_color(p.accent_border)
+                        .cursor_pointer()
+                        .text_size(s(10.5))
+                        .font_medium()
+                        .text_color(p.accent_text)
+                        .hover(move |st| st.bg(hover_bg))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_welcome_guide(window, cx);
+                        }))
+                        .child(t.settings_reopen_welcome),
+                ),
+        )
 }
 
 fn residency_dom_id(mode: ResidencyMode) -> &'static str {

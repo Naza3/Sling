@@ -152,6 +152,16 @@ pub(super) fn render_about_section(
                             cx.listener(|this, _, _, cx| {
                                 this.copy_diagnostics_summary(cx);
                             }),
+                        ))
+                        .child(diag_action_btn(
+                            "settings-reopen-welcome-about",
+                            IconName::Rocket,
+                            t.settings_reopen_welcome,
+                            false,
+                            p,
+                            cx.listener(|this, _, window, cx| {
+                                this.open_welcome_guide(window, cx);
+                            }),
                         )),
                 ),
         )

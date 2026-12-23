@@ -6,7 +6,7 @@ use gpui_kit::{
     component::{Theme, ThemeMode, input::InputState},
 };
 use sling_core::{LaunchSpec, ResidencyMode, SourceKind, ThemePreference, UiLanguage};
-use sling_engine::{CMD_GRID_ID, CMD_RESCAN_ID, CMD_SETTINGS_ID, eval_quick_calc};
+use sling_engine::{CMD_GRID_ID, CMD_RESCAN_ID, CMD_SETTINGS_ID, CMD_WELCOME_ID, eval_quick_calc};
 
 use super::SlingLauncher;
 use crate::{
@@ -76,6 +76,10 @@ impl SlingLauncher {
             }
             CMD_SETTINGS_ID => {
                 self.open_settings(window, cx);
+                return;
+            }
+            CMD_WELCOME_ID => {
+                self.open_welcome(window, cx);
                 return;
             }
             _ => {}

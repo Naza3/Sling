@@ -1,7 +1,7 @@
 use sling_core::{UiLanguage, UninstallKind, UninstallOutcome};
 use sling_engine::{
     CMD_EMPTY_RECYCLE_ID, CMD_GRID_ID, CMD_LOCK_ID, CMD_RESCAN_ID, CMD_RESTART_EXPLORER_ID,
-    CMD_SETTINGS_ID, CMD_SLEEP_ID,
+    CMD_SETTINGS_ID, CMD_SLEEP_ID, CMD_WELCOME_ID,
 };
 
 /// Formats a structured [`UninstallOutcome`] into the active UI language without leaking
@@ -124,6 +124,18 @@ pub fn localized_command_meta(
             "Opens the built-in Sling preferences dialog.",
             "System Commands",
         )),
+        (CMD_WELCOME_ID, UiLanguage::ZhCn) => Some((
+            "Welcome Guide (欢迎向导)",
+            "Sling Onboarding · 快速配置主题材质、启动形态、全局热键与便携目录",
+            "重新打开 Sling 欢迎引导页，交互式预览并配置核心偏好。",
+            "系统命令",
+        )),
+        (CMD_WELCOME_ID, UiLanguage::EnUs) => Some((
+            "Welcome Guide",
+            "Sling Onboarding · Configure theme, launch mode, global hotkey & portable folders",
+            "Reopens the interactive Sling welcome guide to review or customize core preferences.",
+            "System Commands",
+        )),
         (CMD_RESCAN_ID, UiLanguage::ZhCn) => Some((
             "Rescan Applications & Portable Roots (重建索引)",
             "Sling Index · 增量刷新开始菜单 / UWP / Scoop 与全部便携目录",
@@ -178,6 +190,7 @@ mod tests {
             CMD_EMPTY_RECYCLE_ID,
             CMD_GRID_ID,
             CMD_SETTINGS_ID,
+            CMD_WELCOME_ID,
             CMD_RESCAN_ID,
         ] {
             let (name, sub, desc, cat) =

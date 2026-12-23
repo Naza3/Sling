@@ -25,6 +25,7 @@ const MENU_RESCAN: usize = 1003;
 const MENU_SETTINGS: usize = 1004;
 const MENU_AUTOSTART: usize = 1005;
 const MENU_QUIT: usize = 1006;
+const MENU_WELCOME: usize = 1007;
 
 pub(super) fn menu_command_from_id(cmd_id: usize) -> Option<ShellCommand> {
     match cmd_id {
@@ -32,6 +33,7 @@ pub(super) fn menu_command_from_id(cmd_id: usize) -> Option<ShellCommand> {
         MENU_GRID => Some(ShellCommand::ToggleGrid),
         MENU_RESCAN => Some(ShellCommand::Rescan),
         MENU_SETTINGS => Some(ShellCommand::OpenSettings),
+        MENU_WELCOME => Some(ShellCommand::OpenWelcome),
         MENU_AUTOSTART => Some(ShellCommand::ToggleAutostart),
         MENU_QUIT => Some(ShellCommand::Quit),
         _ => None,
@@ -94,12 +96,13 @@ pub(super) unsafe fn remove_tray_icon(hwnd: HWND) {
 }
 
 pub(super) unsafe fn show_tray_menu(hwnd: HWND, lang: UiLanguage) {
-    let (m_toggle, m_grid, m_rescan, m_settings, m_autostart, m_quit) = match lang {
+    let (m_toggle, m_grid, m_rescan, m_settings, m_welcome, m_autostart, m_quit) = match lang {
         UiLanguage::ZhCn => (
             "显示 / 隐藏 Sling",
             "便携分类网格 (Ctrl+G)",
             "重新扫描目录",
             "设置 (Ctrl+,)",
+            "欢迎向导",
             "开机自动启动",
             "退出 Sling",
         ),
@@ -108,6 +111,7 @@ pub(super) unsafe fn show_tray_menu(hwnd: HWND, lang: UiLanguage) {
             "Portable Category Grid (Ctrl+G)",
             "Rescan Directories",
             "Settings (Ctrl+,)",
+            "Welcome Guide",
             "Launch at Startup",
             "Quit Sling",
         ),
@@ -126,6 +130,7 @@ pub(super) unsafe fn show_tray_menu(hwnd: HWND, lang: UiLanguage) {
         let _ = AppendMenuW(menu, MF_STRING, MENU_GRID, &HSTRING::from(m_grid));
         let _ = AppendMenuW(menu, MF_STRING, MENU_RESCAN, &HSTRING::from(m_rescan));
         let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, &HSTRING::from(m_settings));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_WELCOME, &HSTRING::from(m_welcome));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(
             menu,

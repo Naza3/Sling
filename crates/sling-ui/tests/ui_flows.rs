@@ -2980,9 +2980,12 @@ fn virtual_list_only_requests_icons_for_visible_rows_and_skips_offscreen_items(
         "virtual list should request lazy icons strictly for the visible viewport (< 25), got {count}"
     );
 
-    // Keyboard wrap to bottom (ArrowUp from index 0) must scroll virtual list to offscreen tail
-    // and request lazy icons for the newly visible rows; ArrowDown wraps cleanly back to top.
+    // Switch to the Portable filter tab so `app-059` is deterministically the tail item
+    // independent of the built-in system command count, then wrap to bottom (ArrowUp from index 0)
+    // and back to top (ArrowDown).
     cx.update_window(handle, |_, window, cx| {
+        window.press("tab", cx);
+        window.render_frame(cx);
         window.press("up", cx);
         window.render_frame(cx);
         assert!(
@@ -4588,5 +4591,542 @@ fn m611_standalone_settings_window_bounds_persistence_single_instance_and_22px_l
         cx.read(|cx| launcher.read(cx).query(cx)),
         "",
         "OnDemand restore must run prepare_for_show to clear stale query before revealing Launcher"
+    );
+}
+
+fn welcome_window_handle(
+    cx: &mut TestAppContext,
+    launcher: &gpui_kit::Entity<SlingLauncher>,
+) -> gpui_kit::AnyWindowHandle {
+    cx.read(|cx| {
+        launcher
+            .read(cx)
+            .welcome_window_handle()
+            .expect("standalone Welcome Studio window must be open")
+    })
+}
+
+#[gpui_kit::test]
+fn compact_mode_clears_search_placeholder_and_restores_in_standard_and_fullscreen(
+    cx: &mut TestAppContext,
+) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        executor as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "zh-CN".to_string(),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            !launcher.read(cx).search_input_placeholder().is_empty(),
+            "Standard mode must display localized search placeholder"
+        );
+
+        // Switching to Compact mode clears placeholder completely.
+        launcher.update(cx, |l, cx| {
+            l.set_layout_mode(sling_core::LauncherLayoutMode::Compact, window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            launcher.read(cx).search_input_placeholder(),
+            "",
+            "Compact mode must remove the search input placeholder"
+        );
+
+        // Switching UI language while in Compact must keep placeholder empty.
+        launcher.update(cx, |l, cx| {
+            l.set_language_preference(sling_core::LanguagePreference::EnUs, window, cx);
+        });
+        assert_eq!(
+            launcher.read(cx).search_input_placeholder(),
+            "",
+            "Changing language in Compact mode must keep placeholder blank"
+        );
+
+        // F11 into Fullscreen Launchpad restores localized placeholder, and F11 back clears it.
+        window.press("f11", cx);
+        window.render_frame(cx);
+        assert!(launcher.read(cx).is_fullscreen());
+        assert!(
+            !launcher.read(cx).search_input_placeholder().is_empty(),
+            "Fullscreen Launchpad must show localized search placeholder"
+        );
+        window.press("f11", cx);
+        window.render_frame(cx);
+        assert!(!launcher.read(cx).is_fullscreen());
+        assert_eq!(
+            launcher.read(cx).search_input_placeholder(),
+            "",
+            "Exiting F11 back to Compact mode must clear search placeholder again"
+        );
+
+        // Switching back to Standard restores placeholder.
+        launcher.update(cx, |l, cx| {
+            l.set_layout_mode(sling_core::LauncherLayoutMode::Standard, window, cx);
+        });
+        assert!(
+            !launcher.read(cx).search_input_placeholder().is_empty(),
+            "Returning to Standard mode must restore search placeholder"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn m612_welcome_studio_5_step_flow_skip_reopen_and_live_sync(cx: &mut TestAppContext) {
+    let (tmp, engine) = setup_engine();
+    let portable_dir = tmp.path().join("MyPortableTools");
+    std::fs::create_dir_all(&portable_dir).unwrap();
+    let executor = Arc::new(RecordingExecutor::default());
+
+    let hide_count = Arc::new(AtomicUsize::new(0));
+    let hide_w = Arc::clone(&hide_count);
+    let focus_welcome_count = Arc::new(AtomicUsize::new(0));
+    let focus_w = Arc::clone(&focus_welcome_count);
+    let welcome_backdrop_count = Arc::new(AtomicUsize::new(0));
+    let backdrop_w = Arc::clone(&welcome_backdrop_count);
+    let welcome_closed_count = Arc::new(AtomicUsize::new(0));
+    let closed_w = Arc::clone(&welcome_closed_count);
+    let reveal_launcher_count = Arc::new(AtomicUsize::new(0));
+    let reveal_w = Arc::clone(&reveal_launcher_count);
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        executor as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "zh-CN".to_string(),
+            on_hide: Arc::new(move || {
+                hide_w.fetch_add(1, Ordering::SeqCst);
+            }),
+            on_welcome_window_focus: Some(Arc::new(move || {
+                focus_w.fetch_add(1, Ordering::SeqCst);
+            })),
+            on_welcome_window_backdrop: Some(Arc::new(move |_, _| {
+                backdrop_w.fetch_add(1, Ordering::SeqCst);
+                true
+            })),
+            on_welcome_window_closed: Some(Arc::new(move || {
+                closed_w.fetch_add(1, Ordering::SeqCst);
+            })),
+            on_reveal_launcher: Some(Arc::new(move || {
+                reveal_w.fetch_add(1, Ordering::SeqCst);
+            })),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    // 1. Open Welcome Studio (auto-hides Launcher); second call reuses single-instance window.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.open_welcome(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(hide_count.load(Ordering::SeqCst), 1);
+    let wwin_handle = welcome_window_handle(cx, &launcher);
+
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.open_welcome(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(welcome_window_handle(cx, &launcher), wwin_handle);
+    assert_eq!(focus_welcome_count.load(Ordering::SeqCst), 1);
+
+    // 2. Walk through all 5 steps verifying live sync & non-clipping layout at 800x540.
+    let portable_str = portable_dir.display().to_string();
+    cx.update_window(wwin_handle, |_, wwin, cx| {
+        wwin.render_frame(cx);
+        let root = wwin.find("welcome-window-root").bounds();
+        let footer = wwin.find("welcome-footer-dock").bounds();
+        assert!(
+            footer.bottom() <= root.bottom() + px(1.0),
+            "Welcome footer must fit cleanly inside 800x540 root: footer={footer:?}, root={root:?}"
+        );
+        assert!(wwin.try_find("welcome-step-welcome").is_some());
+
+        // Step 1: toggle language to English and back via quick toggle, then advance via Next.
+        wwin.click("welcome-lang-en", cx);
+        wwin.render_frame(cx);
+        assert_eq!(
+            launcher.read(cx).resolved_language(),
+            sling_core::UiLanguage::EnUs
+        );
+        wwin.click("welcome-quick-lang", cx);
+        wwin.render_frame(cx);
+        assert_eq!(
+            launcher.read(cx).resolved_language(),
+            sling_core::UiLanguage::ZhCn
+        );
+        wwin.click("welcome-next-btn", cx);
+        wwin.render_frame(cx);
+
+        // Step 2: switch to Light theme + Mica backdrop -> live sync on Launcher & Welcome.
+        assert!(wwin.try_find("welcome-step-appearance").is_some());
+        wwin.click("welcome-theme-light", cx);
+        wwin.click("welcome-mat-mica", cx);
+        wwin.render_frame(cx);
+        wwin.press("right", cx);
+        wwin.render_frame(cx);
+
+        // Step 3: choose Compact layout & Silent residency -> clears Compact search placeholder!
+        assert!(wwin.try_find("welcome-step-layout").is_some());
+        wwin.click("welcome-layout-compact", cx);
+        wwin.click("welcome-residency-silent", cx);
+        wwin.render_frame(cx);
+        wwin.click("welcome-next-btn", cx);
+        wwin.render_frame(cx);
+
+        // Step 4: add a real portable root + switch dedup policy -> advance to Ready.
+        assert!(wwin.try_find("welcome-step-sources").is_some());
+        wwin.click("welcome-root-path-input", cx);
+        wwin.input(&portable_str, cx);
+        wwin.click("welcome-add-root-btn", cx);
+        wwin.click("welcome-dedup-installed", cx);
+        wwin.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(engine.config().theme, sling_core::ThemePreference::Light);
+    assert_eq!(engine.config().backdrop, sling_core::BackdropStyle::Mica);
+    assert_eq!(
+        engine.config().layout_mode,
+        sling_core::LauncherLayoutMode::Compact
+    );
+    assert_eq!(
+        engine.config().residency_mode,
+        sling_core::ResidencyMode::BackgroundSilent
+    );
+    assert_eq!(
+        engine.config().deduplication_policy,
+        sling_core::DeduplicationPolicy::InstalledFirst
+    );
+    assert_eq!(engine.config().portable_roots.len(), 1);
+    assert_eq!(
+        cx.read(|cx| launcher.read(cx).search_input_placeholder().to_string()),
+        ""
+    );
+    assert!(welcome_backdrop_count.load(Ordering::SeqCst) >= 1);
+
+    // Step 5: finish Welcome Studio -> persists onboarding_completed=true & reveals Launcher!
+    cx.update_window(wwin_handle, |_, wwin, cx| {
+        wwin.render_frame(cx);
+        assert!(wwin.try_find(("welcome-root-row", 0usize)).is_some());
+        wwin.click("welcome-next-btn", cx);
+        wwin.render_frame(cx);
+        assert!(wwin.try_find("welcome-step-ready").is_some());
+        wwin.click("welcome-finish-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert!(!cx.read(|cx| launcher.read(cx).is_welcome_open()));
+    assert_eq!(welcome_closed_count.load(Ordering::SeqCst), 1);
+    assert_eq!(reveal_launcher_count.load(Ordering::SeqCst), 1);
+    let saved = sling_core::SlingConfig::load_or_default(&engine.paths().config_file).unwrap();
+    assert!(
+        saved.onboarding_completed,
+        "completing Welcome Studio must persist onboarding_completed = true"
+    );
+
+    // 3. Reopen manually from Settings ("Reopen Welcome Guide"), then skip immediately via Esc.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-,", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let swin = settings_window_handle(cx, &launcher);
+    cx.update_window(swin, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.scroll(
+            "settings-general-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-800.0))),
+            cx,
+        );
+        swin.render_frame(cx);
+        swin.click("settings-reopen-welcome-general", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| launcher.read(cx).is_settings_open()));
+    let wwin2 = welcome_window_handle(cx, &launcher);
+    cx.update_window(wwin2, |_, wwin, cx| {
+        wwin.render_frame(cx);
+        wwin.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| launcher.read(cx).is_welcome_open()));
+
+    // 4. Reopen via built-in Launcher command (`welcome`), jump to Step 5 dot, open full Settings.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.prepare_for_show(window, cx));
+        window.input("welcome", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let wwin3 = welcome_window_handle(cx, &launcher);
+    cx.update_window(wwin3, |_, wwin, cx| {
+        wwin.render_frame(cx);
+        wwin.click("welcome-step-dot-4", cx);
+        wwin.render_frame(cx);
+        assert!(wwin.try_find("welcome-step-ready").is_some());
+        wwin.click("welcome-open-full-settings", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| launcher.read(cx).is_welcome_open()));
+    assert!(
+        cx.read(|cx| launcher.read(cx).is_settings_open()),
+        "clicking 'Open Full Settings' on Step 5 must transition directly into Settings"
+    );
+}
+
+#[gpui_kit::test]
+fn m612_welcome_studio_22px_scroll_hotkey_input_blur_ondemand_and_handoff(cx: &mut TestAppContext) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let hotkey_suspended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hk_w = Arc::clone(&hotkey_suspended);
+    let reveal_launcher_count = Arc::new(AtomicUsize::new(0));
+    let reveal_w = Arc::clone(&reveal_launcher_count);
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        executor as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "zh-CN".to_string(),
+            on_hotkey_suspend: Arc::new(move |suspended| {
+                hk_w.store(suspended, Ordering::SeqCst);
+            }),
+            on_reveal_launcher: Some(Arc::new(move || {
+                reveal_w.fetch_add(1, Ordering::SeqCst);
+            })),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    // 1. Set 22px font size before opening Welcome Studio -> initial viewport must scale up
+    //    above 800x540, and even when forced to compact 800x540 all 5 steps stay horizontally
+    //    unclipped with a scrollable stage & intact footer dock.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| {
+            l.set_font_size_px(22, window, cx);
+            l.open_welcome(window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let wwin_handle = welcome_window_handle(cx, &launcher);
+
+    cx.update_window(wwin_handle, |_, wwin, cx| {
+        wwin.render_frame(cx);
+        let scaled_vp = wwin.viewport_size();
+        assert!(
+            f32::from(scaled_vp.width) > 850.0 && f32::from(scaled_vp.height) > 580.0,
+            "Welcome Studio at 22px font must open scaled up above 800x540: {scaled_vp:?}"
+        );
+
+        // Stress-test compact 800x540 bounds at 22px across all 5 steps.
+        wwin.resize(size(px(800.0), px(540.0)));
+        wwin.render_frame(cx);
+        let root = wwin.find("welcome-window-root").bounds();
+        assert!(wwin.try_find("welcome-stage-scroll").is_some());
+
+        let assert_chrome = |w: &gpui_kit::Window, step_name: &str| {
+            let top = w.find("welcome-top-bar").bounds();
+            let footer = w.find("welcome-footer-dock").bounds();
+            assert!(
+                top.top() >= root.top() - px(1.0) && top.right() <= root.right() + px(1.0),
+                "{step_name}: top bar clipped at 800x540 @ 22px: top={top:?}, root={root:?}"
+            );
+            assert!(
+                footer.bottom() <= root.bottom() + px(1.0)
+                    && footer.right() <= root.right() + px(1.0),
+                "{step_name}: footer clipped at 800x540 @ 22px: footer={footer:?}, root={root:?}"
+            );
+        };
+
+        // Step 1: Welcome (check both language pills and rightmost storage badge in ZH & EN)
+        assert_chrome(wwin, "step-1-welcome");
+        for id in [
+            "welcome-lang-zh",
+            "welcome-lang-en",
+            "welcome-storage-badge",
+        ] {
+            let b = wwin.find(id).bounds();
+            assert!(
+                b.top() >= root.top() && b.right() <= root.right() + px(1.0),
+                "Step 1 `{id}` clipped horizontally at 800x540 @ 22px: b={b:?}, root={root:?}"
+            );
+        }
+
+        // Step 2: Appearance
+        wwin.click("welcome-step-dot-1", cx);
+        wwin.render_frame(cx);
+        assert_chrome(wwin, "step-2-appearance");
+        for id in [
+            "welcome-theme-dark",
+            "welcome-theme-light",
+            "welcome-mat-mica",
+        ] {
+            let b = wwin.find(id).bounds();
+            assert!(
+                b.right() <= root.right() + px(1.0),
+                "Step 2 `{id}` clipped horizontally at 22px: b={b:?}, root={root:?}"
+            );
+        }
+
+        // Step 3: LaunchStyle + Hotkey Recorder cancel via Esc
+        wwin.click("welcome-step-dot-2", cx);
+        wwin.render_frame(cx);
+        assert_chrome(wwin, "step-3-layout");
+        wwin.scroll(
+            "welcome-stage-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-600.0))),
+            cx,
+        );
+        wwin.render_frame(cx);
+        for id in [
+            "welcome-hotkey-recorder",
+            "welcome-toggle-autostart",
+            "welcome-residency-ondemand",
+        ] {
+            let b = wwin.find(id).bounds();
+            assert!(
+                b.right() <= root.right() + px(1.0),
+                "Step 3 `{id}` clipped horizontally at 22px: b={b:?}, root={root:?}"
+            );
+        }
+
+        // Start recording hotkey -> Esc must cancel recording WITHOUT closing Welcome Studio.
+        wwin.click("welcome-hotkey-recorder", cx);
+        wwin.render_frame(cx);
+        assert!(hotkey_suspended.load(Ordering::SeqCst));
+        wwin.press("escape", cx);
+        wwin.render_frame(cx);
+        assert!(
+            !hotkey_suspended.load(Ordering::SeqCst),
+            "Esc during Welcome hotkey recording must restore global hotkey"
+        );
+        assert!(
+            launcher.read(cx).is_welcome_open(),
+            "Esc during Welcome hotkey recording must NOT close Welcome Studio"
+        );
+
+        // Start recording again so single-instance reuse test below proves recording cancels.
+        wwin.click("welcome-hotkey-recorder", cx);
+        wwin.render_frame(cx);
+        assert!(hotkey_suspended.load(Ordering::SeqCst));
+    })
+    .unwrap();
+
+    // 2. Single-instance reopen while recording must cancel recording and un-suspend hotkey.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.open_welcome(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(welcome_window_handle(cx, &launcher), wwin_handle);
+    assert!(
+        !hotkey_suspended.load(Ordering::SeqCst),
+        "single-instance Welcome reuse must cancel active hotkey recording"
+    );
+
+    // 3. Step 4 input empty Enter stays on Step 4; outside click blurs input so Right advances.
+    cx.update_window(wwin_handle, |_, wwin, cx| {
+        let root = wwin.find("welcome-window-root").bounds();
+        wwin.click("welcome-step-dot-3", cx);
+        wwin.render_frame(cx);
+        wwin.scroll(
+            "welcome-stage-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-600.0))),
+            cx,
+        );
+        wwin.render_frame(cx);
+        for id in ["welcome-add-root-btn", "welcome-dedup-portable"] {
+            let b = wwin.find(id).bounds();
+            assert!(
+                b.right() <= root.right() + px(1.0),
+                "Step 4 `{id}` clipped horizontally at 22px: b={b:?}, root={root:?}"
+            );
+        }
+        wwin.scroll(
+            "welcome-stage-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(600.0))),
+            cx,
+        );
+        wwin.render_frame(cx);
+        wwin.click("welcome-root-path-input", cx);
+        wwin.press("enter", cx);
+        wwin.render_frame(cx);
+        assert!(
+            wwin.try_find("welcome-step-sources").is_some(),
+            "pressing Enter inside empty Step 4 input must NOT skip to Step 5"
+        );
+        // Click outside input onto dropzone -> blurs text input so Right arrow advances cleanly.
+        wwin.click("welcome-dropzone", cx);
+        wwin.render_frame(cx);
+        wwin.press("right", cx);
+        wwin.render_frame(cx);
+        assert!(
+            wwin.try_find("welcome-step-ready").is_some(),
+            "clicking outside Step 4 input must blur it and restore Right-arrow step navigation"
+        );
+        wwin.scroll(
+            "welcome-stage-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-600.0))),
+            cx,
+        );
+        wwin.render_frame(cx);
+        let open_settings_b = wwin.find("welcome-open-full-settings").bounds();
+        assert!(open_settings_b.right() <= root.right() + px(1.0));
+    })
+    .unwrap();
+
+    // 4. Rapid Welcome -> Settings -> Welcome handoff must never clobber the newly opened window.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| {
+            l.open_settings(window, cx);
+            l.open_welcome(window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| launcher.read(cx).is_welcome_open()),
+        "rapid Welcome -> Settings -> Welcome handoff must keep the fresh Welcome window open"
+    );
+    assert!(!cx.read(|cx| launcher.read(cx).is_settings_open()));
+
+    // 5. Switch to OnDemand residency inside Welcome Studio and close via Esc -> reveals Launcher.
+    let wwin_after_handoff = welcome_window_handle(cx, &launcher);
+    reveal_launcher_count.store(0, Ordering::SeqCst);
+    cx.update_window(wwin_after_handoff, |_, wwin, cx| {
+        wwin.render_frame(cx);
+        wwin.click("welcome-step-dot-2", cx);
+        wwin.render_frame(cx);
+        wwin.click("welcome-residency-ondemand", cx);
+        wwin.render_frame(cx);
+        wwin.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| launcher.read(cx).is_welcome_open()));
+    assert_eq!(
+        reveal_launcher_count.load(Ordering::SeqCst),
+        1,
+        "closing Welcome Studio in OnDemand mode must reveal Launcher cleanly"
     );
 }

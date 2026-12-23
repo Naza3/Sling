@@ -23,6 +23,7 @@ mod roots_ops;
 mod settings_ops;
 mod update_install_ops;
 mod update_ops;
+mod welcome_ops;
 mod window_ops;
 
 use std::collections::{HashMap, HashSet};
@@ -60,6 +61,7 @@ use crate::{
     model::{FilterTab, UiItem},
     settings_window::SlingSettingsWindow,
     theme::{BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH, compact_bar_logical_height},
+    welcome_window::SlingWelcomeWindow,
 };
 
 pub(super) const MAX_RENDERED_ITEMS: usize = 80;
@@ -76,6 +78,7 @@ pub(super) enum ListRow {
 pub struct SlingLauncher {
     modal_focus_handle: FocusHandle,
     search_input: Entity<InputState>,
+    active_search_placeholder: SharedString,
     list_scroll_handle: VirtualListScrollHandle,
     file_scroll_handle: ScrollHandle,
     grid_scroll_handle: ScrollHandle,
@@ -109,6 +112,7 @@ pub struct SlingLauncher {
     action_idx: usize,
     metadata_editor: Option<MetadataEditorState>,
     settings_window: Option<(AnyWindowHandle, WeakEntity<SlingSettingsWindow>)>,
+    welcome_window: Option<(AnyWindowHandle, WeakEntity<SlingWelcomeWindow>)>,
     dark_mode: bool,
     ui_scale_percent: u16,
     font_size_px: u8,
@@ -127,6 +131,7 @@ pub struct SlingLauncher {
     resize_gen: Arc<AtomicU64>,
     backdrop_gen: Arc<AtomicU64>,
     settings_backdrop_gen: Arc<AtomicU64>,
+    welcome_backdrop_gen: Arc<AtomicU64>,
     topmost_gen: Arc<AtomicU64>,
     focus_gen: Arc<AtomicU64>,
     autostart_enabled: bool,
@@ -162,8 +167,13 @@ impl SlingLauncher {
         let lang = language_pref.resolve(&callbacks.system_locale);
         window_ops::apply_theme_font_size(font_size_px, ui_scale_percent, window, cx);
 
+        let initial_placeholder = if cfg.layout_mode == LauncherLayoutMode::Compact {
+            ""
+        } else {
+            strings(lang).search_placeholder
+        };
         let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(strings(lang).search_placeholder));
+            cx.new(|cx| InputState::new(window, cx).placeholder(initial_placeholder));
         search_input.update(cx, |input, cx| input.focus(window, cx));
 
         let sub = cx.subscribe_in(
@@ -220,8 +230,8 @@ impl SlingLauncher {
             if this.metadata_editor.is_none() && !blur_suppressed {
                 this.show_actions = false;
                 this.actions_anchor = None;
-                if this.is_settings_open() {
-                    // Settings window owns the user session; hide Launcher without quitting OnDemand.
+                if this.is_settings_open() || this.is_welcome_open() {
+                    // Auxiliary studio window owns the user session; hide Launcher without quitting OnDemand.
                     this.hide_for_settings(cx);
                 } else {
                     this.dismiss_or_quit(cx);
@@ -261,6 +271,7 @@ impl SlingLauncher {
         Self {
             modal_focus_handle,
             search_input,
+            active_search_placeholder: SharedString::new_static(initial_placeholder),
             list_scroll_handle: VirtualListScrollHandle::new(),
             file_scroll_handle: ScrollHandle::new(),
             grid_scroll_handle: ScrollHandle::new(),
@@ -294,6 +305,7 @@ impl SlingLauncher {
             action_idx: 0,
             metadata_editor: None,
             settings_window: None,
+            welcome_window: None,
             dark_mode: cfg.theme != ThemePreference::Light,
             ui_scale_percent,
             font_size_px,
@@ -315,6 +327,7 @@ impl SlingLauncher {
             resize_gen: Arc::new(AtomicU64::new(0)),
             backdrop_gen: Arc::new(AtomicU64::new(0)),
             settings_backdrop_gen: Arc::new(AtomicU64::new(0)),
+            welcome_backdrop_gen: Arc::new(AtomicU64::new(0)),
             topmost_gen: Arc::new(AtomicU64::new(0)),
             focus_gen: Arc::new(AtomicU64::new(0)),
             autostart_enabled: cfg.launch_at_startup,
@@ -360,6 +373,7 @@ impl SlingLauncher {
         self.file_search_state = FileSearchUiState::Inactive;
         self.reset_list_scroll();
         self.reset_inspector_scroll();
+        self.sync_search_placeholder(window, cx);
         self.search_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.focus_search_input(window, cx);
@@ -380,6 +394,14 @@ impl SlingLauncher {
 
     pub fn settings_window_handle(&self) -> Option<AnyWindowHandle> {
         self.settings_window.as_ref().map(|(h, _)| *h)
+    }
+
+    pub fn is_welcome_open(&self) -> bool {
+        self.welcome_window.is_some()
+    }
+
+    pub fn welcome_window_handle(&self) -> Option<AnyWindowHandle> {
+        self.welcome_window.as_ref().map(|(h, _)| *h)
     }
 
     pub(crate) fn engine_config(&self) -> SlingConfig {

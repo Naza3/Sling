@@ -47,6 +47,9 @@ impl SlingLauncher {
         self.show_actions = false;
         self.actions_anchor = None;
         self.metadata_editor = None;
+        if self.welcome_window.is_some() {
+            self.close_welcome_silently(cx);
+        }
 
         // Reuse already-open standalone Settings window (zero duplicate windows, zero re-entrancy).
         if let Some((handle, weak_view)) = self.settings_window.clone() {
@@ -91,18 +94,10 @@ impl SlingLauncher {
         let saved_bounds = cfg.settings_window.map(SettingsWindowBounds::sanitized);
         let title = strings(self.lang).settings_title;
         let has_native_reveal = self.callbacks.on_settings_window_reveal.is_some();
-        let initial_bounds = if has_native_reveal {
-            // Native Win32 reveal positions and maximizes using physical screen pixels after creation.
-            WindowBounds::centered(
-                None,
-                size(
-                    px(SettingsWindowBounds::DEFAULT_WIDTH as f32),
-                    px(SettingsWindowBounds::DEFAULT_HEIGHT as f32),
-                ),
-                cx,
-            )
-        } else {
-            saved_bounds.map_or_else(
+        let initial_bounds = (!has_native_reveal)
+            .then_some(saved_bounds)
+            .flatten()
+            .map_or_else(
                 || {
                     WindowBounds::centered(
                         None,
@@ -124,8 +119,7 @@ impl SlingLauncher {
                         WindowBounds::Windowed(rect)
                     }
                 },
-            )
-        };
+            );
 
         let options = WindowOptions {
             window_bounds: Some(initial_bounds),
@@ -198,21 +192,7 @@ impl SlingLauncher {
         self.update_state.clear_transient_status();
         self.maybe_auto_check_updates(cx);
         self.refresh_ai_key_status_async(cx);
-
-        let check_autostart = Arc::clone(&self.callbacks.is_autostart_enabled);
-        cx.spawn(async move |this, cx| {
-            let enabled = cx
-                .background_executor()
-                .spawn(async move { (check_autostart)() })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                if view.autostart_enabled != enabled {
-                    view.autostart_enabled = enabled;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.refresh_autostart_status_async(cx);
 
         cx.notify();
     }
@@ -279,24 +259,33 @@ impl SlingLauncher {
         }
     }
 
-    pub(super) fn schedule_settings_backdrop_sync_from_launcher(
+    fn spawn_settings_backdrop_sync(
         &self,
         style: BackdropStyle,
         dark: bool,
-        cx: &Context<Self>,
+        executor: &gpui_kit::ForegroundExecutor,
     ) {
         let Some(cb) = self.callbacks.on_settings_window_backdrop.clone() else {
             return;
         };
         let gen_counter = Arc::clone(&self.settings_backdrop_gen);
         let my_gen = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
-        cx.foreground_executor()
+        executor
             .spawn(async move {
                 if gen_counter.load(Ordering::SeqCst) == my_gen {
                     let _ = (cb)(style, dark);
                 }
             })
             .detach();
+    }
+
+    pub(super) fn schedule_settings_backdrop_sync_from_launcher(
+        &self,
+        style: BackdropStyle,
+        dark: bool,
+        cx: &Context<Self>,
+    ) {
+        self.spawn_settings_backdrop_sync(style, dark, cx.foreground_executor());
     }
 
     pub(crate) fn schedule_settings_backdrop_sync(
@@ -305,25 +294,32 @@ impl SlingLauncher {
         dark: bool,
         cx: &Context<SlingSettingsWindow>,
     ) {
-        let Some(cb) = self.callbacks.on_settings_window_backdrop.clone() else {
-            return;
-        };
-        let gen_counter = Arc::clone(&self.settings_backdrop_gen);
-        let my_gen = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
-        cx.foreground_executor()
-            .spawn(async move {
-                if gen_counter.load(Ordering::SeqCst) == my_gen {
-                    let _ = (cb)(style, dark);
-                }
-            })
-            .detach();
+        self.spawn_settings_backdrop_sync(style, dark, cx.foreground_executor());
+    }
+
+    pub(crate) fn focus_settings_window(&self, cx: &Context<Self>) {
+        if let Some(cb) = &self.callbacks.on_settings_window_focus {
+            let cb = Arc::clone(cb);
+            cx.foreground_executor()
+                .spawn(async move { (cb)() })
+                .detach();
+        }
     }
 
     pub(crate) fn on_settings_window_closed(
         &mut self,
+        closing_handle: AnyWindowHandle,
         launcher_window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
+        let is_active_instance = self
+            .settings_window
+            .as_ref()
+            .is_some_and(|(h, _)| *h == closing_handle);
+        if !is_active_instance {
+            self.flush_dirty_config_async(cx);
+            return;
+        }
         self.settings_window = None;
         self.flush_dirty_config_async(cx);
         if self.topmost_suspended_for_external {
@@ -344,7 +340,7 @@ impl SlingLauncher {
             let _ = launcher_window.update(cx, |_, lwin, cx| {
                 if let Some(entity) = launcher_entity.upgrade() {
                     entity.update(cx, |l, cx| {
-                        if l.is_settings_open() {
+                        if l.is_settings_open() || l.is_welcome_open() {
                             return;
                         }
                         if !l.residency_mode.stays_resident() {
@@ -369,12 +365,17 @@ impl SlingLauncher {
         cx.notify();
     }
 
-    pub(crate) fn sync_ai_key_placeholder_in_settings(&self, cx: &mut Context<Self>) {
+    fn with_settings_window(
+        &self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut SlingSettingsWindow, &mut Window, &mut Context<SlingSettingsWindow>)
+        + 'static,
+    ) {
         if let Some((handle, weak)) = self.settings_window.clone() {
             cx.spawn(async move |_, cx| {
                 let _ = handle.update(cx, |_, swin, cx| {
                     if let Some(view) = weak.upgrade() {
-                        view.update(cx, |s, cx| s.sync_ai_key_placeholder(swin, cx));
+                        view.update(cx, |s, cx| f(s, swin, cx));
                     }
                 });
             })
@@ -382,17 +383,14 @@ impl SlingLauncher {
         }
     }
 
+    pub(crate) fn sync_ai_key_placeholder_in_settings(&self, cx: &mut Context<Self>) {
+        self.with_settings_window(cx, |s, swin, cx| s.sync_ai_key_placeholder(swin, cx));
+    }
+
     pub(crate) fn sync_ai_model_in_settings(&self, model: String, cx: &mut Context<Self>) {
-        if let Some((handle, weak)) = self.settings_window.clone() {
-            cx.spawn(async move |_, cx| {
-                let _ = handle.update(cx, |_, swin, cx| {
-                    if let Some(view) = weak.upgrade() {
-                        view.update(cx, |s, cx| s.sync_ai_model_input(model, swin, cx));
-                    }
-                });
-            })
-            .detach();
-        }
+        self.with_settings_window(cx, move |s, swin, cx| {
+            s.sync_ai_model_input(model, swin, cx)
+        });
     }
 
     pub(crate) fn settings_render_snapshot(&self) -> SettingsRenderSnapshot {

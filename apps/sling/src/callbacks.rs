@@ -53,6 +53,12 @@ pub(crate) fn build_launcher_callbacks(
     let sw_backdrop_slot = Arc::clone(&settings_hwnd_slot);
     let sw_bounds_slot = Arc::clone(&settings_hwnd_slot);
     let sw_closed_slot = Arc::clone(&settings_hwnd_slot);
+    let welcome_hwnd_slot: Arc<Mutex<Option<NativeWindowHandle>>> = Arc::new(Mutex::new(None));
+    let ww_created_slot = Arc::clone(&welcome_hwnd_slot);
+    let ww_reveal_slot = Arc::clone(&welcome_hwnd_slot);
+    let ww_focus_slot = Arc::clone(&welcome_hwnd_slot);
+    let ww_backdrop_slot = Arc::clone(&welcome_hwnd_slot);
+    let ww_closed_slot = Arc::clone(&welcome_hwnd_slot);
     let sw_closed_launcher_slot = Arc::clone(native_hwnd_slot);
     let sw_closed_launcher_fs = Arc::clone(hwnd_is_fullscreen);
     let sw_closed_engine = Arc::clone(engine);
@@ -196,6 +202,51 @@ pub(crate) fn build_launcher_callbacks(
         })),
         on_settings_window_closed: Some(Arc::new(move || {
             if let Ok(mut guard) = sw_closed_slot.lock()
+                && let Some(hwnd) = guard.take()
+            {
+                hwnd.release_backdrop_state();
+            }
+        })),
+        on_welcome_window_created: Some(Arc::new(move |window| {
+            if let Ok(raw) = HasWindowHandle::window_handle(window)
+                && let Some(native) = NativeWindowHandle::from_window_handle(raw)
+            {
+                native.apply_app_icon();
+                native.apply_rounded_corners();
+                if let Ok(mut guard) = ww_created_slot.lock() {
+                    *guard = Some(native);
+                }
+            }
+        })),
+        on_welcome_window_reveal: Some(Arc::new(move |style, dark, w, h| {
+            if let Ok(guard) = ww_reveal_slot.lock()
+                && let Some(hwnd) = *guard
+            {
+                let _ = hwnd.apply_backdrop_forced(style, dark);
+                hwnd.position_and_show_centered(w, h);
+                if hwnd.needs_post_show_backdrop_refresh(style) {
+                    let _ = hwnd.apply_backdrop_forced(style, dark);
+                }
+                let _ = hwnd.ensure_keyboard_focus();
+            }
+        })),
+        on_welcome_window_focus: Some(Arc::new(move || {
+            if let Ok(guard) = ww_focus_slot.lock()
+                && let Some(hwnd) = *guard
+            {
+                hwnd.restore_and_focus_settings();
+            }
+        })),
+        on_welcome_window_backdrop: Some(Arc::new(move |style, dark| {
+            if let Ok(guard) = ww_backdrop_slot.lock()
+                && let Some(hwnd) = *guard
+            {
+                return hwnd.apply_backdrop_forced(style, dark);
+            }
+            true
+        })),
+        on_welcome_window_closed: Some(Arc::new(move || {
+            if let Ok(mut guard) = ww_closed_slot.lock()
                 && let Some(hwnd) = guard.take()
             {
                 hwnd.release_backdrop_state();

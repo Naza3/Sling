@@ -96,6 +96,7 @@ impl SlingLauncher {
             };
         }
         self.apply_fullscreen_window_mode(window, cx);
+        self.sync_search_placeholder(window, cx);
         self.reconcile_focus(window, cx);
         cx.notify();
     }
@@ -142,6 +143,7 @@ impl SlingLauncher {
         } else {
             self.sync_window_size(window, cx);
         }
+        self.sync_search_placeholder(window, cx);
         self.persist_config_change(|cfg| cfg.layout_mode = mode, cx);
         self.status_toast = Some((
             match self.lang {

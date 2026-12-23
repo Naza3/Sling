@@ -125,6 +125,9 @@ fn main() {
                     return;
                 }
             };
+            engine_for_app.set_host_arch(sling_engine::HostArch::from_machine(
+                sling_win::detect_native_machine(),
+            ));
             let cached_entries = engine_for_app.snapshot().entries.len();
             let platform_for_app = Arc::new(WindowsPlatform::new());
             let rescan_for_app = Arc::new(AsyncFlag::new(cached_entries == 0));
@@ -197,6 +200,7 @@ fn main() {
             let initial_font_px = boot_cfg.font_size_px_clamped();
             let initial_always_on_top = boot_cfg.always_on_top;
             let initial_fullscreen = boot_cfg.layout_mode.is_fullscreen();
+            let should_open_welcome = !start_hidden && !boot_cfg.onboarding_completed;
 
             Theme::change(initial_theme, None, cx);
             Theme::global_mut(cx).font_size = px(initial_font_px * init_scale);
@@ -246,7 +250,7 @@ fn main() {
                     hwnd.apply_tool_window_style();
                     let _ = hwnd.apply_backdrop(initial_backdrop, initial_dark);
                     hwnd.set_always_on_top(initial_always_on_top || initial_fullscreen);
-                    if !start_hidden {
+                    if !start_hidden && !should_open_welcome {
                         if initial_fullscreen {
                             fs_for_init.store(true, Ordering::SeqCst);
                             hwnd.position_fullscreen_on_cursor_monitor();
@@ -267,8 +271,17 @@ fn main() {
                         let _ = hwnd.ensure_keyboard_focus();
                     }
                 }
+                if should_open_welcome {
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        if let Some(view) = weak_for_shell.upgrade() {
+                            view.update(cx, |launcher, cx| {
+                                launcher.open_welcome(window, cx);
+                            });
+                        }
+                    });
+                }
                 log_info(&format!(
-                    "startup_ready: bootstrap_ms={bootstrap_ms} shell_ms={shell_ms} window_ready_ms={} cached_entries={cached_entries} hidden={start_hidden} gpui_init_ms={gpui_init_ms}",
+                    "startup_ready: bootstrap_ms={bootstrap_ms} shell_ms={shell_ms} window_ready_ms={} cached_entries={cached_entries} hidden={start_hidden} welcome={should_open_welcome} gpui_init_ms={gpui_init_ms}",
                     boot_started.elapsed().as_millis()
                 ));
                 let initial_cmds =

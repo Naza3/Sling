@@ -52,6 +52,9 @@ pub type SettingsWindowCreatedCallback = Arc<dyn Fn(&gpui_kit::Window) + Send + 
 pub type SettingsWindowRevealCallback =
     Arc<dyn Fn(BackdropStyle, bool, Option<SettingsWindowBounds>) + Send + Sync>;
 
+/// Applies DWM/WCA backdrop, centers on the cursor monitor at `(logical_w, logical_h)`, and shows the Welcome Studio window.
+pub type WelcomeWindowRevealCallback = Arc<dyn Fn(BackdropStyle, bool, f32, f32) + Send + Sync>;
+
 /// Reads authoritative physical screen-space bounds (`GetWindowPlacement` / `GetWindowRect`) of
 /// the standalone Settings window for persistence across restarts.
 pub type SettingsWindowBoundsReader = Arc<dyn Fn() -> Option<SettingsWindowBounds> + Send + Sync>;
@@ -76,6 +79,11 @@ pub struct LauncherCallbacks {
     pub on_settings_window_backdrop: Option<BackdropChangeCallback>,
     pub on_settings_window_read_bounds: Option<SettingsWindowBoundsReader>,
     pub on_settings_window_closed: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub on_welcome_window_created: Option<SettingsWindowCreatedCallback>,
+    pub on_welcome_window_reveal: Option<WelcomeWindowRevealCallback>,
+    pub on_welcome_window_focus: Option<WindowFocusCallback>,
+    pub on_welcome_window_backdrop: Option<BackdropChangeCallback>,
+    pub on_welcome_window_closed: Option<Arc<dyn Fn() + Send + Sync>>,
     pub on_reveal_launcher: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Whether the host OS supports frame-preserving native glass on standard resizable windows
     /// (Windows 11 22H2+ DWM system backdrops). When `false` (Windows 10), Settings renders opaque.
@@ -118,6 +126,11 @@ impl Default for LauncherCallbacks {
             on_settings_window_backdrop: None,
             on_settings_window_read_bounds: None,
             on_settings_window_closed: None,
+            on_welcome_window_created: None,
+            on_welcome_window_reveal: None,
+            on_welcome_window_focus: None,
+            on_welcome_window_backdrop: None,
+            on_welcome_window_closed: None,
             on_reveal_launcher: None,
             settings_glass_supported: true,
             on_residency_change: Arc::new(|_| {}),

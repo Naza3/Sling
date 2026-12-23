@@ -41,6 +41,7 @@ pub enum ShellCommand {
     ShowWindow,
     ToggleGrid,
     OpenSettings,
+    OpenWelcome,
     Rescan,
     ToggleAutostart,
     Quit,

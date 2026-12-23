@@ -36,6 +36,19 @@ impl SlingLauncher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.handle_external_drop_with_focus(paths, true, window, cx);
+    }
+
+    /// Handles external folders or `.exe` files dropped onto Sling (either the main Launcher or an
+    /// auxiliary Settings/Welcome Studio window). Only focuses the main Launcher when
+    /// `focus_main_launcher` is `true`, so drops onto auxiliary windows never steal focus away.
+    pub(crate) fn handle_external_drop_with_focus(
+        &mut self,
+        paths: &ExternalPaths,
+        focus_main_launcher: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let dropped: Vec<PathBuf> = paths.paths().to_vec();
         if dropped.is_empty() {
             return;
@@ -99,8 +112,10 @@ impl SlingLauncher {
                         }
                     };
                     view.status_toast = Some((msg.into(), true));
-                    view.reconcile_focus(window, cx);
-                    view.schedule_focus_window(cx);
+                    if focus_main_launcher {
+                        view.reconcile_focus(window, cx);
+                        view.schedule_focus_window(cx);
+                    }
                     cx.notify();
                 });
             }

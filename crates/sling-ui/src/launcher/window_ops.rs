@@ -33,6 +33,31 @@ pub(crate) fn apply_theme_font_size(
 }
 
 impl SlingLauncher {
+    /// Returns the active search placeholder: intentionally blank in floating Compact mode for
+    /// zen minimalism, and localized in Standard and Fullscreen Launchpad modes.
+    pub fn effective_search_placeholder(&self) -> &'static str {
+        if !self.is_fullscreen && self.layout_mode == LauncherLayoutMode::Compact {
+            ""
+        } else {
+            strings(self.lang).search_placeholder
+        }
+    }
+
+    /// Reads the live placeholder string currently applied to the main GPUI `search_input`.
+    pub fn search_input_placeholder(&self) -> &str {
+        self.active_search_placeholder.as_ref()
+    }
+
+    pub(super) fn sync_search_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ph = self.effective_search_placeholder();
+        if self.active_search_placeholder.as_ref() == ph {
+            return;
+        }
+        self.active_search_placeholder = gpui_kit::SharedString::new_static(ph);
+        self.search_input
+            .update(cx, |i, cx| i.set_placeholder(ph, window, cx));
+    }
+
     /// Returns `true` when Compact mode should render ONLY the single Raycast-style search bar.
     pub fn is_compact_collapsed(&self, cx: &App) -> bool {
         !self.is_fullscreen
@@ -81,6 +106,7 @@ impl SlingLauncher {
             })
             .detach();
         self.schedule_settings_backdrop_sync_from_launcher(style, dark, cx);
+        self.schedule_welcome_backdrop_sync_from_launcher(style, dark, cx);
     }
 
     /// Defers Win32 `HWND_TOPMOST` / `HWND_NOTOPMOST` z-order updates onto the foreground executor
@@ -139,6 +165,7 @@ impl SlingLauncher {
             self.actions_anchor = None;
             self.selected_idx = 0;
             self.apply_fullscreen_window_mode(window, cx);
+            self.sync_search_placeholder(window, cx);
             self.reconcile_focus(window, cx);
             cx.notify();
             return;
@@ -285,7 +312,10 @@ impl SlingLauncher {
     /// standalone Settings window is still open, and flushes config before exiting cleanly when
     /// configured for zero-residency `OnDemand` operation with no Settings window active.
     pub(crate) fn dismiss_or_quit(&mut self, cx: &mut Context<Self>) {
-        if self.residency_mode == ResidencyMode::OnDemand && !self.is_settings_open() {
+        if self.residency_mode == ResidencyMode::OnDemand
+            && !self.is_settings_open()
+            && !self.is_welcome_open()
+        {
             self.quit_cleanly(cx);
         } else {
             self.prepare_for_hide(cx);

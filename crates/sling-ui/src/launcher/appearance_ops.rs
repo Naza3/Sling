@@ -6,7 +6,7 @@ use sling_core::{
 
 use super::{SlingLauncher, project_items};
 use crate::{
-    i18n::{format_root_summary, strings},
+    i18n::format_root_summary,
     theme::{UI_SCALE_PRESETS, gpui_backdrop},
 };
 
@@ -232,10 +232,7 @@ impl SlingLauncher {
         self.language_pref = pref;
         self.lang = next_lang;
 
-        let t = strings(next_lang);
-        self.search_input.update(cx, |i, cx| {
-            i.set_placeholder(t.search_placeholder, window, cx)
-        });
+        self.sync_search_placeholder(window, cx);
 
         let cfg = self.engine.config();
         let (items, id_to_idx) =

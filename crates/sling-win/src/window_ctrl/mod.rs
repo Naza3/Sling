@@ -279,6 +279,12 @@ impl NativeWindowHandle {
         settings_placement::position_and_show_settings_window(self.hwnd(), saved);
     }
 
+    /// Positions a fixed-size borderless studio dialog (e.g. Welcome Guide) dead-center on the
+    /// cursor monitor's work area with DPI & live frame inset compensation and reveals it cleanly.
+    pub fn position_and_show_centered(self, logical_w: f32, logical_h: f32) {
+        settings_placement::position_and_show_centered_window(self.hwnd(), logical_w, logical_h);
+    }
+
     /// Reads the standalone Settings window's physical screen-space normal rect + maximized state.
     pub fn capture_settings_bounds(self) -> Option<SettingsWindowBounds> {
         settings_placement::capture_settings_window_bounds(self.hwnd())

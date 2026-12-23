@@ -11,6 +11,8 @@ mod storage;
 mod traits;
 mod update;
 mod update_install;
+mod update_speed;
+mod update_transfer;
 mod web_shortcuts;
 
 pub use ai_config::{
@@ -53,6 +55,15 @@ pub use update_install::{
     is_trusted_github_cdn_url, is_trusted_release_asset_url, is_valid_sha256_hex,
     parse_sha256sums_for_asset, release_asset_download_url, release_asset_filename,
     release_checksums_url,
+};
+pub use update_speed::{
+    CHECK_SLOW_WARN_SECS, DOWNLOAD_SLOW_THRESHOLD_BPS, DOWNLOAD_SLOW_WARN_SECS,
+    DOWNLOAD_SPEED_WINDOW_MS, DOWNLOAD_SPEED_ZERO_IDLE_MS, DOWNLOAD_STALL_WARN_SECS, SpeedMeter,
+    UpdateDownloadProgress, format_bytes_compact, format_eta_compact, format_speed_compact,
+};
+pub use update_transfer::{
+    NetworkRouteInfo, ProxyRouteKind, RawTransferSnapshot, TransferHealth, TransferProgressTracker,
+    UpdateProxyMode, UpdateTransferError, UpdateTransferStage,
 };
 pub use web_shortcuts::{
     EverythingConfig, ResolvedWebQuery, WebShortcut, WebShortcutError, default_web_shortcuts,

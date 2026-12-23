@@ -1,8 +1,10 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use crate::{
-    AppEntry, AppId, IconKey, LaunchSpec, PackageManagerKind, PortableRoot, SlingError,
-    SlingResult, StagedUpdate,
+    AppEntry, AppId, IconKey, LaunchSpec, NetworkRouteInfo, PackageManagerKind, PortableRoot,
+    SlingError, SlingResult, StagedUpdate, TransferProgressTracker, UpdateProxyMode,
+    UpdateTransferError,
 };
 
 /// Discovers applications from a single source (Start Menu, UWP, Scoop, Portable roots, etc.).
@@ -287,6 +289,60 @@ pub trait JsonHttpClient: Send + Sync {
     ) -> SlingResult<String> {
         self.get_json(url, timeout_ms)
     }
+
+    /// Inspects the effective proxy route (`Direct` / `SystemProxy` / `PAC` / `EnvProxy`) for
+    /// diagnostic UI display before or during an update request.
+    fn inspect_proxy_route(&self, _https: bool, _proxy_mode: UpdateProxyMode) -> NetworkRouteInfo {
+        NetworkRouteInfo::direct()
+    }
+
+    /// Issues an HTTPS/HTTP GET request honoring `proxy_mode` and cooperative cancellation,
+    /// returning typed transfer diagnostics and the active route.
+    fn get_json_with_options(
+        &self,
+        url: &str,
+        timeout_ms: u32,
+        proxy_mode: UpdateProxyMode,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(String, NetworkRouteInfo), UpdateTransferError> {
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+            return Err(UpdateTransferError::Cancelled);
+        }
+        let https = url
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+        let route = self.inspect_proxy_route(https, proxy_mode);
+        match self.get_json(url, timeout_ms) {
+            Ok(body) => Ok((body, route)),
+            Err(err) => {
+                if let SlingError::Platform(ref msg) = err
+                    && let Some(code) = parse_leading_http_status_code(msg)
+                {
+                    if code == 407 {
+                        return Err(UpdateTransferError::ProxyAuthRequired { route });
+                    }
+                    return Err(UpdateTransferError::HttpStatus { code, route });
+                }
+                Err(UpdateTransferError::Other {
+                    detail: err.to_string(),
+                    route,
+                })
+            }
+        }
+    }
+}
+
+fn parse_leading_http_status_code(err_msg: &str) -> Option<u16> {
+    let after_http = err_msg.trim_start().strip_prefix("HTTP ")?;
+    let digits_end = after_http.bytes().take_while(u8::is_ascii_digit).count();
+    if digits_end != 3 {
+        return None;
+    }
+    let tail = &after_http[digits_end..];
+    if !tail.is_empty() && !tail.starts_with(':') && !tail.starts_with(' ') {
+        return None;
+    }
+    after_http[..digits_end].parse::<u16>().ok()
 }
 
 /// Platform-isolated self-update downloader, SHA-256 verifier, ZIP extractor, and exit-to-install handoff.
@@ -298,6 +354,11 @@ pub trait UpdateInstaller: Send + Sync {
 
     /// Returns `true` when in-place self-update is permitted (writable install dir, not package-manager owned).
     fn can_self_update(&self) -> bool;
+
+    /// Inspects the effective proxy route for a release download attempt.
+    fn inspect_proxy_route(&self, _proxy_mode: UpdateProxyMode) -> NetworkRouteInfo {
+        NetworkRouteInfo::direct()
+    }
 
     /// Returns an already-downloaded and integrity-verified staged update for `version`, if present.
     fn find_staged_update(&self, _version: &str, _staging_dir: &Path) -> Option<StagedUpdate> {
@@ -312,6 +373,41 @@ pub trait UpdateInstaller: Send + Sync {
         portable_mode: bool,
         staging_dir: &Path,
     ) -> SlingResult<StagedUpdate>;
+
+    /// Streaming, cancellable, route-aware variant of [`Self::download_and_stage`].
+    fn download_and_stage_with_progress(
+        &self,
+        version: &str,
+        portable_mode: bool,
+        staging_dir: &Path,
+        proxy_mode: UpdateProxyMode,
+        tracker: Option<&TransferProgressTracker>,
+    ) -> Result<StagedUpdate, UpdateTransferError> {
+        if tracker.is_some_and(TransferProgressTracker::is_cancelled) {
+            return Err(UpdateTransferError::Cancelled);
+        }
+        let route = self.inspect_proxy_route(proxy_mode);
+        if let Some(t) = tracker {
+            t.set_route(route.clone());
+        }
+        self.download_and_stage(version, portable_mode, staging_dir)
+            .map_err(|err| {
+                let text = err.to_string();
+                let lower = text.to_ascii_lowercase();
+                if lower.contains("sha-256")
+                    && (lower.contains("mismatch")
+                        || lower.contains("verification")
+                        || lower.contains("integrity"))
+                {
+                    UpdateTransferError::ChecksumMismatch
+                } else {
+                    UpdateTransferError::Other {
+                        detail: text,
+                        route,
+                    }
+                }
+            })
+    }
 
     /// Launches the staged `sling.exe --apply-update ...` helper so the caller can exit immediately
     /// for atomic replacement and relaunch.

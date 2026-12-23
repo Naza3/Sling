@@ -9,9 +9,8 @@ use gpui_kit::{
 use sling_core::{StorageMode, UiLanguage, UpdateConfig};
 
 use super::{
-    SlingSettingsWindow,
-    about_updates::{render_update_banner_if_available, render_updates_card},
-    appearance::section_card,
+    SlingSettingsWindow, about_updates::render_update_banner_if_available,
+    about_updates_card::render_updates_card, appearance::section_card,
 };
 use crate::{
     i18n::{storage_mode_label, strings},

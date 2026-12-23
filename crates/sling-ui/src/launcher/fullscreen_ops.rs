@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 use sling_core::{LauncherLayoutMode, ProviderResult, UiLanguage, ViewMode};
 
-use super::{ListRow, SlingLauncher, UpdateInstallState};
+use super::{ListRow, SlingLauncher};
 use crate::{
     grid_view::{GridSection, GridSidebarEntry, render_category_grid},
     inspector::{InspectorPresentation, render_inspector},
@@ -199,17 +199,7 @@ impl SlingLauncher {
                 None
             };
 
-        let staged_update_version = match &self.update_state.install_state {
-            UpdateInstallState::ReadyToInstall(staged)
-                if self
-                    .update_state
-                    .resolved_available(&self.engine.config().update)
-                    .is_some_and(|info| info.version == staged.version) =>
-            {
-                Some(staged.version.clone())
-            }
-            _ => None,
-        };
+        let update_pill = self.update_state.footer_pill(&self.engine.config().update);
 
         let inspector_panel = self.fullscreen_show_inspector.then(|| {
             render_inspector(
@@ -252,7 +242,7 @@ impl SlingLauncher {
                 mode_tag,
                 scan_ms,
                 status_toast: self.status_toast.clone(),
-                staged_update_version,
+                update_pill,
                 scroll_handle: &self.grid_scroll_handle,
                 spotlight_panel,
                 inspector_panel,

@@ -119,6 +119,9 @@ pub struct Palette {
     pub lp_icon_plate_bg: Hsla,
     pub success: Hsla,
     pub success_bg: Hsla,
+    pub warning: Hsla,
+    pub warning_bg: Hsla,
+    pub warning_border: Hsla,
     pub danger: Hsla,
 }
 
@@ -169,6 +172,9 @@ impl Palette {
             lp_icon_plate_bg: rgba(0xFFFFFF12).into(),
             success: rgba(0x34D399FF).into(),
             success_bg: rgba(0x10B98124).into(),
+            warning: rgba(0xFBBF24FF).into(),
+            warning_bg: rgba(0xF59E0B1E).into(),
+            warning_border: rgba(0xF59E0B4A).into(),
             danger: rgba(0xF87171FF).into(),
         }
     }
@@ -219,6 +225,9 @@ impl Palette {
             lp_icon_plate_bg: rgba(0xFFFFFFFF).into(),
             success: rgba(0x059669FF).into(),
             success_bg: rgba(0x10B9811C).into(),
+            warning: rgba(0xB45309FF).into(),
+            warning_bg: rgba(0xF59E0B18).into(),
+            warning_border: rgba(0xD9770648).into(),
             danger: rgba(0xDC2626FF).into(),
         }
     }
@@ -297,6 +306,8 @@ impl Palette {
                 p.shell_border.a = (p.shell_border.a + 0.12 * boost).min(0.45);
                 p.divider.a = (p.divider.a + 0.08 * boost).min(0.30);
                 p.card_border.a = (p.card_border.a + 0.09 * boost).min(0.32);
+                p.warning_bg.a = (p.warning_bg.a + 0.08 * boost).min(0.28);
+                p.warning_border.a = (p.warning_border.a + 0.12 * boost).min(0.45);
                 p.row_selected_bg.a = (p.row_selected_bg.a + 0.08 * boost).min(0.24);
                 p.row_selected_border.a = (p.row_selected_border.a + 0.10 * boost).min(0.40);
                 p.lp_card_selected_bg.a = (p.lp_card_selected_bg.a + 0.12 * boost).min(0.38);
@@ -413,6 +424,8 @@ mod tests {
         let high_light = Palette::for_appearance(false, BackdropStyle::Acrylic, 0.85);
         assert!(low_light.shell_border.a > high_light.shell_border.a);
         assert!(low_light.row_selected_bg.a > high_light.row_selected_bg.a);
+        assert!(low_light.warning_bg.a > high_light.warning_bg.a);
+        assert!(low_light.warning_border.a > high_light.warning_border.a);
         assert!(low_light.kbd_bg.a < 0.75);
         // Light cards use subtle cool tint instead of white-on-white over white popovers.
         assert_ne!(low_light.card_bg.l, low_light.popover_bg.l);
@@ -420,6 +433,8 @@ mod tests {
         let low_dark = Palette::for_appearance(true, BackdropStyle::Acrylic, 0.15);
         let high_dark = Palette::for_appearance(true, BackdropStyle::Acrylic, 0.85);
         assert!(low_dark.divider.a > high_dark.divider.a);
+        assert!(low_dark.warning_bg.a > high_dark.warning_bg.a);
+        assert!(low_dark.warning_border.a > high_dark.warning_border.a);
         assert!(low_dark.text_muted.l > high_dark.text_muted.l);
         assert!(low_dark.lp_card_selected_bg.a > high_dark.lp_card_selected_bg.a);
         assert!(low_dark.lp_card_selected_bg.a > low_dark.lp_card_hover_bg.a);

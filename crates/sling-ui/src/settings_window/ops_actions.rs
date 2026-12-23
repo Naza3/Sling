@@ -389,6 +389,15 @@ impl SlingSettingsWindow {
             .update(cx, |l, cx| l.check_for_updates_manual(cx));
     }
 
+    pub(super) fn cancel_update_check(&mut self, cx: &mut Context<Self>) {
+        self.launcher.update(cx, |l, cx| l.cancel_update_check(cx));
+    }
+
+    pub(super) fn retry_update_check_direct(&mut self, cx: &mut Context<Self>) {
+        self.launcher
+            .update(cx, |l, cx| l.retry_update_check_direct(cx));
+    }
+
     pub(super) fn toggle_auto_update_check(&mut self, cx: &mut Context<Self>) {
         self.launcher
             .update(cx, |l, cx| l.toggle_auto_update_check(cx));
@@ -407,6 +416,16 @@ impl SlingSettingsWindow {
     pub(super) fn download_and_stage_update(&mut self, ver: String, cx: &mut Context<Self>) {
         self.launcher
             .update(cx, |l, cx| l.download_and_stage_update(ver, cx));
+    }
+
+    pub(super) fn retry_update_download_direct(&mut self, ver: String, cx: &mut Context<Self>) {
+        self.launcher
+            .update(cx, |l, cx| l.retry_update_download_direct(ver, cx));
+    }
+
+    pub(super) fn cancel_update_download(&mut self, cx: &mut Context<Self>) {
+        self.launcher
+            .update(cx, |l, cx| l.cancel_update_download(cx));
     }
 
     pub(super) fn apply_staged_update_and_quit(&mut self, cx: &mut Context<Self>) {

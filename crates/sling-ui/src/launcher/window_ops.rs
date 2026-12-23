@@ -294,6 +294,8 @@ impl SlingLauncher {
 
     /// Flushes config and truncates the SQLite WAL off the GPUI UI thread before exiting.
     pub(super) fn quit_cleanly(&mut self, cx: &mut Context<Self>) {
+        self.cancel_active_update_check_handle();
+        self.cancel_active_download_tracker();
         self.config_dirty = false;
         let engine = Arc::clone(&self.engine);
         cx.spawn(async move |_, cx| {

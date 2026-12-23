@@ -1,13 +1,27 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::{ClipboardItem, Context};
-use sling_core::{PackageManagerKind, ReleaseInfo, StorageMode, UiLanguage, log_warn};
+use sling_core::{
+    PackageManagerKind, ReleaseInfo, SpeedMeter, StorageMode, TransferProgressTracker, UiLanguage,
+    UpdateDownloadProgress, UpdateProxyMode, UpdateTransferError, log_warn,
+};
 
-use super::update_ops::is_version_skipped;
+use super::update_state::is_version_skipped;
 use super::{SlingLauncher, UpdateInstallState};
 use crate::i18n::strings;
+use crate::settings_window::format_transfer_error;
+
+/// Bounded UI polling period (5 Hz max) reading the lock-free `TransferProgressTracker`.
+const DOWNLOAD_HEARTBEAT_MS: u64 = 200;
 
 impl SlingLauncher {
+    pub(super) fn cancel_active_download_tracker(&mut self) {
+        if let Some(tracker) = self.update_download_tracker.take() {
+            tracker.cancel();
+        }
+    }
+
     /// Probes installer capability (`can_self_update`, `managed_by`) and checks for any
     /// already-staged binary on disk off the UI thread. When running in Portable mode with
     /// auto-check enabled, automatically starts background download + SHA-256 verification.
@@ -22,12 +36,22 @@ impl SlingLauncher {
         };
         if matches!(
             &self.update_state.install_state,
-            UpdateInstallState::Downloading { version } if version == &info.version
+            UpdateInstallState::Downloading { version, .. } if version == &info.version
         ) || matches!(
             &self.update_state.install_state,
             UpdateInstallState::ReadyToInstall(staged) if staged.version == info.version
         ) {
             return;
+        }
+
+        // If a newer release arrived while an older version was downloading, cancel and reset
+        // the superseded download cleanly before advancing `reconcile_gen`.
+        if matches!(
+            self.update_state.install_state,
+            UpdateInstallState::Downloading { .. }
+        ) {
+            self.cancel_active_download_tracker();
+            self.update_state.install_state = UpdateInstallState::Idle;
         }
 
         self.update_state.reconcile_gen = self.update_state.reconcile_gen.wrapping_add(1);
@@ -84,7 +108,7 @@ impl SlingLauncher {
                     && !already_tried_auto
                 {
                     view.update_state.auto_download_attempted_version = Some(info.version.clone());
-                    view.start_update_download(info.version, false, cx);
+                    view.start_update_download(info.version, false, UpdateProxyMode::Auto, cx);
                 } else {
                     cx.notify();
                 }
@@ -95,35 +119,130 @@ impl SlingLauncher {
 
     /// Explicitly downloads, SHA-256 verifies, and stages the matching release archive off the UI thread.
     pub fn download_and_stage_update(&mut self, version: String, cx: &mut Context<Self>) {
-        self.start_update_download(version, true, cx);
+        self.start_update_download(version, true, UpdateProxyMode::Auto, cx);
     }
 
-    fn start_update_download(&mut self, version: String, manual: bool, cx: &mut Context<Self>) {
+    /// Cancels any active/stalled download and immediately retries bypassing Windows/env proxies.
+    pub fn retry_update_download_direct(&mut self, version: String, cx: &mut Context<Self>) {
+        self.cancel_active_download_tracker();
+        self.update_state.install_state = UpdateInstallState::Idle;
+        self.start_update_download(version, true, UpdateProxyMode::Direct, cx);
+    }
+
+    /// Cancels an active download immediately on the UI thread and signals the WinHTTP worker.
+    pub fn cancel_update_download(&mut self, cx: &mut Context<Self>) {
+        self.cancel_active_download_tracker();
+        if !matches!(
+            self.update_state.install_state,
+            UpdateInstallState::Downloading { .. }
+        ) {
+            return;
+        }
+        self.update_state.reconcile_gen = self.update_state.reconcile_gen.wrapping_add(1);
+        self.update_state.install_state = UpdateInstallState::Idle;
+        self.status_toast = Some((
+            strings(self.lang).toast_update_download_cancelled.into(),
+            true,
+        ));
+        cx.notify();
+    }
+
+    fn start_update_download(
+        &mut self,
+        version: String,
+        manual: bool,
+        proxy_mode: UpdateProxyMode,
+        cx: &mut Context<Self>,
+    ) {
         let Some(installer) = self.callbacks.update_installer.as_ref().map(Arc::clone) else {
             return;
         };
         if matches!(
             &self.update_state.install_state,
-            UpdateInstallState::Downloading { .. }
+            UpdateInstallState::Downloading { version: active, .. } if active == &version
         ) {
             return;
         }
+        // Clear `skipped_version` when the user explicitly requests downloading a skipped release
+        // so reopening Settings never hides their active download or staged update.
+        if manual && is_version_skipped(&version, &self.engine.config().update) {
+            self.persist_config_change(|cfg| cfg.update.skipped_version = None, cx);
+        }
+        self.cancel_active_download_tracker();
         self.update_state.reconcile_gen = self.update_state.reconcile_gen.wrapping_add(1);
         let dl_gen = self.update_state.reconcile_gen;
         let portable_mode = self.engine.paths().mode == StorageMode::Portable;
         let updates_dir = self.engine.paths().updates_dir();
         let ver_for_bg = version.clone();
 
+        let tracker = Arc::new(TransferProgressTracker::new(None));
+        self.update_download_tracker = Some(Arc::clone(&tracker));
+
+        let initial_progress = UpdateDownloadProgress::default();
         self.update_state.install_state = UpdateInstallState::Downloading {
             version: version.clone(),
+            progress: initial_progress,
         };
         cx.notify();
 
+        // Bounded 5 Hz UI heartbeat computing sliding-window speed & stall warnings even when
+        // WinHTTP is blocked inside a synchronous socket read on a stalled proxy.
+        let tick_tracker = Arc::clone(&tracker);
+        let tick_version = version.clone();
         cx.spawn(async move |this, cx| {
+            let mut meter = SpeedMeter::new();
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(DOWNLOAD_HEARTBEAT_MS))
+                    .await;
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        if view.update_state.reconcile_gen != dl_gen {
+                            return false;
+                        }
+                        if !matches!(
+                            &view.update_state.install_state,
+                            UpdateInstallState::Downloading { .. }
+                        ) {
+                            return false;
+                        }
+                        let raw = tick_tracker.snapshot();
+                        let next_progress = meter.observe(&raw);
+                        let changed = match &view.update_state.install_state {
+                            UpdateInstallState::Downloading { progress, .. } => {
+                                progress != &next_progress
+                            }
+                            _ => true,
+                        };
+                        if changed {
+                            view.update_state.install_state = UpdateInstallState::Downloading {
+                                version: tick_version.clone(),
+                                progress: next_progress,
+                            };
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |this, cx| {
+            let bg_tracker = Arc::clone(&tracker);
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    installer.download_and_stage(&ver_for_bg, portable_mode, &updates_dir)
+                    installer.download_and_stage_with_progress(
+                        &ver_for_bg,
+                        portable_mode,
+                        &updates_dir,
+                        proxy_mode,
+                        Some(bg_tracker.as_ref()),
+                    )
                 })
                 .await;
 
@@ -131,6 +250,7 @@ impl SlingLauncher {
                 if view.update_state.reconcile_gen != dl_gen {
                     return;
                 }
+                view.update_download_tracker = None;
                 let skipped = is_version_skipped(&version, &view.engine.config().update);
                 if skipped && !manual {
                     view.update_state.install_state = UpdateInstallState::Idle;
@@ -158,16 +278,21 @@ impl SlingLauncher {
                         }
                         cx.notify();
                     }
+                    Err(UpdateTransferError::Cancelled) => {
+                        view.update_state.install_state = UpdateInstallState::Idle;
+                        cx.notify();
+                    }
                     Err(err) => {
                         log_warn(&format!(
-                            "failed to download/stage Sling update v{version}: {err}"
+                            "failed to download/stage Sling update v{version}: {err:?}"
                         ));
-                        view.update_state.install_state = UpdateInstallState::Failed { version };
+                        let toast_msg = format_transfer_error(&err, view.lang);
+                        view.update_state.install_state = UpdateInstallState::Failed {
+                            version,
+                            error: err,
+                        };
                         if manual {
-                            view.status_toast = Some((
-                                strings(view.lang).toast_update_download_failed.into(),
-                                false,
-                            ));
+                            view.status_toast = Some((toast_msg.into(), false));
                         }
                         cx.notify();
                     }
@@ -219,6 +344,7 @@ impl SlingLauncher {
                     // being trapped on a broken "Quit & Install" button / phantom footer pill.
                     view.update_state.install_state = UpdateInstallState::Failed {
                         version: failed_ver,
+                        error: UpdateTransferError::InstallLaunchFailed(err.to_string()),
                     };
                     let msg = match view.lang {
                         UiLanguage::ZhCn => format!("启动更新安装失败: {err}"),

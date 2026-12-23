@@ -1,7 +1,10 @@
+use std::sync::atomic::AtomicBool;
+
 use serde::Deserialize;
 use sling_core::{
     GITHUB_RELEASES_LATEST_API, JsonHttpClient, ReleaseInfo, SemVer, SlingError, UpdateCheckError,
-    UpdateCheckOutcome, extract_iso_date_prefix, sanitize_release_url,
+    UpdateCheckOutcome, UpdateProxyMode, UpdateTransferError, extract_iso_date_prefix,
+    sanitize_release_url,
 };
 
 const UPDATE_HTTP_TIMEOUT_MS: u32 = 8_000;
@@ -48,6 +51,45 @@ pub fn check_github_latest_release_from(
                 _ => Err(UpdateCheckError::Network(err.to_string())),
             };
         }
+    };
+    parse_github_release_json(&raw, current_version)
+}
+
+/// Checks GitHub Releases with explicit proxy routing (`Auto` / `Direct`), cooperative
+/// cancellation, and structured [`UpdateTransferError`] diagnostics.
+pub fn check_github_latest_release_with_options(
+    http: &dyn JsonHttpClient,
+    current_version: &str,
+    proxy_mode: UpdateProxyMode,
+    cancel: Option<&AtomicBool>,
+) -> Result<UpdateCheckOutcome, UpdateCheckError> {
+    check_github_latest_release_with_options_from(
+        http,
+        GITHUB_RELEASES_LATEST_API,
+        current_version,
+        proxy_mode,
+        cancel,
+    )
+}
+
+/// Testable entry point for [`check_github_latest_release_with_options`].
+pub fn check_github_latest_release_with_options_from(
+    http: &dyn JsonHttpClient,
+    api_url: &str,
+    current_version: &str,
+    proxy_mode: UpdateProxyMode,
+    cancel: Option<&AtomicBool>,
+) -> Result<UpdateCheckOutcome, UpdateCheckError> {
+    let raw = match http.get_json_with_options(api_url, UPDATE_HTTP_TIMEOUT_MS, proxy_mode, cancel)
+    {
+        Ok((body, _route)) => body,
+        Err(UpdateTransferError::HttpStatus { code: 404, .. }) => {
+            return Ok(UpdateCheckOutcome::NoReleasePublished);
+        }
+        Err(UpdateTransferError::HttpStatus {
+            code: 403 | 429, ..
+        }) => return Err(UpdateCheckError::RateLimited),
+        Err(err) => return Err(UpdateCheckError::Transfer(err)),
     };
     parse_github_release_json(&raw, current_version)
 }
@@ -226,5 +268,103 @@ mod tests {
                 "must classify as Network error: {spoofed}"
             );
         }
+    }
+
+    struct TypedMockClient {
+        outcome: Result<(String, sling_core::NetworkRouteInfo), UpdateTransferError>,
+        seen_modes: std::sync::Mutex<Vec<UpdateProxyMode>>,
+    }
+
+    impl JsonHttpClient for TypedMockClient {
+        fn post_json(&self, _: &str, _: Option<&str>, _: &str, _: u32) -> SlingResult<String> {
+            unreachable!()
+        }
+
+        fn get_json_with_options(
+            &self,
+            _url: &str,
+            _timeout_ms: u32,
+            proxy_mode: UpdateProxyMode,
+            cancel: Option<&AtomicBool>,
+        ) -> Result<(String, sling_core::NetworkRouteInfo), UpdateTransferError> {
+            self.seen_modes.lock().unwrap().push(proxy_mode);
+            if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+                return Err(UpdateTransferError::Cancelled);
+            }
+            self.outcome.clone()
+        }
+    }
+
+    #[test]
+    fn check_with_options_maps_typed_proxy_errors_cancellation_and_404_429() {
+        let proxy_route = sling_core::NetworkRouteInfo::system_proxy("127.0.0.1:7897");
+
+        let timeout_client = TypedMockClient {
+            outcome: Err(UpdateTransferError::Timeout {
+                route: proxy_route.clone(),
+            }),
+            seen_modes: std::sync::Mutex::new(Vec::new()),
+        };
+        let err = check_github_latest_release_with_options(
+            &timeout_client,
+            "0.1.0",
+            UpdateProxyMode::Auto,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.can_retry_direct());
+        assert_eq!(
+            timeout_client.seen_modes.lock().unwrap().as_slice(),
+            &[UpdateProxyMode::Auto]
+        );
+
+        let cancel_flag = AtomicBool::new(true);
+        let cancelled = check_github_latest_release_with_options(
+            &timeout_client,
+            "0.1.0",
+            UpdateProxyMode::Direct,
+            Some(&cancel_flag),
+        )
+        .unwrap_err();
+        assert_eq!(
+            cancelled,
+            UpdateCheckError::Transfer(UpdateTransferError::Cancelled)
+        );
+
+        let not_found_client = TypedMockClient {
+            outcome: Err(UpdateTransferError::HttpStatus {
+                code: 404,
+                route: proxy_route.clone(),
+            }),
+            seen_modes: std::sync::Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            check_github_latest_release_with_options(
+                &not_found_client,
+                "0.1.0",
+                UpdateProxyMode::Direct,
+                None
+            )
+            .unwrap(),
+            UpdateCheckOutcome::NoReleasePublished
+        );
+
+        let rate_limited_client = TypedMockClient {
+            outcome: Err(UpdateTransferError::HttpStatus {
+                code: 429,
+                route: proxy_route,
+            }),
+            seen_modes: std::sync::Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            check_github_latest_release_with_options(
+                &rate_limited_client,
+                "0.1.0",
+                UpdateProxyMode::Auto,
+                None
+            )
+            .unwrap_err(),
+            UpdateCheckError::RateLimited
+        );
     }
 }

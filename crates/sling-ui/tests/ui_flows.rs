@@ -5258,3 +5258,614 @@ fn m612_welcome_studio_22px_scroll_hotkey_input_blur_ondemand_and_handoff(cx: &m
         "closing Welcome Studio in OnDemand mode must reveal Launcher cleanly"
     );
 }
+
+#[gpui_kit::test]
+fn update_progress_bar_mini_ring_cancel_and_direct_retry_recover_from_proxy_stall(
+    cx: &mut TestAppContext,
+) {
+    use sling_core::{
+        NetworkRouteInfo, StagedUpdate, TransferProgressTracker, UpdateProxyMode,
+        UpdateTransferError, UpdateTransferStage,
+    };
+
+    struct ProxyRecoverHttp {
+        seen_modes: Arc<Mutex<Vec<UpdateProxyMode>>>,
+        observed_cancel: Arc<AtomicBool>,
+    }
+
+    impl sling_core::JsonHttpClient for ProxyRecoverHttp {
+        fn post_json(&self, _: &str, _: Option<&str>, _: &str, _: u32) -> SlingResult<String> {
+            unreachable!()
+        }
+
+        fn inspect_proxy_route(
+            &self,
+            _https: bool,
+            proxy_mode: UpdateProxyMode,
+        ) -> NetworkRouteInfo {
+            match proxy_mode {
+                UpdateProxyMode::Auto => NetworkRouteInfo::system_proxy("127.0.0.1:7897"),
+                UpdateProxyMode::Direct => NetworkRouteInfo::direct(),
+            }
+        }
+
+        fn get_json_with_options(
+            &self,
+            _url: &str,
+            _timeout_ms: u32,
+            proxy_mode: UpdateProxyMode,
+            cancel: Option<&AtomicBool>,
+        ) -> Result<(String, NetworkRouteInfo), UpdateTransferError> {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                self.observed_cancel.store(true, Ordering::SeqCst);
+                return Err(UpdateTransferError::Cancelled);
+            }
+            self.seen_modes.lock().unwrap().push(proxy_mode);
+            match proxy_mode {
+                UpdateProxyMode::Auto => Err(UpdateTransferError::Timeout {
+                    route: NetworkRouteInfo::system_proxy("127.0.0.1:7897")
+                        .with_active_host("api.github.com"),
+                }),
+                UpdateProxyMode::Direct => Ok((
+                    r#"{
+                        "tag_name": "v9.9.0",
+                        "html_url": "https://github.com/Naza3/Sling/releases/tag/v9.9.0",
+                        "published_at": "2026-12-23T08:00:00Z"
+                    }"#
+                    .to_string(),
+                    NetworkRouteInfo::direct().with_active_host("api.github.com"),
+                )),
+            }
+        }
+    }
+
+    struct InteractiveProgressInstaller {
+        seen_modes: Arc<Mutex<Vec<UpdateProxyMode>>>,
+        observed_cancel: Arc<AtomicBool>,
+    }
+
+    impl sling_core::UpdateInstaller for InteractiveProgressInstaller {
+        fn can_self_update(&self) -> bool {
+            true
+        }
+
+        fn inspect_proxy_route(&self, proxy_mode: UpdateProxyMode) -> NetworkRouteInfo {
+            match proxy_mode {
+                UpdateProxyMode::Auto => NetworkRouteInfo::system_proxy("127.0.0.1:7897"),
+                UpdateProxyMode::Direct => NetworkRouteInfo::direct(),
+            }
+        }
+
+        fn download_and_stage(
+            &self,
+            _: &str,
+            _: bool,
+            _: &std::path::Path,
+        ) -> SlingResult<StagedUpdate> {
+            unreachable!("UI must invoke download_and_stage_with_progress")
+        }
+
+        fn download_and_stage_with_progress(
+            &self,
+            version: &str,
+            _portable_mode: bool,
+            staging_dir: &std::path::Path,
+            proxy_mode: UpdateProxyMode,
+            tracker: Option<&TransferProgressTracker>,
+        ) -> Result<StagedUpdate, UpdateTransferError> {
+            if tracker.is_some_and(TransferProgressTracker::is_cancelled) {
+                self.observed_cancel.store(true, Ordering::SeqCst);
+                return Err(UpdateTransferError::Cancelled);
+            }
+            self.seen_modes.lock().unwrap().push(proxy_mode);
+            if let Some(t) = tracker {
+                t.set_route(self.inspect_proxy_route(proxy_mode));
+                t.set_stage(UpdateTransferStage::Downloading);
+                t.set_total_bytes(Some(10 * 1024 * 1024));
+                t.record_chunk(4 * 1024 * 1024);
+            }
+            if proxy_mode == UpdateProxyMode::Auto {
+                return Err(UpdateTransferError::Stalled {
+                    waited_secs: 20,
+                    downloaded_bytes: 4 * 1024 * 1024,
+                    total_bytes: Some(10 * 1024 * 1024),
+                    route: NetworkRouteInfo::system_proxy("127.0.0.1:7897")
+                        .with_active_host("release-assets.githubusercontent.com"),
+                });
+            }
+            Ok(StagedUpdate {
+                version: version.to_string(),
+                staged_exe: staging_dir.join(format!("v{version}")).join("sling.exe"),
+                sha256_hex: "b".repeat(64),
+            })
+        }
+
+        fn launch_apply_on_exit(&self, _: &StagedUpdate) -> SlingResult<()> {
+            Ok(())
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = StoragePaths::from_root(StorageMode::Standard, tmp.path().join("standard"));
+    let engine = Arc::new(SlingEngine::bootstrap(paths).unwrap());
+    engine
+        .update_config(|cfg| {
+            cfg.update.auto_check_enabled = false;
+        })
+        .unwrap();
+    let executor = Arc::new(RecordingExecutor::default());
+    let http_modes = Arc::new(Mutex::new(Vec::new()));
+    let http_cancel = Arc::new(AtomicBool::new(false));
+    let dl_modes = Arc::new(Mutex::new(Vec::new()));
+    let dl_cancel = Arc::new(AtomicBool::new(false));
+
+    let http = Arc::new(ProxyRecoverHttp {
+        seen_modes: Arc::clone(&http_modes),
+        observed_cancel: Arc::clone(&http_cancel),
+    });
+    let installer = Arc::new(InteractiveProgressInstaller {
+        seen_modes: Arc::clone(&dl_modes),
+        observed_cancel: Arc::clone(&dl_cancel),
+    });
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        executor as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "zh-CN".to_string(),
+            update_http_client: Some(http as Arc<dyn sling_core::JsonHttpClient>),
+            update_installer: Some(installer as Arc<dyn sling_core::UpdateInstaller>),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    // 1. Open About, start manual check, verify spinner + immediate Cancel propagates cancel flag.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.open_settings_at_about(window, cx));
+    })
+    .unwrap();
+    let swin_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-update-check-now", cx);
+        swin.render_frame(cx);
+        assert!(
+            swin.try_find("settings-update-check-spinner").is_some(),
+            "manual check must render micro progress ring spinner while in flight"
+        );
+        assert!(swin.try_find("settings-update-check-cancel").is_some());
+        swin.click("settings-update-check-cancel", cx);
+        swin.render_frame(cx);
+        assert!(
+            swin.try_find("settings-update-check-now").is_some(),
+            "cancelling check must restore Check Now button immediately"
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        http_cancel.load(Ordering::SeqCst),
+        "cancelling check must propagate cooperative cancellation flag to HTTP worker"
+    );
+
+    // 2. Run check again -> proxy Timeout surfaces Direct Retry -> clicking discovers v9.9.0.
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.click("settings-update-check-now", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(
+            swin.try_find("settings-update-check-retry-direct")
+                .is_some(),
+            "proxy check timeout must expose one-click Direct Retry"
+        );
+        swin.click("settings-update-check-retry-direct", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        http_modes.lock().unwrap().as_slice(),
+        &[UpdateProxyMode::Auto, UpdateProxyMode::Direct]
+    );
+
+    // 3. Start download -> verify hairline linear progress bar, telemetry row, sidebar mini ring,
+    // main Launcher footer downloading pill + ring, and immediate Cancel propagation.
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-update-stage").is_some());
+        swin.click("settings-update-stage", cx);
+        swin.render_frame(cx);
+        assert!(
+            swin.try_find("settings-update-progress-bar").is_some(),
+            "About banner must render hairline linear progress bar during download"
+        );
+        assert!(
+            swin.try_find("settings-update-progress-meta").is_some(),
+            "About banner must render live download telemetry"
+        );
+        assert!(
+            swin.try_find("settings-tab-about-badge").is_some(),
+            "Sidebar About tab must render mini circular progress ring during download"
+        );
+        assert!(swin.try_find("settings-update-cancel").is_some());
+    })
+    .unwrap();
+
+    // Main Launcher footer shows the compact downloading pill with mini circular ring.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.prepare_for_show(window, cx));
+        window.render_frame(cx);
+        assert!(
+            window.try_find("footer-update-downloading-pill").is_some(),
+            "Launcher footer must surface downloading pill while download runs"
+        );
+        assert!(window.try_find("footer-update-progress-ring").is_some());
+    })
+    .unwrap();
+
+    // Cancel immediately restores stage button and signals background worker.
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.click("settings-update-cancel", cx);
+        swin.render_frame(cx);
+        assert!(
+            swin.try_find("settings-update-stage").is_some(),
+            "Cancel must restore download action immediately without waiting for dead socket"
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        dl_cancel.load(Ordering::SeqCst),
+        "Cancel must propagate cooperative cancellation flag to installer worker"
+    );
+
+    // 4. Retry over proxy hits Stalled -> exposes Direct Retry -> clicking succeeds to ReadyToInstall.
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.click("settings-update-stage", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(
+            swin.try_find("settings-update-retry-direct").is_some(),
+            "proxy stall failure must expose one-click Direct Retry"
+        );
+        swin.click("settings-update-retry-direct", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(
+            swin.try_find("settings-update-install").is_some(),
+            "Direct Retry must stage verified update and surface Quit & Install"
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        dl_modes.lock().unwrap().as_slice(),
+        &[UpdateProxyMode::Auto, UpdateProxyMode::Direct]
+    );
+}
+
+#[gpui_kit::test]
+fn update_edge_cases_newer_release_mid_download_check_error_preservation_and_22px_narrow_layout(
+    cx: &mut TestAppContext,
+) {
+    use sling_core::{
+        NetworkRouteInfo, StagedUpdate, TransferProgressTracker, UpdateProxyMode,
+        UpdateTransferError,
+    };
+
+    struct SequenceHttp {
+        responses: Mutex<Vec<Result<(String, NetworkRouteInfo), UpdateTransferError>>>,
+    }
+
+    impl sling_core::JsonHttpClient for SequenceHttp {
+        fn post_json(&self, _: &str, _: Option<&str>, _: &str, _: u32) -> SlingResult<String> {
+            unreachable!()
+        }
+
+        fn get_json_with_options(
+            &self,
+            _url: &str,
+            _timeout_ms: u32,
+            _proxy_mode: UpdateProxyMode,
+            _cancel: Option<&AtomicBool>,
+        ) -> Result<(String, NetworkRouteInfo), UpdateTransferError> {
+            self.responses.lock().unwrap().remove(0)
+        }
+    }
+
+    struct EdgeCaseInstaller {
+        started_versions: Arc<Mutex<Vec<String>>>,
+        apply_calls: Arc<AtomicUsize>,
+        fail_apply: Arc<AtomicBool>,
+    }
+
+    impl sling_core::UpdateInstaller for EdgeCaseInstaller {
+        fn can_self_update(&self) -> bool {
+            true
+        }
+
+        fn download_and_stage(
+            &self,
+            _: &str,
+            _: bool,
+            _: &std::path::Path,
+        ) -> SlingResult<StagedUpdate> {
+            unreachable!()
+        }
+
+        fn download_and_stage_with_progress(
+            &self,
+            version: &str,
+            _portable_mode: bool,
+            staging_dir: &std::path::Path,
+            _proxy_mode: UpdateProxyMode,
+            tracker: Option<&TransferProgressTracker>,
+        ) -> Result<StagedUpdate, UpdateTransferError> {
+            if tracker.is_some_and(TransferProgressTracker::is_cancelled) {
+                return Err(UpdateTransferError::Cancelled);
+            }
+            self.started_versions
+                .lock()
+                .unwrap()
+                .push(version.to_string());
+            Ok(StagedUpdate {
+                version: version.to_string(),
+                staged_exe: staging_dir.join(format!("v{version}")).join("sling.exe"),
+                sha256_hex: "c".repeat(64),
+            })
+        }
+
+        fn launch_apply_on_exit(&self, _: &StagedUpdate) -> SlingResult<()> {
+            self.apply_calls.fetch_add(1, Ordering::SeqCst);
+            if self.fail_apply.load(Ordering::SeqCst) {
+                return Err(sling_core::SlingError::Platform(
+                    "access denied spawning helper".into(),
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = StoragePaths::from_root(StorageMode::Standard, tmp.path().join("standard"));
+    let engine = Arc::new(SlingEngine::bootstrap(paths).unwrap());
+    engine
+        .update_config(|cfg| {
+            cfg.language = sling_core::LanguagePreference::EnUs;
+            cfg.font_size_px = 22;
+            cfg.layout_mode = sling_core::LauncherLayoutMode::Fullscreen;
+            cfg.update.auto_check_enabled = false;
+            cfg.update.last_seen_version = Some("9.8.0".into());
+            cfg.update.last_seen_release_url =
+                Some("https://github.com/Naza3/Sling/releases/tag/v9.8.0".into());
+            // Exercise minimum 680x500 Settings bounds at 22px English font (P1-8 regression).
+            cfg.settings_window = Some(sling_core::SettingsWindowBounds {
+                x: 40,
+                y: 40,
+                width: 680,
+                height: 500,
+                maximized: false,
+            });
+        })
+        .unwrap();
+
+    let proxy_route =
+        NetworkRouteInfo::system_proxy("127.0.0.1:7897").with_active_host("api.github.com");
+    let http = Arc::new(SequenceHttp {
+        responses: Mutex::new(vec![
+            // 1. Check while downloading v9.8.0 hits proxy Timeout (P1-2 + P1-8).
+            Err(UpdateTransferError::Timeout {
+                route: proxy_route.clone(),
+            }),
+            // 2. Check discovers newer v9.9.1 while v9.8.0 is downloading (P1-1).
+            Ok((
+                r#"{
+                    "tag_name": "v9.9.1",
+                    "html_url": "https://github.com/Naza3/Sling/releases/tag/v9.9.1",
+                    "published_at": "2026-12-23T09:00:00Z"
+                }"#
+                .to_string(),
+                NetworkRouteInfo::direct().with_active_host("api.github.com"),
+            )),
+        ]),
+    });
+    let started_versions = Arc::new(Mutex::new(Vec::new()));
+    let apply_calls = Arc::new(AtomicUsize::new(0));
+    let fail_apply = Arc::new(AtomicBool::new(true));
+    let installer = Arc::new(EdgeCaseInstaller {
+        started_versions: Arc::clone(&started_versions),
+        apply_calls: Arc::clone(&apply_calls),
+        fail_apply: Arc::clone(&fail_apply),
+    });
+    let executor = Arc::new(RecordingExecutor::default());
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        executor as Arc<dyn AppExecutor>,
+        LauncherCallbacks {
+            system_locale: "en-US".to_string(),
+            update_http_client: Some(http as Arc<dyn sling_core::JsonHttpClient>),
+            update_installer: Some(installer as Arc<dyn sling_core::UpdateInstaller>),
+            ..LauncherCallbacks::default()
+        },
+    );
+
+    // 1. Open About (cached v9.8.0) and start downloading v9.8.0.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.open_settings_at_about(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let swin_handle = settings_window_handle(cx, &launcher);
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        swin.click("settings-update-stage", cx);
+        swin.render_frame(cx);
+        assert!(swin.try_find("settings-update-progress-bar").is_some());
+        // Scroll updates card into view at 680x500 / 22px font, then click "Check Now"
+        // while v9.8.0 is actively downloading -> banner MUST remain visible (P1-2)!
+        swin.scroll(
+            "settings-about-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-240.0))),
+            cx,
+        );
+        swin.render_frame(cx);
+        swin.click("settings-update-check-now", cx);
+        swin.scroll(
+            "settings-about-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(240.0))),
+            cx,
+        );
+        swin.render_frame(cx);
+        assert!(
+            swin.try_find("settings-update-progress-bar").is_some(),
+            "clicking Check Now during download must keep progress bar & Cancel visible"
+        );
+    })
+    .unwrap();
+
+    // Verify Fullscreen Launchpad footer also surfaces the downloading pill while download runs.
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| l.prepare_for_show(window, cx));
+        window.render_frame(cx);
+        assert!(
+            window.try_find("footer-update-downloading-pill").is_some(),
+            "Fullscreen Launchpad footer must surface downloading pill while download runs"
+        );
+    })
+    .unwrap();
+
+    // Let check #1 hit proxy Timeout (and v9.8.0 stage to ReadyToInstall) -> verify P1-2, P1-6 & P1-8!
+    cx.run_until_parked();
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        // P1-2: Even after check error, ReadyToInstall banner stays visible (never orphaned).
+        assert!(
+            swin.try_find("settings-update-install").is_some(),
+            "verified update banner must stay visible after check error"
+        );
+        // Center the banner action row inside the 500px-tall 22px viewport before clicking.
+        swin.scroll(
+            "settings-about-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-120.0))),
+            cx,
+        );
+        swin.render_frame(cx);
+        // P1-6: Click Quit & Install -> local launch_apply_on_exit failure transitions to
+        // InstallLaunchFailed (must show Retry Download, NOT Retry Direct).
+        swin.click("settings-update-install", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(apply_calls.load(Ordering::SeqCst), 1);
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(
+            swin.try_find("settings-update-stage").is_some(),
+            "expected settings-update-stage after InstallLaunchFailed"
+        );
+        assert!(
+            swin.try_find("settings-update-retry-direct").is_none(),
+            "local InstallLaunchFailed must never offer network Retry Direct"
+        );
+
+        // P1-8: Scroll to updates card at 680px min width + 22px English font with 3 buttons
+        // (Check Now + Retry Direct + View Releases): status text must not be crushed and no
+        // button may overflow the right edge of the card.
+        swin.scroll(
+            "settings-about-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-240.0))),
+            cx,
+        );
+        swin.render_frame(cx);
+        let card = swin.find("settings-update-card").bounds();
+        let status = swin.find("settings-update-status").bounds();
+        assert!(
+            status.size.width >= px(200.0),
+            "settings-update-status must not be crushed beside action buttons: status={status:?}, card={card:?}"
+        );
+        for btn_id in [
+            "settings-update-check-now",
+            "settings-update-check-retry-direct",
+            "settings-update-open-releases",
+        ] {
+            let b = swin.find(btn_id).bounds();
+            assert!(
+                b.right() <= card.right() + px(1.0),
+                "{btn_id} overflowed right edge of card at 680px/22px: b={b:?}, card={card:?}"
+            );
+        }
+        swin.scroll(
+            "settings-about-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(240.0))),
+            cx,
+        );
+        swin.render_frame(cx);
+    })
+    .unwrap();
+
+    // P1-1: Queue check returning newer v9.9.1, then immediately start downloading v9.8.0 so
+    // v9.9.1 arrives while install_state == Downloading(v9.8.0) -> must cancel v9.8.0 cleanly
+    // and allow downloading v9.9.1 without deadlocking.
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.scroll(
+            "settings-about-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-240.0))),
+            cx,
+        );
+        swin.render_frame(cx);
+        swin.click("settings-update-check-now", cx);
+        swin.scroll(
+            "settings-about-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(240.0))),
+            cx,
+        );
+        swin.render_frame(cx);
+        swin.click("settings-update-stage", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    fail_apply.store(false, Ordering::SeqCst);
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(
+            swin.try_find("settings-update-install").is_none(),
+            "stale v9.8.0 completion must not resurrect ReadyToInstall after newer v9.9.1 arrived"
+        );
+        assert!(
+            swin.try_find("settings-update-stage").is_some(),
+            "newer v9.9.1 must reset stale v9.8.0 Downloading state back to Download Update"
+        );
+        swin.click("settings-update-stage", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(swin_handle, |_, swin, cx| {
+        swin.render_frame(cx);
+        assert!(
+            swin.try_find("settings-update-install").is_some(),
+            "clicking Download Update for newer v9.9.1 must not deadlock on stale v9.8.0 state"
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        started_versions.lock().unwrap().last().map(String::as_str),
+        Some("9.9.1"),
+        "v9.9.1 download must run after superseded v9.8.0 download is reset"
+    );
+}

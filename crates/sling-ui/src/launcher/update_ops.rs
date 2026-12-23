@@ -1,87 +1,35 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::Context;
 use sling_core::{
-    GITHUB_RELEASES_PAGE_URL, LaunchSpec, PackageManagerKind, ReleaseInfo, SemVer, StagedUpdate,
-    UiLanguage, UpdateCheckError, UpdateCheckOutcome, UpdateConfig, current_unix_epoch_secs,
-    effective_cached_update, is_trusted_release_url, is_update_check_due, log_warn,
+    GITHUB_RELEASES_PAGE_URL, LaunchSpec, SemVer, UiLanguage, UpdateCheckError, UpdateCheckOutcome,
+    UpdateProxyMode, UpdateTransferError, current_unix_epoch_secs, is_trusted_release_url,
+    is_update_check_due, log_warn,
 };
-use sling_engine::check_github_latest_release;
+use sling_engine::check_github_latest_release_with_options;
 
 use super::SlingLauncher;
+use super::update_state::{
+    ActiveUpdateCheck, UpdateCheckStatus, UpdateInstallState, format_update_error,
+    is_version_skipped,
+};
 use crate::i18n::strings;
 
 /// Minimum cooldown (12 hours) between failed passive update check attempts during long tray uptime.
 const PASSIVE_RETRY_BACKOFF_SECS: i64 = 12 * 60 * 60;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) enum UpdateCheckStatus {
-    #[default]
-    Idle,
-    Checking,
-    UpToDate {
-        latest_version: String,
-    },
-    NoReleasePublished,
-    Available(ReleaseInfo),
-    Error(UpdateCheckError),
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) enum UpdateInstallState {
-    #[default]
-    Idle,
-    Downloading {
-        version: String,
-    },
-    ReadyToInstall(StagedUpdate),
-    Failed {
-        version: String,
-    },
-}
-
-#[derive(Clone, Debug, Default)]
-pub(crate) struct UpdateUiState {
-    pub status: UpdateCheckStatus,
-    pub install_state: UpdateInstallState,
-    pub self_update_capable: Option<bool>,
-    pub managed_by: Option<PackageManagerKind>,
-    pub auto_download_attempted_version: Option<String>,
-    pub reconcile_gen: u64,
-    pub applying_update: bool,
-    pub in_flight: bool,
-    pub in_flight_manual: bool,
-    pub last_passive_attempt_epoch: Option<i64>,
-}
-
-impl UpdateUiState {
-    /// Clears transient per-visit status (`UpToDate` / `NoReleasePublished` / `Error` / one-off
-    /// manual `Available` for a skipped version) when reopening Settings while preserving active
-    /// in-flight checks. Unskipped updates still resolve automatically from `config.update`.
-    pub(crate) fn clear_transient_status(&mut self) {
-        if !matches!(self.status, UpdateCheckStatus::Checking) {
-            self.status = UpdateCheckStatus::Idle;
-        }
-    }
-
-    /// Resolves the release to display in the About banner: explicit live check results take
-    /// priority, falling back to an unskipped cached release persisted in `config.toml`.
-    pub(crate) fn resolved_available(&self, update_cfg: &UpdateConfig) -> Option<ReleaseInfo> {
-        match &self.status {
-            UpdateCheckStatus::Available(info) => Some(info.clone()),
-            UpdateCheckStatus::Idle => {
-                effective_cached_update(env!("CARGO_PKG_VERSION"), update_cfg)
-            }
-            UpdateCheckStatus::Checking
-            | UpdateCheckStatus::UpToDate { .. }
-            | UpdateCheckStatus::NoReleasePublished
-            | UpdateCheckStatus::Error(_) => None,
-        }
-    }
-}
+/// Heartbeat period for live elapsed/route feedback while checking for updates.
+const CHECK_HEARTBEAT_MS: u64 = 500;
 
 impl SlingLauncher {
+    pub(super) fn cancel_active_update_check_handle(&mut self) {
+        if let Some(active) = self.active_update_check.take() {
+            active.cancel();
+        }
+    }
+
     /// Returns `true` when an unskipped newer version is known (drives the subtle dot on Settings → About).
     pub fn has_pending_update_badge(&self) -> bool {
         let cfg = self.engine.config();
@@ -113,13 +61,48 @@ impl SlingLauncher {
             return;
         }
         self.update_state.last_passive_attempt_epoch = Some(now);
-        self.spawn_update_check(false, cx);
+        self.spawn_update_check(false, UpdateProxyMode::Auto, cx);
     }
 
     /// Runs an explicit user-initiated GitHub Releases check from Settings → About.
     /// If a passive check is already in flight, promotes it to manual so the user immediately
-    /// sees progress and completion feedback without issuing a duplicate request.
+    /// sees its real elapsed time, route, and completion feedback without issuing a duplicate request.
     pub fn check_for_updates_manual(&mut self, cx: &mut Context<Self>) {
+        self.check_for_updates_with_mode(UpdateProxyMode::Auto, cx);
+    }
+
+    /// Retries GitHub Releases check bypassing Windows system and environment proxies.
+    pub fn retry_update_check_direct(&mut self, cx: &mut Context<Self>) {
+        if self.update_state.in_flight {
+            self.cancel_update_check_inner(false, cx);
+        }
+        self.check_for_updates_with_mode(UpdateProxyMode::Direct, cx);
+    }
+
+    /// Cancels an active update check immediately on the UI thread and signals the worker.
+    pub fn cancel_update_check(&mut self, cx: &mut Context<Self>) {
+        self.cancel_update_check_inner(true, cx);
+    }
+
+    fn cancel_update_check_inner(&mut self, show_toast: bool, cx: &mut Context<Self>) {
+        self.cancel_active_update_check_handle();
+        if !self.update_state.in_flight
+            && !matches!(self.update_state.status, UpdateCheckStatus::Checking { .. })
+        {
+            return;
+        }
+        self.update_state.check_gen = self.update_state.check_gen.wrapping_add(1);
+        self.update_state.in_flight = false;
+        self.update_state.in_flight_manual = false;
+        self.update_state.status = UpdateCheckStatus::Idle;
+        if show_toast {
+            self.status_toast =
+                Some((strings(self.lang).toast_update_check_cancelled.into(), true));
+        }
+        cx.notify();
+    }
+
+    fn check_for_updates_with_mode(&mut self, proxy_mode: UpdateProxyMode, cx: &mut Context<Self>) {
         if self.callbacks.update_http_client.is_none() {
             self.status_toast = Some((strings(self.lang).toast_ai_no_http.into(), false));
             cx.notify();
@@ -128,35 +111,108 @@ impl SlingLauncher {
         if self.update_state.in_flight {
             if !self.update_state.in_flight_manual {
                 self.update_state.in_flight_manual = true;
-                self.update_state.status = UpdateCheckStatus::Checking;
+                let (elapsed_secs, route) = self
+                    .active_update_check
+                    .as_ref()
+                    .map_or((0, None), ActiveUpdateCheck::snapshot);
+                self.update_state.status = UpdateCheckStatus::Checking {
+                    elapsed_secs,
+                    route,
+                };
                 cx.notify();
             }
             return;
         }
         self.update_state.last_passive_attempt_epoch = Some(current_unix_epoch_secs());
-        self.update_state.status = UpdateCheckStatus::Checking;
+        self.update_state.status = UpdateCheckStatus::Checking {
+            elapsed_secs: 0,
+            route: None,
+        };
         cx.notify();
-        self.spawn_update_check(true, cx);
+        self.spawn_update_check(true, proxy_mode, cx);
     }
 
-    fn spawn_update_check(&mut self, manual: bool, cx: &mut Context<Self>) {
+    fn spawn_update_check(
+        &mut self,
+        manual: bool,
+        proxy_mode: UpdateProxyMode,
+        cx: &mut Context<Self>,
+    ) {
         let Some(http) = self.callbacks.update_http_client.as_ref().map(Arc::clone) else {
             return;
         };
+        self.cancel_active_update_check_handle();
+        let active = ActiveUpdateCheck::new();
+        let cancel = Arc::clone(&active.cancel);
+        let route_for_bg = Arc::clone(&active.route);
+        let route_for_tick = Arc::clone(&active.route);
+        let started_at = active.started_at;
+        self.active_update_check = Some(active);
+
+        self.update_state.check_gen = self.update_state.check_gen.wrapping_add(1);
+        let my_gen = self.update_state.check_gen;
         self.update_state.in_flight = true;
         self.update_state.in_flight_manual = manual;
         let current_version = env!("CARGO_PKG_VERSION");
 
+        // Lightweight 2 Hz elapsed/route heartbeat active ONLY while the check is in flight.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(CHECK_HEARTBEAT_MS))
+                    .await;
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        if view.update_state.check_gen != my_gen || !view.update_state.in_flight {
+                            return false;
+                        }
+                        if view.update_state.in_flight_manual {
+                            let elapsed_secs = started_at.elapsed().as_secs();
+                            let route = route_for_tick.lock().ok().and_then(|g| g.clone());
+                            let next = UpdateCheckStatus::Checking {
+                                elapsed_secs,
+                                route,
+                            };
+                            if view.update_state.status != next {
+                                view.update_state.status = next;
+                                cx.notify();
+                            }
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { check_github_latest_release(http.as_ref(), current_version) })
+                .spawn(async move {
+                    let route = http.inspect_proxy_route(true, proxy_mode);
+                    if let Ok(mut guard) = route_for_bg.lock() {
+                        *guard = Some(route);
+                    }
+                    check_github_latest_release_with_options(
+                        http.as_ref(),
+                        current_version,
+                        proxy_mode,
+                        Some(&cancel),
+                    )
+                })
                 .await;
 
             let _ = this.update(cx, |view, cx| {
+                if view.update_state.check_gen != my_gen {
+                    return;
+                }
                 let manual = view.update_state.in_flight_manual;
                 view.update_state.in_flight = false;
                 view.update_state.in_flight_manual = false;
+                view.active_update_check = None;
                 let now = current_unix_epoch_secs();
                 match result {
                     Ok(UpdateCheckOutcome::UpdateAvailable(info)) => {
@@ -210,6 +266,7 @@ impl SlingLauncher {
                             },
                             cx,
                         );
+                        view.cancel_active_download_tracker();
                         view.update_state.reconcile_gen =
                             view.update_state.reconcile_gen.wrapping_add(1);
                         view.update_state.install_state = UpdateInstallState::Idle;
@@ -234,6 +291,7 @@ impl SlingLauncher {
                             },
                             cx,
                         );
+                        view.cancel_active_download_tracker();
                         view.update_state.reconcile_gen =
                             view.update_state.reconcile_gen.wrapping_add(1);
                         view.update_state.install_state = UpdateInstallState::Idle;
@@ -244,6 +302,10 @@ impl SlingLauncher {
                         } else {
                             view.update_state.status = UpdateCheckStatus::Idle;
                         }
+                        cx.notify();
+                    }
+                    Err(UpdateCheckError::Transfer(UpdateTransferError::Cancelled)) => {
+                        view.update_state.status = UpdateCheckStatus::Idle;
                         cx.notify();
                     }
                     Err(err) => {
@@ -322,6 +384,7 @@ impl SlingLauncher {
             },
             cx,
         );
+        self.cancel_active_download_tracker();
         self.update_state.reconcile_gen = self.update_state.reconcile_gen.wrapping_add(1);
         self.update_state.status = UpdateCheckStatus::Idle;
         self.update_state.install_state = UpdateInstallState::Idle;
@@ -348,24 +411,5 @@ impl SlingLauncher {
             true,
         ));
         cx.notify();
-    }
-}
-
-pub(crate) fn is_version_skipped(version: &str, cfg: &UpdateConfig) -> bool {
-    let Some(parsed) = SemVer::parse(version) else {
-        return false;
-    };
-    cfg.skipped_version
-        .as_deref()
-        .and_then(SemVer::parse)
-        .is_some_and(|skipped| skipped == parsed)
-}
-
-pub(crate) fn format_update_error(err: &UpdateCheckError, lang: UiLanguage) -> String {
-    let t = strings(lang);
-    match err {
-        UpdateCheckError::RateLimited => t.about_update_err_rate_limit.to_string(),
-        UpdateCheckError::Network(_) => t.about_update_err_network.to_string(),
-        UpdateCheckError::InvalidResponse(_) => t.about_update_err_invalid.to_string(),
     }
 }

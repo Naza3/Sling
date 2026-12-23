@@ -1,20 +1,20 @@
-use std::time::{Duration, UNIX_EPOCH};
-
 use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    TestSupportExt as _,
+    Context, InteractiveElement, IntoElement, ParentElement, Styled, TestSupportExt as _,
     assets::IconName,
     component::{Icon, StyledExt as _, h_flex, v_flex},
     div,
+    prelude::FluentBuilder as _,
 };
-use sling_core::{
-    GITHUB_RELEASES_PAGE_URL, StorageMode, UiLanguage, UpdateConfig, format_utc_timestamp,
-};
+use sling_core::{StorageMode, TransferHealth, UiLanguage, UpdateConfig};
 
-use super::{SlingSettingsWindow, about::diag_action_btn};
+use super::{
+    SlingSettingsWindow,
+    about::diag_action_btn,
+    update_progress::{format_download_telemetry, format_transfer_error, hairline_progress_bar},
+};
 use crate::{
     i18n::strings,
-    launcher::{UpdateCheckStatus, UpdateInstallState, UpdateUiState, format_update_error},
+    launcher::{UpdateInstallState, UpdateUiState},
     theme::{Palette, s},
     widgets::flag_chip,
 };
@@ -33,37 +33,128 @@ pub(super) fn render_update_banner_if_available(
     let ver_str = info.version;
     let skip_ver = ver_str.clone();
     let stage_ver = ver_str.clone();
+    let direct_ver = ver_str.clone();
 
     let is_ready = matches!(
         &update_state.install_state,
         UpdateInstallState::ReadyToInstall(staged) if staged.version == ver_str
     );
-    let is_downloading = matches!(
-        &update_state.install_state,
-        UpdateInstallState::Downloading { version } if version == &ver_str
-    );
-    let is_failed = matches!(
-        &update_state.install_state,
-        UpdateInstallState::Failed { version } if version == &ver_str
-    );
+    let active_progress = match &update_state.install_state {
+        UpdateInstallState::Downloading { version, progress } if version == &ver_str => {
+            Some(progress)
+        }
+        _ => None,
+    };
+    let failed_error = match &update_state.install_state {
+        UpdateInstallState::Failed { version, error } if version == &ver_str => Some(error),
+        _ => None,
+    };
+    let is_downloading = active_progress.is_some();
+    let is_failed = failed_error.is_some();
+    let is_stalled =
+        active_progress.is_some_and(|prog| matches!(prog.health, TransferHealth::Stalled { .. }));
+    let is_slow = active_progress.is_some_and(|prog| matches!(prog.health, TransferHealth::Slow));
     let managed_pm = update_state.managed_by;
     let can_stage = update_state.self_update_capable == Some(true) && managed_pm.is_none();
 
-    let headline = match (lang, is_ready) {
-        (UiLanguage::ZhCn, true) => format!("新版本 v{ver_str} 已下载就绪"),
-        (UiLanguage::EnUs, true) => format!("Version v{ver_str} ready to install"),
-        (UiLanguage::ZhCn, false) => format!("发现新版本 v{ver_str}"),
-        (UiLanguage::EnUs, false) => format!("New version v{ver_str} available"),
+    let headline = match (lang, is_ready, is_downloading, is_stalled) {
+        (UiLanguage::ZhCn, true, _, _) => format!("新版本 v{ver_str} 已下载就绪"),
+        (UiLanguage::EnUs, true, _, _) => format!("Version v{ver_str} ready to install"),
+        (UiLanguage::ZhCn, false, true, true) => format!("下载 v{ver_str} 已停滞"),
+        (UiLanguage::EnUs, false, true, true) => format!("Download of v{ver_str} stalled"),
+        (UiLanguage::ZhCn, false, true, false) => format!("正在准备 v{ver_str}"),
+        (UiLanguage::EnUs, false, true, false) => format!("Preparing v{ver_str}"),
+        (UiLanguage::ZhCn, false, false, _) => format!("发现新版本 v{ver_str}"),
+        (UiLanguage::EnUs, false, false, _) => format!("New version v{ver_str} available"),
     };
 
-    let detail_hint = if is_ready {
-        t.about_update_ready_hint.to_string()
-    } else if is_downloading {
-        t.about_update_downloading.to_string()
-    } else if is_failed {
-        t.about_update_download_failed.to_string()
+    let banner_bg = if is_stalled {
+        p.warning_bg
+    } else {
+        p.accent_soft
+    };
+    let banner_border = if is_stalled {
+        p.warning_border
+    } else {
+        p.accent_border
+    };
+    let headline_color = if is_stalled { p.warning } else { p.accent_text };
+
+    let mut title_row = h_flex()
+        .flex_wrap()
+        .items_center()
+        .gap(s(6.0))
+        .child(
+            Icon::new(IconName::Sparkles)
+                .size(s(12.5))
+                .text_color(headline_color),
+        )
+        .child(
+            div()
+                .text_size(s(11.5))
+                .font_semibold()
+                .text_color(headline_color)
+                .child(headline),
+        );
+    if is_ready {
+        title_row = title_row.child(flag_chip("SHA-256", p));
+    }
+    if let Some(route) = active_progress.and_then(|prog| prog.route.as_ref()) {
+        title_row = title_row.child(flag_chip(route.format_label(lang), p));
+    }
+    if let Some(date) = info.published_date.as_deref() {
+        title_row = title_row.child(flag_chip(date, p));
+    }
+
+    let progress_block = active_progress.map(|prog| {
+        let (telemetry, hint) = format_download_telemetry(prog, lang);
+        let meta_color = if is_stalled {
+            p.warning
+        } else {
+            p.text_secondary
+        };
+        v_flex()
+            .gap(s(4.5))
+            .child(hairline_progress_bar(
+                "settings-update-progress-bar",
+                prog.percent,
+                is_stalled,
+                p,
+            ))
+            .child(
+                div()
+                    .id("settings-update-progress-meta")
+                    .test_support()
+                    .text_size(s(10.5))
+                    .line_height(s(14.5))
+                    .text_color(meta_color)
+                    .child(telemetry),
+            )
+            .when_some(hint, |col, msg| {
+                col.child(
+                    div()
+                        .id("settings-update-stall-hint")
+                        .test_support()
+                        .text_size(s(10.0))
+                        .line_height(s(14.0))
+                        .text_color(if is_stalled || is_slow {
+                            p.warning
+                        } else {
+                            p.text_muted
+                        })
+                        .child(msg),
+                )
+            })
+    });
+
+    let detail_hint = if is_downloading {
+        None
+    } else if is_ready {
+        Some(t.about_update_ready_hint.to_string())
+    } else if let Some(err) = failed_error {
+        Some(format_transfer_error(err, lang))
     } else if let Some(pm) = managed_pm {
-        match lang {
+        Some(match lang {
             UiLanguage::ZhCn => format!(
                 "当前由 {} 托管，推荐使用 `{}` 升级以保持清单同步",
                 pm.display_name(),
@@ -74,36 +165,19 @@ pub(super) fn render_update_banner_if_available(
                 pm.display_name(),
                 pm.upgrade_command()
             ),
-        }
+        })
     } else {
-        match storage_mode {
+        Some(match storage_mode {
             StorageMode::Portable => t.about_update_hint_portable.to_string(),
             StorageMode::Standard => t.about_update_hint_standard.to_string(),
-        }
+        })
     };
 
-    let mut title_row = h_flex()
-        .flex_wrap()
-        .items_center()
-        .gap(s(6.0))
-        .child(
-            Icon::new(IconName::Sparkles)
-                .size(s(12.5))
-                .text_color(p.accent_text),
-        )
-        .child(
-            div()
-                .text_size(s(11.5))
-                .font_semibold()
-                .text_color(p.accent_text)
-                .child(headline),
-        );
-    if is_ready {
-        title_row = title_row.child(flag_chip("SHA-256", p));
-    }
-    if let Some(date) = info.published_date.as_deref() {
-        title_row = title_row.child(flag_chip(date, p));
-    }
+    let show_direct_retry = (is_stalled
+        && active_progress
+            .and_then(|prog| prog.route.as_ref())
+            .is_some_and(sling_core::NetworkRouteInfo::uses_proxy))
+        || failed_error.is_some_and(|err| err.can_retry_direct());
 
     let mut actions = h_flex().flex_wrap().gap(s(6.0));
     if is_ready {
@@ -138,7 +212,31 @@ pub(super) fn render_update_banner_if_available(
                 this.copy_package_manager_upgrade_cmd(pm, cx);
             }),
         ));
-    } else if can_stage && !is_downloading {
+    } else if is_downloading {
+        if show_direct_retry {
+            let v = direct_ver.clone();
+            actions = actions.child(diag_action_btn(
+                "settings-update-retry-direct",
+                IconName::Zap,
+                t.about_update_retry_direct_btn,
+                true,
+                p,
+                cx.listener(move |this, _, _, cx| {
+                    this.retry_update_download_direct(v.clone(), cx);
+                }),
+            ));
+        }
+        actions = actions.child(diag_action_btn(
+            "settings-update-cancel",
+            IconName::X,
+            t.about_update_cancel_btn,
+            false,
+            p,
+            cx.listener(|this, _, _, cx| {
+                this.cancel_update_download(cx);
+            }),
+        ));
+    } else if can_stage {
         actions = actions.child(diag_action_btn(
             "settings-update-stage",
             IconName::Rocket,
@@ -147,15 +245,28 @@ pub(super) fn render_update_banner_if_available(
             } else {
                 t.about_update_stage_btn
             },
-            true,
+            !show_direct_retry,
             p,
             cx.listener(move |this, _, _, cx| {
                 this.download_and_stage_update(stage_ver.clone(), cx);
             }),
         ));
+        if show_direct_retry {
+            actions = actions.child(diag_action_btn(
+                "settings-update-retry-direct",
+                IconName::Zap,
+                t.about_update_retry_direct_btn,
+                true,
+                p,
+                cx.listener(move |this, _, _, cx| {
+                    this.retry_update_download_direct(direct_ver.clone(), cx);
+                }),
+            ));
+        }
     }
 
-    let release_btn_primary = !is_ready && managed_pm.is_none() && (!can_stage || is_downloading);
+    let release_btn_primary =
+        !is_ready && managed_pm.is_none() && (!can_stage || (is_downloading && !show_direct_retry));
     actions = actions
         .child(diag_action_btn(
             "settings-update-download",
@@ -182,182 +293,27 @@ pub(super) fn render_update_banner_if_available(
         v_flex()
             .id("settings-update-banner")
             .test_support()
-            .gap(s(6.0))
+            .gap(s(6.5))
             .p(s(12.0))
             .rounded(s(10.0))
-            .bg(p.accent_soft)
+            .bg(banner_bg)
             .border_1()
-            .border_color(p.accent_border)
+            .border_color(banner_border)
             .child(title_row)
-            .child(
-                div()
-                    .text_size(s(10.5))
-                    .line_height(s(15.0))
-                    .text_color(if is_failed {
-                        p.danger
-                    } else {
-                        p.text_secondary
-                    })
-                    .child(detail_hint),
-            )
+            .when_some(progress_block, |col, block| col.child(block))
+            .when_some(detail_hint, |col, hint| {
+                col.child(
+                    div()
+                        .text_size(s(10.5))
+                        .line_height(s(15.0))
+                        .text_color(if is_failed {
+                            p.danger
+                        } else {
+                            p.text_secondary
+                        })
+                        .child(hint),
+                )
+            })
             .child(actions),
     )
-}
-
-pub(super) fn render_updates_card(
-    update_cfg: &UpdateConfig,
-    update_state: &UpdateUiState,
-    lang: UiLanguage,
-    p: &Palette,
-    cx: &mut Context<SlingSettingsWindow>,
-) -> impl IntoElement + use<> {
-    let t = strings(lang);
-    let is_checking = matches!(update_state.status, UpdateCheckStatus::Checking);
-    let auto_on = update_cfg.auto_check_enabled;
-    let hover_bg = p.pill_hover_bg;
-
-    let (status_text, status_color) = match &update_state.status {
-        UpdateCheckStatus::Checking => (t.about_update_checking.to_string(), p.accent_text),
-        UpdateCheckStatus::UpToDate { latest_version } => (
-            match lang {
-                UiLanguage::ZhCn => format!("当前已是最新版本（v{latest_version}）"),
-                UiLanguage::EnUs => format!("Up to date (v{latest_version})"),
-            },
-            p.success,
-        ),
-        UpdateCheckStatus::NoReleasePublished => {
-            (t.about_update_no_release.to_string(), p.text_muted)
-        }
-        UpdateCheckStatus::Error(err) => (format_update_error(err, lang), p.danger),
-        UpdateCheckStatus::Available(info) => (
-            match lang {
-                UiLanguage::ZhCn => format!("检测到新版本 v{}（上方可下载或安装）", info.version),
-                UiLanguage::EnUs => {
-                    format!("Version v{} available (see banner above)", info.version)
-                }
-            },
-            p.accent_text,
-        ),
-        UpdateCheckStatus::Idle => (format_last_checked(update_cfg, lang), p.text_muted),
-    };
-
-    v_flex()
-        .id("settings-update-card")
-        .test_support()
-        .gap(s(8.0))
-        .p(s(12.0))
-        .rounded(s(10.0))
-        .bg(p.card_bg)
-        .border_1()
-        .border_color(p.card_border)
-        .child(
-            h_flex()
-                .flex_wrap()
-                .justify_between()
-                .items_center()
-                .gap(s(6.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(s(11.5))
-                        .font_semibold()
-                        .text_color(p.text_primary)
-                        .child(t.about_update_heading),
-                )
-                .child(
-                    div()
-                        .id("settings-update-auto-toggle")
-                        .test_support()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .px(s(8.5))
-                        .py(s(3.0))
-                        .rounded(s(6.0))
-                        .cursor_pointer()
-                        .border_1()
-                        .text_size(s(10.0))
-                        .bg(if auto_on { p.accent_soft } else { p.kbd_bg })
-                        .border_color(if auto_on {
-                            p.accent_border
-                        } else {
-                            p.card_border
-                        })
-                        .text_color(if auto_on { p.accent_text } else { p.text_muted })
-                        .hover(move |st| st.bg(if auto_on { p.accent_soft } else { hover_bg }))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_auto_update_check(cx);
-                        }))
-                        .child(if auto_on {
-                            t.about_update_auto_on
-                        } else {
-                            t.about_update_auto_off
-                        }),
-                ),
-        )
-        .child(
-            h_flex()
-                .flex_wrap()
-                .justify_between()
-                .items_center()
-                .gap(s(8.0))
-                .child(
-                    div()
-                        .id("settings-update-status")
-                        .test_support()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(s(10.5))
-                        .line_height(s(14.5))
-                        .text_color(status_color)
-                        .child(status_text),
-                )
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .flex_wrap()
-                        .gap(s(6.0))
-                        .child(diag_action_btn(
-                            "settings-update-check-now",
-                            IconName::Zap,
-                            if is_checking {
-                                t.about_update_checking
-                            } else {
-                                t.about_update_check_btn
-                            },
-                            false,
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.check_for_updates_manual(cx);
-                            }),
-                        ))
-                        .child(diag_action_btn(
-                            "settings-update-open-releases",
-                            IconName::Globe,
-                            t.about_update_open_releases,
-                            false,
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.open_release_url(GITHUB_RELEASES_PAGE_URL.to_string(), cx);
-                            }),
-                        )),
-                ),
-        )
-}
-
-fn format_last_checked(cfg: &UpdateConfig, lang: UiLanguage) -> String {
-    if cfg.last_checked_epoch_secs <= 0 {
-        return strings(lang).about_update_never.to_string();
-    }
-    let Some(checked_time) =
-        UNIX_EPOCH.checked_add(Duration::from_secs(cfg.last_checked_epoch_secs as u64))
-    else {
-        return strings(lang).about_update_never.to_string();
-    };
-    let ts = format_utc_timestamp(checked_time);
-    let date = ts.split('T').next().unwrap_or(&ts);
-    match lang {
-        UiLanguage::ZhCn => format!("上次检查：{date}（UTC）· 无后台常驻更新服务"),
-        UiLanguage::EnUs => format!("Last checked: {date} UTC · No background updater service"),
-    }
 }

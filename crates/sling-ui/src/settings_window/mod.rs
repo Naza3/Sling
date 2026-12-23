@@ -1,5 +1,6 @@
 mod about;
 mod about_updates;
+mod about_updates_card;
 mod ai_controls;
 mod ai_section;
 mod appearance;
@@ -13,6 +14,9 @@ mod ops_appearance;
 mod shell;
 mod sidebar;
 mod sources;
+mod update_progress;
+
+pub(crate) use self::update_progress::{format_transfer_error, mini_progress_ring};
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -350,6 +354,6 @@ pub(crate) struct SettingsRenderSnapshot {
     pub ai_running: bool,
     pub ai_probe_state: crate::launcher::AiProbeUiState,
     pub update_state: crate::launcher::UpdateUiState,
-    pub has_update_badge: bool,
+    pub about_badge: crate::launcher::SidebarAboutBadge,
     pub status_toast: Option<(SharedString, bool)>,
 }

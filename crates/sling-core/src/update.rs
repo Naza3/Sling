@@ -3,7 +3,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::is_safe_web_url;
+use crate::{UpdateTransferError, is_safe_web_url};
 
 /// Canonical GitHub repository slug (`owner/repo`) for Sling releases.
 pub const GITHUB_REPO_SLUG: &str = "Naza3/Sling";
@@ -225,10 +225,18 @@ pub enum UpdateCheckOutcome {
 pub enum UpdateCheckError {
     /// GitHub unauthenticated API rate limit reached (HTTP 403 / 429).
     RateLimited,
-    /// Transport, DNS, TLS, timeout, or unexpected HTTP status failure.
+    /// Legacy/generic transport failure string.
     Network(String),
+    /// Typed transport / proxy / timeout / DNS / TLS error with active route context.
+    Transfer(UpdateTransferError),
     /// Remote payload was not valid GitHub Release JSON or lacked a valid SemVer `tag_name`.
     InvalidResponse(String),
+}
+
+impl UpdateCheckError {
+    pub fn can_retry_direct(&self) -> bool {
+        matches!(self, Self::Transfer(err) if err.can_retry_direct())
+    }
 }
 
 /// Extracts a validated `YYYY-MM-DD` date prefix from an ISO-8601 timestamp or plain date string.

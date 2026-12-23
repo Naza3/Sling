@@ -8,14 +8,17 @@ use gpui_kit::{
     px,
 };
 
-use super::{SettingsTab, SlingSettingsWindow};
-use crate::theme::{Palette, s};
+use super::{SettingsTab, SlingSettingsWindow, update_progress::mini_progress_ring};
+use crate::{
+    launcher::SidebarAboutBadge,
+    theme::{Palette, s},
+};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_sidebar(
     active_tab: SettingsTab,
     cat_count: usize,
-    has_update_badge: bool,
+    about_badge: SidebarAboutBadge,
     mode_label: &'static str,
     storage_root: &str,
     t: &'static crate::i18n::Strings,
@@ -142,17 +145,39 @@ pub(super) fn render_sidebar(
                                     .child(cat_count.to_string()),
                             )
                         })
-                        .when(tab == SettingsTab::About && has_update_badge, |row| {
-                            row.child(
-                                div()
-                                    .id("settings-tab-about-badge")
-                                    .test_support()
-                                    .flex_none()
-                                    .size(s(6.5))
-                                    .rounded_full()
-                                    .bg(p.accent),
-                            )
-                        })
+                        .when(
+                            tab == SettingsTab::About && about_badge != SidebarAboutBadge::None,
+                            |row| match about_badge {
+                                SidebarAboutBadge::None => row,
+                                SidebarAboutBadge::Dot => row.child(
+                                    div()
+                                        .id("settings-tab-about-badge")
+                                        .test_support()
+                                        .flex_none()
+                                        .size(s(6.5))
+                                        .rounded_full()
+                                        .bg(p.accent),
+                                ),
+                                SidebarAboutBadge::Ready => row.child(
+                                    div()
+                                        .id("settings-tab-about-badge")
+                                        .test_support()
+                                        .flex_none()
+                                        .size(s(6.5))
+                                        .rounded_full()
+                                        .bg(p.success),
+                                ),
+                                SidebarAboutBadge::Downloading { percent, stalled } => {
+                                    row.child(mini_progress_ring(
+                                        "settings-tab-about-badge",
+                                        percent,
+                                        stalled,
+                                        if stalled { p.warning } else { p.accent },
+                                        14.0,
+                                    ))
+                                }
+                            },
+                        )
                 })),
         )
         .child(

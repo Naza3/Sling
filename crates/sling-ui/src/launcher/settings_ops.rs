@@ -407,7 +407,7 @@ impl SlingLauncher {
                     .or_insert(0) += 1;
             }
         }
-        let has_update_badge = self.update_state.resolved_available(&cfg.update).is_some();
+        let about_badge = self.update_state.sidebar_badge(&cfg.update);
         SettingsRenderSnapshot {
             config: cfg,
             storage_mode: paths.mode,
@@ -436,7 +436,7 @@ impl SlingLauncher {
             ai_running: self.ai_running,
             ai_probe_state: self.ai_probe_state.clone(),
             update_state: self.update_state.clone(),
-            has_update_badge,
+            about_badge,
             status_toast: self.status_toast.clone(),
         }
     }

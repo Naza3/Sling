@@ -251,7 +251,7 @@ impl Render for SlingSettingsWindow {
             .child(render_sidebar(
                 self.active_tab,
                 cat_count,
-                snap.has_update_badge,
+                snap.about_badge,
                 mode_label,
                 &snap.storage_root,
                 t,

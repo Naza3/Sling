@@ -23,6 +23,7 @@ mod roots_ops;
 mod settings_ops;
 mod update_install_ops;
 mod update_ops;
+mod update_state;
 mod welcome_ops;
 mod window_ops;
 
@@ -39,7 +40,7 @@ use gpui_kit::{
 };
 use sling_core::{
     AppExecutor, AppId, BackdropStyle, DeduplicationPolicy, LanguagePreference, LauncherLayoutMode,
-    ResidencyMode, SlingConfig, ThemePreference, UiLanguage, ViewMode,
+    ResidencyMode, SlingConfig, ThemePreference, TransferProgressTracker, UiLanguage, ViewMode,
 };
 use sling_engine::{IndexSnapshot, SlingEngine};
 
@@ -49,10 +50,12 @@ pub use self::callbacks::LauncherCallbacks;
 pub use self::category_ops::GridCategoryFilter;
 use self::file_search_ops::FileSearchUiState;
 use self::focus_ops::FocusDomain;
+pub(crate) use self::footer::render_footer_update_pill;
 pub use self::keybindings::*;
 use self::query::project_items;
-pub(crate) use self::update_ops::{
-    UpdateCheckStatus, UpdateInstallState, UpdateUiState, format_update_error,
+pub(crate) use self::update_state::{
+    ActiveUpdateCheck, FooterUpdatePill, SidebarAboutBadge, UpdateCheckStatus, UpdateInstallState,
+    UpdateUiState, format_update_error,
 };
 pub(crate) use self::window_ops::apply_theme_font_size;
 use crate::{
@@ -141,6 +144,8 @@ pub struct SlingLauncher {
     ai_secret_queue: AiSecretQueue,
     ai_probe_state: AiProbeUiState,
     update_state: UpdateUiState,
+    active_update_check: Option<ActiveUpdateCheck>,
+    update_download_tracker: Option<Arc<TransferProgressTracker>>,
     status_toast: Option<(SharedString, bool)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -337,6 +342,8 @@ impl SlingLauncher {
             ai_secret_queue: AiSecretQueue::new(),
             ai_probe_state: AiProbeUiState::Idle,
             update_state: UpdateUiState::default(),
+            active_update_check: None,
+            update_download_tracker: None,
             status_toast: None,
             _subscriptions: vec![
                 sub,

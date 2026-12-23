@@ -24,7 +24,7 @@ use self::header::{render_category_ribbon, render_launchpad_top_bar, render_sear
 use crate::{
     grid_view::{GridSection, GridSidebarEntry},
     i18n::{format_footer_status, strings},
-    launcher::{GridCategoryFilter, SlingLauncher},
+    launcher::{FooterUpdatePill, GridCategoryFilter, SlingLauncher, render_footer_update_pill},
     model::{FilterTab, UiItem},
     theme::{Palette, s},
     widgets::footer_hint,
@@ -58,7 +58,7 @@ pub(crate) struct LaunchpadViewProps<'a> {
     pub mode_tag: &'static str,
     pub scan_ms: u64,
     pub status_toast: Option<(SharedString, bool)>,
-    pub staged_update_version: Option<String>,
+    pub update_pill: Option<FooterUpdatePill>,
     pub scroll_handle: &'a ScrollHandle,
     pub spotlight_panel: Option<LaunchpadSpotlight>,
     pub inspector_panel: Option<AnyElement>,
@@ -269,7 +269,7 @@ pub(crate) fn render_launchpad_view(
             props.scan_ms,
             props.total_matched,
             props.status_toast,
-            props.staged_update_version,
+            props.update_pill,
             props.lang,
             p,
             cx,
@@ -311,7 +311,7 @@ fn render_launchpad_footer(
     scan_ms: u64,
     total_matched: usize,
     status_toast: Option<(SharedString, bool)>,
-    staged_update_version: Option<String>,
+    update_pill: Option<FooterUpdatePill>,
     lang: UiLanguage,
     p: &Palette,
     cx: &mut Context<SlingLauncher>,
@@ -346,7 +346,7 @@ fn render_launchpad_footer(
                 .items_center()
                 .justify_between()
                 .gap(s(12.0))
-                .child(match (status_toast, staged_update_version) {
+                .child(match (status_toast, update_pill) {
                     (Some((msg, is_ok)), _) => h_flex()
                         .flex_1()
                         .min_w_0()
@@ -373,44 +373,7 @@ fn render_launchpad_footer(
                                 .child(msg),
                         )
                         .into_any_element(),
-                    (None, Some(ver)) => {
-                        let ready_label = match lang {
-                            UiLanguage::ZhCn => {
-                                format!("新版本 v{ver} 已就绪 · 点击退出并安装")
-                            }
-                            UiLanguage::EnUs => format!("v{ver} ready · Click to install"),
-                        };
-                        h_flex()
-                            .id("footer-update-ready-pill")
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap(s(6.0))
-                            .px(s(8.0))
-                            .py(s(2.0))
-                            .rounded(s(6.0))
-                            .bg(p.accent_soft)
-                            .border_1()
-                            .border_color(p.accent_border)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_settings_at_about(window, cx);
-                            }))
-                            .child(
-                                Icon::new(IconName::Sparkles)
-                                    .size(s(11.5))
-                                    .text_color(p.accent_text),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(s(10.5))
-                                    .text_color(p.accent_text)
-                                    .child(ready_label),
-                            )
-                            .into_any_element()
-                    }
+                    (None, Some(pill)) => render_footer_update_pill(pill, 10.5, 2.0, lang, p, cx),
                     (None, None) => h_flex()
                         .flex_1()
                         .min_w_0()

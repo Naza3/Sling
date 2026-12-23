@@ -3,6 +3,7 @@
 mod ai_config;
 mod categories;
 mod config;
+mod config_types;
 mod diagnostics;
 mod error;
 mod model;

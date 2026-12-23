@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-23
+
 ### Added & Fixed
 - **First-Run Welcome Studio, Minimal Compact Input & Multi-Source Discovery Hardening (M6.12)**:
   - **Borderless Glass Welcome Studio (`SlingWelcomeWindow`)**: Added a dedicated, on-demand 5-step first-run onboarding window (`800×540`, borderless rounded DWM glass card with custom drag bar, interactive pill stepper, live GPU-vector theme/layout previews, click-to-record global hotkey, native drag-and-drop portable root dropzone, and muscle-memory summary) that auto-launches only on fresh installs (legacy `config.toml` upgrades migrate `onboarding_completed = true` without interrupting existing users), can be skipped at any step (`Skip` / `Esc`), destroys cleanly on close for zero idle VRAM, and can be reopened anytime via the system tray menu, Settings (General & About), or the built-in `Welcome Guide` command (`welcome` / `欢迎向导`).

@@ -95,61 +95,68 @@ pub fn build_sanitized_candidates(
         }
 
         let target = app.entry.effective_target_path();
-        let exe = target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default()
-            .chars()
-            .take(60)
-            .collect::<String>();
-
+        let mut exe = String::new();
         let mut product = String::new();
         let mut publisher = String::new();
         let mut desc = sanitize_description(&app.entry.description);
-
-        // Read PE VS_VERSION_INFO via incremental cache (honoring cached negative hits without
-        // re-opening known non-PE binaries from disk).
-        if target
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-        {
-            let pe_meta = match pe_cache.as_deref_mut() {
-                Some(cache) => cache.inspect_or_fetch(target, None),
-                None => sling_portable::pe::inspect_pe_file(target),
-            };
-            if let Some(pe) = pe_meta {
-                if let Some(p) = pe.version.product_name.as_deref() {
-                    product = sanitize_short_field(p, 60);
-                }
-                if let Some(c) = pe.version.company_name.as_deref() {
-                    publisher = sanitize_short_field(c, 48);
-                }
-                if desc.is_empty()
-                    && let Some(d) = pe.version.file_description.as_deref()
-                {
-                    desc = sanitize_description(d);
-                }
-            }
-        }
-
-        let folder = extract_safe_app_folder(target, portable_roots);
+        let mut folder = String::new();
         let mut homepage = String::new();
         let mut readme = String::new();
-        if let Some(parent) = target.parent()
-            && parent.is_dir()
-            && !is_shared_or_root_dir(parent, portable_roots)
-        {
-            let cues = read_local_package_cues(parent);
-            if desc.is_empty() && !cues.description.is_empty() {
-                desc = cues.description;
+
+        // Distinct parameterized instances (browser Web Apps / PWAs / profiles / script wrappers)
+        // share a host binary like `firefox.exe` or `cmd.exe`: omit host binary PE/folder/package
+        // cues so the LLM classifies the shortcut by its own name and description.
+        if !app.entry.distinct_instance {
+            exe = target
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .chars()
+                .take(60)
+                .collect::<String>();
+
+            // Read PE VS_VERSION_INFO via incremental cache (honoring cached negative hits without
+            // re-opening known non-PE binaries from disk).
+            if target
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            {
+                let pe_meta = match pe_cache.as_deref_mut() {
+                    Some(cache) => cache.inspect_or_fetch(target, None),
+                    None => sling_portable::pe::inspect_pe_file(target),
+                };
+                if let Some(pe) = pe_meta {
+                    if let Some(p) = pe.version.product_name.as_deref() {
+                        product = sanitize_short_field(p, 60);
+                    }
+                    if let Some(c) = pe.version.company_name.as_deref() {
+                        publisher = sanitize_short_field(c, 48);
+                    }
+                    if desc.is_empty()
+                        && let Some(d) = pe.version.file_description.as_deref()
+                    {
+                        desc = sanitize_description(d);
+                    }
+                }
             }
-            if publisher.is_empty() && !cues.publisher.is_empty() {
-                publisher = cues.publisher;
-            }
-            homepage = cues.homepage;
-            if desc.is_empty() && homepage.is_empty() {
-                readme = read_short_readme_hint(parent);
+
+            folder = extract_safe_app_folder(target, portable_roots);
+            if let Some(parent) = target.parent()
+                && parent.is_dir()
+                && !is_shared_or_root_dir(parent, portable_roots)
+            {
+                let cues = read_local_package_cues(parent);
+                if desc.is_empty() && !cues.description.is_empty() {
+                    desc = cues.description;
+                }
+                if publisher.is_empty() && !cues.publisher.is_empty() {
+                    publisher = cues.publisher;
+                }
+                homepage = cues.homepage;
+                if desc.is_empty() && homepage.is_empty() {
+                    readme = read_short_readme_hint(parent);
+                }
             }
         }
 
@@ -303,4 +310,75 @@ fn extract_safe_app_folder(target: &Path, portable_roots: &[PathBuf]) -> String 
         cur = dir.parent();
     }
     String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use sling_core::{AiConfig, AppEntry, AppId, SourceKind, default_categories};
+
+    use super::*;
+
+    #[test]
+    fn distinct_instance_omits_host_binary_exe_and_folder_cues_from_ai_candidates() {
+        let app = IndexedApp {
+            entry: AppEntry {
+                id: AppId::new("lnk::webapp-ai"),
+                source: SourceKind::Installed,
+                name: "Bilibili".into(),
+                subtitle: String::new(),
+                description: "Video site shortcut".into(),
+                target_path: PathBuf::from(r"C:\StartMenu\Web Apps\Bilibili.lnk"),
+                working_dir: PathBuf::from(r"C:\Program Files\Mozilla Firefox"),
+                version: None,
+                aliases: Vec::new(),
+                category: Some("Installed".into()),
+                tags: vec!["installed".into(), "start-menu".into()],
+                icon_key: None,
+                score: None,
+                usb_relative: false,
+                resolved_target: Some(PathBuf::from(
+                    r"C:\Program Files\Mozilla Firefox\firefox.exe",
+                )),
+                distinct_instance: true,
+            },
+            custom_name: None,
+            custom_aliases: Vec::new(),
+            custom_category: None,
+            custom_cwd: None,
+            ai_category: None,
+            ai_summary: None,
+            ai_keywords: Vec::new(),
+            ai_source_model: None,
+            ai_confidence: None,
+            pinned: false,
+            hidden: false,
+            launch_count: 0,
+            last_launched_at: None,
+            frecency_score: 0.0,
+        };
+        let cfg = AiConfig::default();
+        let cats = default_categories();
+        let candidates = build_sanitized_candidates(
+            &[app],
+            &cfg,
+            &cats,
+            &[],
+            AiEnrichScope::UnenrichedOnly,
+            None,
+        );
+        assert_eq!(candidates.len(), 1);
+        let (_, cand) = &candidates[0];
+        assert_eq!(cand.name, "Bilibili");
+        assert_eq!(cand.desc, "Video site shortcut");
+        assert!(
+            cand.exe.is_empty(),
+            "distinct Web App must not leak host exe"
+        );
+        assert!(
+            cand.folder.is_empty(),
+            "distinct Web App must not leak host folder"
+        );
+        assert!(cand.product.is_empty());
+        assert!(cand.publisher.is_empty());
+    }
 }

@@ -120,8 +120,8 @@ impl Store {
                         app_id, source_kind, name, subtitle, description,
                         target_path, working_dir, version, aliases_json,
                         category, tags_json, icon_key, pe_score_json,
-                        usb_relative, resolved_target, last_seen_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                        usb_relative, resolved_target, distinct_instance, last_seen_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 )
                 .map_err(db_err)?;
 
@@ -150,6 +150,7 @@ impl Store {
                     pe_score_json.as_deref(),
                     i64::from(e.usb_relative),
                     resolved_target.as_deref(),
+                    i64::from(e.distinct_instance),
                     now,
                 ])
                 .map_err(db_err)?;
@@ -248,7 +249,7 @@ impl Store {
                     COALESCE(o.pinned, 0), COALESCE(o.hidden, 0),
                     COALESCE(u.launch_count, 0), u.last_launched_at, COALESCE(u.frecency_score, 0.0),
                     a.category, a.summary, a.keywords_json, a.source_model, a.confidence,
-                    d.resolved_target
+                    d.resolved_target, d.distinct_instance
                 FROM discovered_apps d
                 LEFT JOIN user_overrides o ON d.app_id = o.app_id
                 LEFT JOIN usage_stats u ON d.app_id = u.app_id
@@ -280,6 +281,7 @@ impl Store {
                 let ai_source_model: Option<String> = row.get(26)?;
                 let ai_confidence_raw: Option<String> = row.get(27)?;
                 let resolved_target_raw: Option<String> = row.get(28)?;
+                let distinct_instance: i64 = row.get(29)?;
 
                 let entry = AppEntry {
                     id: AppId::new(id),
@@ -301,7 +303,7 @@ impl Store {
                     resolved_target: resolved_target_raw
                         .filter(|s| !s.is_empty())
                         .map(PathBuf::from),
-                    distinct_instance: false,
+                    distinct_instance: distinct_instance != 0,
                 };
 
                 Ok(IndexedApp {
@@ -624,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn v3_database_upgrades_losslessly_to_v4_and_invalidates_stale_pe_cache() {
+    fn v3_database_upgrades_losslessly_to_latest_and_invalidates_stale_pe_cache() {
         let tmp = tempfile::tempdir().unwrap();
         let db = tmp.path().join("legacy_v3.db");
 
@@ -720,12 +722,13 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version;", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 5, "v3 DB must upgrade cleanly to user_version = 5");
+        assert_eq!(ver, 6, "v3 DB must upgrade cleanly to user_version = 6");
 
         let apps = store.load_indexed_apps().unwrap();
         assert_eq!(apps.len(), 1);
         let pot = &apps[0];
-        assert!(pot.pinned, "user pin must survive v3->v4 upgrade");
+        assert!(pot.pinned, "user pin must survive v3->v6 upgrade");
+        assert!(!pot.entry.distinct_instance);
         assert_eq!(pot.custom_category.as_deref(), Some("media"));
         assert_eq!(pot.ai_summary.as_deref(), Some("本地视频播放器"));
         assert_eq!(
@@ -737,6 +740,140 @@ mod tests {
             store.load_pe_cache().unwrap().len(),
             0,
             "stale v3 pe_cache rows lacking company_name must be invalidated on v4 migration"
+        );
+    }
+
+    #[test]
+    fn distinct_instance_round_trips_through_sqlite_across_reopen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("sling.db");
+        let mut store = Store::open(&db).unwrap();
+
+        let mut web_app = sample_entry("lnk::webapp", "Bilibili");
+        web_app.resolved_target = Some(PathBuf::from(
+            r"C:\Program Files\Mozilla Firefox\firefox.exe",
+        ));
+        web_app.distinct_instance = true;
+        let regular = sample_entry("lnk::regular", "Firefox");
+
+        store.replace_discovered(&[web_app, regular]).unwrap();
+        drop(store);
+
+        let reopened = Store::open(&db).unwrap();
+        let loaded = reopened.load_indexed_apps().unwrap();
+        let by_id = |id: &str| loaded.iter().find(|a| a.entry.id.as_str() == id).unwrap();
+        assert!(
+            by_id("lnk::webapp").entry.distinct_instance,
+            "distinct_instance = true must persist across SQLite reopen"
+        );
+        assert!(
+            !by_id("lnk::regular").entry.distinct_instance,
+            "distinct_instance = false must persist across SQLite reopen"
+        );
+    }
+
+    #[test]
+    fn v5_database_upgrades_to_v6_preserving_pe_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("legacy_v5.db");
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE portable_roots (
+                    root_id TEXT PRIMARY KEY,
+                    label TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    volume_serial TEXT,
+                    max_depth INTEGER NOT NULL DEFAULT 3,
+                    enabled INTEGER NOT NULL DEFAULT 1
+                );
+                CREATE TABLE discovered_apps (
+                    app_id TEXT PRIMARY KEY,
+                    source_kind TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    subtitle TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    target_path TEXT NOT NULL,
+                    working_dir TEXT NOT NULL,
+                    version TEXT,
+                    aliases_json TEXT NOT NULL,
+                    category TEXT,
+                    tags_json TEXT NOT NULL,
+                    icon_key TEXT,
+                    pe_score_json TEXT,
+                    usb_relative INTEGER NOT NULL DEFAULT 0,
+                    resolved_target TEXT,
+                    last_seen_at INTEGER NOT NULL
+                );
+                CREATE TABLE user_overrides (
+                    app_id TEXT PRIMARY KEY,
+                    custom_name TEXT,
+                    aliases_json TEXT NOT NULL DEFAULT '[]',
+                    category TEXT,
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    custom_args_json TEXT,
+                    custom_cwd TEXT,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    hidden INTEGER NOT NULL DEFAULT 0,
+                    sort_order INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE usage_stats (
+                    app_id TEXT PRIMARY KEY,
+                    launch_count INTEGER NOT NULL DEFAULT 0,
+                    last_launched_at INTEGER,
+                    frecency_score REAL NOT NULL DEFAULT 0.0
+                );
+                CREATE TABLE query_memory (
+                    normalized_query TEXT NOT NULL,
+                    app_id TEXT NOT NULL,
+                    hit_count INTEGER NOT NULL DEFAULT 1,
+                    last_used_at INTEGER NOT NULL,
+                    PRIMARY KEY (normalized_query, app_id)
+                );
+                CREATE TABLE ai_enrichment (
+                    app_id TEXT PRIMARY KEY,
+                    category TEXT,
+                    summary TEXT NOT NULL,
+                    keywords_json TEXT NOT NULL DEFAULT '[]',
+                    source_model TEXT NOT NULL,
+                    confidence TEXT NOT NULL DEFAULT 'high',
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE pe_cache (
+                    path_key TEXT PRIMARY KEY,
+                    file_size INTEGER NOT NULL,
+                    mtime_ms INTEGER NOT NULL,
+                    valid_pe INTEGER NOT NULL,
+                    arch_u16 INTEGER NOT NULL,
+                    subsystem_u16 INTEGER NOT NULL,
+                    has_icon INTEGER NOT NULL,
+                    product_name TEXT,
+                    file_description TEXT,
+                    file_version TEXT,
+                    company_name TEXT
+                );
+                INSERT INTO discovered_apps (app_id, source_kind, name, subtitle, description, target_path, working_dir, aliases_json, tags_json, resolved_target, last_seen_at)
+                    VALUES ('lnk::ff', 'installed', 'Firefox', 'Start Menu', 'Browser', 'C:\\StartMenu\\Firefox.lnk', 'C:\\Program Files\\Mozilla Firefox', '[]', '[]', 'C:\\Program Files\\Mozilla Firefox\\firefox.exe', 1700000000);
+                INSERT INTO pe_cache (path_key, file_size, mtime_ms, valid_pe, arch_u16, subsystem_u16, has_icon, product_name, company_name)
+                    VALUES ('c:\\program files\\mozilla firefox\\firefox.exe', 2048, 1700000000, 1, 34404, 2, 1, 'Firefox', 'Mozilla');
+                PRAGMA user_version = 5;",
+            )
+            .unwrap();
+        }
+
+        let store = Store::open(&db).unwrap();
+        let ver: i64 = store
+            .conn
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, 6, "v5 DB must upgrade cleanly to user_version = 6");
+        let apps = store.load_indexed_apps().unwrap();
+        assert_eq!(apps.len(), 1);
+        assert!(!apps[0].entry.distinct_instance);
+        assert_eq!(
+            store.load_pe_cache().unwrap().len(),
+            1,
+            "v5->v6 migration must preserve existing pe_cache rows"
         );
     }
 }

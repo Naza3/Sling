@@ -394,11 +394,18 @@ pub(crate) fn build_offline_catalog_records(
         if entry.source == sling_core::SourceKind::Command {
             continue;
         }
-        let stem = entry
-            .effective_target_path()
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
+        // Standalone browser Web Apps / scripts (`distinct_instance = true`) share a host binary
+        // like `firefox.exe` or `cmd.exe` and must classify by their own display name instead of
+        // inheriting their host browser's offline catalog category.
+        let stem = if entry.distinct_instance {
+            ""
+        } else {
+            entry
+                .effective_target_path()
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+        };
         let hit = lookup_offline_catalog(&entry.name, stem).or_else(|| {
             // Start Menu `.lnk` shortcuts with arguments store the target `.exe` stem in `aliases`.
             entry
@@ -419,4 +426,128 @@ pub(crate) fn build_offline_catalog_records(
         }
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use sling_core::{AppId, SourceKind, default_categories};
+
+    use super::*;
+
+    #[test]
+    fn offline_catalog_classifies_distinct_web_apps_by_name_not_host_browser() {
+        let mut web_app = AppEntry {
+            id: AppId::new("lnk::custom-web"),
+            source: SourceKind::Installed,
+            name: "Bilibili".into(),
+            subtitle: r"Start Menu · C:\Program Files\Mozilla Firefox\firefox.exe".into(),
+            description: "Bilibili Web App".into(),
+            target_path: PathBuf::from(r"C:\StartMenu\Web Apps\Bilibili.lnk"),
+            working_dir: PathBuf::from(r"C:\Program Files\Mozilla Firefox"),
+            version: None,
+            aliases: Vec::new(),
+            category: Some("Installed".into()),
+            tags: vec!["installed".into(), "start-menu".into()],
+            icon_key: None,
+            score: None,
+            usb_relative: false,
+            resolved_target: Some(PathBuf::from(
+                r"C:\Program Files\Mozilla Firefox\firefox.exe",
+            )),
+            distinct_instance: true,
+        };
+        let cats = default_categories();
+        // Unknown Web App on a browser executable must NOT inherit the browser's offline category.
+        assert!(
+            build_offline_catalog_records(&[web_app.clone()], &cats).is_empty(),
+            "unrecognized distinct Web App must not inherit host browser category"
+        );
+
+        // Catalog-known Web App on a browser executable classifies by its own name (`media`), not `network`.
+        web_app.name = "Spotify".into();
+        let rows = build_offline_catalog_records(&[web_app.clone()], &cats);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].category.as_deref(), Some("media"));
+
+        // Regular browser entry (`distinct_instance = false`) still classifies as `network`.
+        web_app.name = "Firefox".into();
+        web_app.distinct_instance = false;
+        let ff_rows = build_offline_catalog_records(&[web_app], &cats);
+        assert_eq!(ff_rows.len(), 1);
+        assert_eq!(ff_rows[0].category.as_deref(), Some("network"));
+    }
+
+    #[test]
+    fn reset_default_categories_preserves_distinct_instance_from_sqlite() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = sling_core::StoragePaths::detect_for_dir(tmp.path()).unwrap();
+        let engine = SlingEngine::bootstrap(paths).unwrap();
+
+        let web_app = AppEntry {
+            id: AppId::new("lnk::webapp-reset"),
+            source: SourceKind::Installed,
+            name: "Bilibili".into(),
+            subtitle: r"Start Menu · C:\Program Files\Mozilla Firefox\firefox.exe".into(),
+            description: "Bilibili Web App".into(),
+            target_path: PathBuf::from(r"C:\StartMenu\Web Apps\Bilibili.lnk"),
+            working_dir: PathBuf::from(r"C:\Program Files\Mozilla Firefox"),
+            version: None,
+            aliases: Vec::new(),
+            category: Some("Installed".into()),
+            tags: vec!["installed".into(), "start-menu".into()],
+            icon_key: None,
+            score: None,
+            usb_relative: false,
+            resolved_target: Some(PathBuf::from(
+                r"C:\Program Files\Mozilla Firefox\firefox.exe",
+            )),
+            distinct_instance: true,
+        };
+        let browser = AppEntry {
+            id: AppId::new("lnk::browser-reset"),
+            source: SourceKind::Installed,
+            name: "Firefox".into(),
+            subtitle: r"Start Menu · C:\Program Files\Mozilla Firefox\firefox.exe".into(),
+            description: "Firefox".into(),
+            target_path: PathBuf::from(r"C:\StartMenu\Firefox.lnk"),
+            working_dir: PathBuf::from(r"C:\Program Files\Mozilla Firefox"),
+            version: None,
+            aliases: vec!["firefox".into()],
+            category: Some("Installed".into()),
+            tags: vec!["installed".into(), "start-menu".into()],
+            icon_key: None,
+            score: None,
+            usb_relative: false,
+            resolved_target: Some(PathBuf::from(
+                r"C:\Program Files\Mozilla Firefox\firefox.exe",
+            )),
+            distinct_instance: false,
+        };
+
+        {
+            let mut store = engine.store.lock();
+            store.replace_discovered(&[web_app, browser]).unwrap();
+            engine.publish_locked(&store, 0).unwrap();
+        }
+
+        let (_, snap) = engine.reset_default_categories().unwrap();
+        let web_loaded = snap
+            .entries
+            .iter()
+            .find(|a| a.entry.id.as_str() == "lnk::webapp-reset")
+            .unwrap();
+        assert!(web_loaded.entry.distinct_instance);
+        assert_eq!(
+            web_loaded.ai_category, None,
+            "persisted distinct Web App must not inherit host browser category after category reset"
+        );
+        let browser_loaded = snap
+            .entries
+            .iter()
+            .find(|a| a.entry.id.as_str() == "lnk::browser-reset")
+            .unwrap();
+        assert_eq!(browser_loaded.ai_category.as_deref(), Some("network"));
+    }
 }

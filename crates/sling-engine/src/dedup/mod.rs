@@ -248,8 +248,8 @@ fn compare_candidates(a: &AppEntry, b: &AppEntry, policy: DeduplicationPolicy) -
         .cmp(&is_installer_icon_stub(b))
         .then_with(|| source_rank(b, policy).cmp(&source_rank(a, policy)))
         .then_with(|| is_scoop_shim(a).cmp(&is_scoop_shim(b)))
-        .then_with(|| metadata_richness(b).cmp(&metadata_richness(a)))
         .then_with(|| is_lnk_launch(a).cmp(&is_lnk_launch(b)))
+        .then_with(|| metadata_richness(b).cmp(&metadata_richness(a)))
         .then_with(|| a.id.as_str().cmp(b.id.as_str()))
 }
 
@@ -266,23 +266,26 @@ fn is_installer_icon_stub(entry: &AppEntry) -> bool {
 }
 
 fn source_rank(entry: &AppEntry, policy: DeduplicationPolicy) -> u8 {
+    let is_uninstall = is_uninstall_fallback_entry(entry);
     let is_registry = is_registry_entry(entry);
     match policy {
         DeduplicationPolicy::PortableFirst | DeduplicationPolicy::ExactPathOnly => {
             match entry.source {
-                SourceKind::Portable => 5,
-                SourceKind::Scoop => 4,
-                SourceKind::Installed if !is_registry => 3,
-                SourceKind::Uwp => 2,
+                SourceKind::Portable => 6,
+                SourceKind::Scoop => 5,
+                SourceKind::Installed if !is_registry => 4,
+                SourceKind::Uwp => 3,
+                SourceKind::Installed if !is_uninstall => 2,
                 SourceKind::Installed => 1,
                 SourceKind::Command => 0,
             }
         }
         DeduplicationPolicy::InstalledFirst => match entry.source {
-            SourceKind::Installed if !is_registry => 5,
-            SourceKind::Uwp => 4,
-            SourceKind::Scoop => 3,
-            SourceKind::Portable => 2,
+            SourceKind::Installed if !is_registry => 6,
+            SourceKind::Uwp => 5,
+            SourceKind::Scoop => 4,
+            SourceKind::Portable => 3,
+            SourceKind::Installed if !is_uninstall => 2,
             SourceKind::Installed => 1,
             SourceKind::Command => 0,
         },
@@ -290,9 +293,16 @@ fn source_rank(entry: &AppEntry, policy: DeduplicationPolicy) -> u8 {
 }
 
 pub(crate) fn is_registry_entry(entry: &AppEntry) -> bool {
+    is_uninstall_fallback_entry(entry)
+        || (entry.source == SourceKind::Installed
+            && (entry.id.as_str().starts_with("apppath::")
+                || entry.tags.iter().any(|t| t == "registry")))
+}
+
+pub(crate) fn is_uninstall_fallback_entry(entry: &AppEntry) -> bool {
     entry.source == SourceKind::Installed
-        && (entry.id.as_str().starts_with("apppath::")
-            || entry.tags.iter().any(|t| t == "registry"))
+        && (entry.id.as_str().starts_with("uninstall::")
+            || entry.tags.iter().any(|t| t == "uninstall-fallback"))
 }
 
 fn is_scoop_shim(entry: &AppEntry) -> bool {
@@ -323,9 +333,6 @@ fn metadata_richness(entry: &AppEntry) -> i32 {
     }
     if let Some(pe) = &entry.score {
         score += 10 + pe.total().clamp(0, 150) / 10;
-    }
-    if !entry.aliases.is_empty() {
-        score += 5;
     }
     score
 }
@@ -798,5 +805,77 @@ mod tests {
             fallback_tag.entries[0].id.as_str(),
             "apppath::craft-anything.exe"
         );
+    }
+
+    #[test]
+    fn direct_start_menu_exe_beats_parameterized_lnk_and_uninstall_fallback_yields_to_primary_sources()
+     {
+        // Even if a parameterized Start Menu `.lnk` has a richer custom description and extra alias,
+        // the direct no-arg Start Menu `.exe` must win within the same source rank.
+        let firefox_direct = mk(
+            "lnk::firefox-main",
+            SourceKind::Installed,
+            "Firefox",
+            r"C:\Program Files\Mozilla Firefox\firefox.exe",
+        );
+        let mut firefox_param_lnk = mk(
+            "lnk::firefox-safe-mode",
+            SourceKind::Installed,
+            "Firefox Safe Mode",
+            r"C:\StartMenu\Firefox Safe Mode.lnk",
+        );
+        firefox_param_lnk.resolved_target = Some(PathBuf::from(
+            r"C:\Program Files\Mozilla Firefox\firefox.exe",
+        ));
+        firefox_param_lnk.description = "Launch Firefox in Troubleshoot Mode".into();
+        firefox_param_lnk.aliases.push("firefox".into());
+
+        let same_rank = deduplicate_entries(
+            vec![firefox_param_lnk, firefox_direct.clone()],
+            DeduplicationPolicy::ExactPathOnly,
+        );
+        assert_eq!(same_rank.entries.len(), 1);
+        assert_eq!(same_rank.entries[0].id, firefox_direct.id);
+        assert_eq!(same_rank.entries[0].name, "Firefox");
+
+        // Uninstall fallback must always yield to Start Menu and Registry App Paths on the same
+        // `.exe` (even in ExactPathOnly), while donating its version metadata cleanly.
+        let mut uninstall_fb = mk(
+            "uninstall::firefox-hash",
+            SourceKind::Installed,
+            "Mozilla Firefox",
+            r"C:\Program Files\Mozilla Firefox\firefox.exe",
+        );
+        uninstall_fb.tags = vec![
+            "installed".into(),
+            "registry".into(),
+            "uninstall-fallback".into(),
+        ];
+        uninstall_fb.description =
+            "Installed application registered in Windows Uninstall (HKLM64)".into();
+        uninstall_fb.version = Some("151.0.2".into());
+
+        let apppath = mk(
+            "apppath::firefox.exe",
+            SourceKind::Installed,
+            "Firefox",
+            r"C:\Program Files\Mozilla Firefox\firefox.exe",
+        );
+
+        let vs_apppath = deduplicate_entries(
+            vec![uninstall_fb.clone(), apppath.clone()],
+            DeduplicationPolicy::ExactPathOnly,
+        );
+        assert_eq!(vs_apppath.entries.len(), 1);
+        assert_eq!(vs_apppath.entries[0].id, apppath.id);
+        assert_eq!(vs_apppath.entries[0].version.as_deref(), Some("151.0.2"));
+
+        let vs_sm = deduplicate_entries(
+            vec![uninstall_fb, firefox_direct.clone()],
+            DeduplicationPolicy::ExactPathOnly,
+        );
+        assert_eq!(vs_sm.entries.len(), 1);
+        assert_eq!(vs_sm.entries[0].id, firefox_direct.id);
+        assert_eq!(vs_sm.entries[0].version.as_deref(), Some("151.0.2"));
     }
 }

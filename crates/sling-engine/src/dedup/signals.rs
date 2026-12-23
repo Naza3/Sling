@@ -336,6 +336,7 @@ pub(crate) fn is_boilerplate_desc(desc: &str) -> bool {
         || trimmed.eq_ignore_ascii_case("Windows Start Menu application")
         || trimmed.eq_ignore_ascii_case("Windows App Paths registered executable")
         || trimmed.starts_with("Registered in Windows App Paths")
+        || trimmed.starts_with("Installed application registered in Windows Uninstall")
         || trimmed.starts_with("Registered Windows tool")
         || trimmed.eq_ignore_ascii_case("Scoop managed application")
         || trimmed.eq_ignore_ascii_case("Scoop command shim")

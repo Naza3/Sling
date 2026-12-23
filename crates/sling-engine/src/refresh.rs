@@ -105,25 +105,36 @@ impl SlingEngine {
                     .extension()
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-                    && let Some(pe) = pe_cache.inspect_or_fetch(&target, None)
                 {
+                    let Some(pe) = pe_cache.inspect_or_fetch(&target, None) else {
+                        // Fail closed for Uninstall fallback entries so non-PE / unreadable stubs
+                        // masquerading as `.exe` never enter the index.
+                        return !dedup::is_uninstall_fallback_entry(entry);
+                    };
                     if !should_retain_non_portable_exe(entry, &pe, host_arch) {
                         return false;
                     }
-                    if entry.version.is_none() {
-                        entry.version = pe.version.file_version.clone();
+                    // Standalone parameterized shortcuts (`distinct_instance = true`, e.g. browser
+                    // Web Apps or script wrappers) share a host executable and must not copy the
+                    // host binary's PE version or file description onto themselves.
+                    if !entry.distinct_instance {
+                        if entry.version.is_none() {
+                            entry.version = pe.version.file_version.clone();
+                        }
+                        if dedup::is_boilerplate_desc(&entry.description)
+                            && let Some(desc) = pe
+                                .version
+                                .file_description
+                                .as_deref()
+                                .or(pe.version.product_name.as_deref())
+                                .map(str::trim)
+                                .filter(|s| s.len() >= 2)
+                        {
+                            entry.description = desc.to_string();
+                        }
                     }
-                    if dedup::is_boilerplate_desc(&entry.description)
-                        && let Some(desc) = pe
-                            .version
-                            .file_description
-                            .as_deref()
-                            .or(pe.version.product_name.as_deref())
-                            .map(str::trim)
-                            .filter(|s| s.len() >= 2)
-                    {
-                        entry.description = desc.to_string();
-                    }
+                } else if dedup::is_uninstall_fallback_entry(entry) {
+                    return false;
                 }
                 true
             });
@@ -188,6 +199,11 @@ pub(crate) fn should_retain_non_portable_exe(
 ) -> bool {
     if pe.arch.compatibility_rank(host_arch).is_none() {
         return false;
+    }
+    // Windows Uninstall fallback entries must strictly be GUI desktop apps with an embedded icon
+    // so pure CLI tools (e.g. git-lfs, xmake, conan, srs) never leak from Uninstall keys.
+    if dedup::is_uninstall_fallback_entry(entry) {
+        return pe.subsystem == PeSubsystem::WindowsGui && pe.has_icon_resource;
     }
     if dedup::is_registry_entry(entry) && pe.subsystem == PeSubsystem::WindowsCui {
         if !pe.has_icon_resource {
@@ -324,5 +340,71 @@ mod tests {
             &icon_cui,
             HostArch::X64
         ));
+
+        // Uninstall fallback requires WindowsGui + embedded icon resource (rejects CUI & iconless).
+        let mut uninstall_gui = mk_reg("uninstall::ths", r"C:\同花顺远航版\bin\happ.exe");
+        uninstall_gui.tags.push("uninstall-fallback".into());
+        let iconless_gui = PeMetadata {
+            has_icon_resource: false,
+            ..gui_x64.clone()
+        };
+        assert!(should_retain_non_portable_exe(
+            &uninstall_gui,
+            &gui_x64,
+            HostArch::X64
+        ));
+        assert!(!should_retain_non_portable_exe(
+            &uninstall_gui,
+            &iconless_gui,
+            HostArch::X64
+        ));
+        assert!(!should_retain_non_portable_exe(
+            &uninstall_gui,
+            &icon_cui,
+            HostArch::X64
+        ));
+        assert!(!should_retain_non_portable_exe(
+            &uninstall_gui,
+            &iconless_cui,
+            HostArch::X64
+        ));
+    }
+
+    #[test]
+    fn refresh_fails_closed_for_non_pe_and_non_exe_uninstall_fallback_entries() {
+        use sling_core::{AppDiscoverer, StorageMode, StoragePaths};
+
+        struct StubDiscoverer(Vec<AppEntry>);
+        impl AppDiscoverer for StubDiscoverer {
+            fn source_name(&self) -> &'static str {
+                "stub-uninstall"
+            }
+            fn discover(&self) -> SlingResult<Vec<AppEntry>> {
+                Ok(self.0.clone())
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_exe = tmp.path().join("fake.exe");
+        std::fs::write(&fake_exe, b"not a valid PE binary").unwrap();
+        let fake_lnk = tmp.path().join("fake.txt");
+        std::fs::write(&fake_lnk, b"text").unwrap();
+
+        let mut bad_pe = mk_reg("uninstall::badpe", &fake_exe.to_string_lossy());
+        bad_pe.tags.push("uninstall-fallback".into());
+        let mut bad_ext = mk_reg("uninstall::badext", &fake_lnk.to_string_lossy());
+        bad_ext.tags.push("uninstall-fallback".into());
+
+        let paths = StoragePaths::from_root(StorageMode::Portable, tmp.path().join("data"));
+        let engine = SlingEngine::bootstrap(paths).unwrap();
+        let disc = StubDiscoverer(vec![bad_pe, bad_ext]);
+        let snap = engine.refresh_from(&[&disc]).unwrap();
+        assert!(
+            !snap
+                .entries
+                .iter()
+                .any(|e| e.entry.id.as_str().starts_with("uninstall::")),
+            "non-PE and non-.exe uninstall-fallback entries must be dropped fail-closed"
+        );
     }
 }

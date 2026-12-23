@@ -1,5 +1,5 @@
 use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
+    Context, InteractiveElement, IntoElement, ParentElement, ScrollHandle, Stateful,
     StatefulInteractiveElement, Styled, TestSupportExt as _, Window,
     assets::IconName,
     component::{Icon, StyledExt as _, h_flex, scroll::Scrollbar, v_flex},
@@ -17,23 +17,46 @@ use crate::{
     widgets::{app_icon_view, flag_chip, meta_row, source_badge},
 };
 
-pub fn render_inspector(
-    item: Option<&UiItem>,
-    scroll_handle: &ScrollHandle,
-    lang: UiLanguage,
-    p: &Palette,
-    cx: &mut Context<SlingLauncher>,
-) -> impl IntoElement {
-    let t = strings(lang);
-    let Some(item) = item else {
-        return v_flex()
+/// Visual container mode for the right-hand app Inspector.
+///
+/// - [`InspectorPresentation::DockedPane`] attaches directly to the right edge of the
+///   floating launcher row (`252px` capped at `38%` of the floating window width).
+/// - [`InspectorPresentation::FloatingCard`] fills `100%` of a dedicated outer drawer shell
+///   (such as Fullscreen Launchpad) so percentage `max_w` constraints live strictly on the
+///   screen-wide row rather than resolving recursively against an auto-sized card wrapper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InspectorPresentation {
+    DockedPane,
+    FloatingCard,
+}
+
+fn inspector_shell(presentation: InspectorPresentation, p: &Palette) -> Stateful<gpui_kit::Div> {
+    let base = v_flex().id("inspector-panel").overflow_hidden();
+    match presentation {
+        InspectorPresentation::DockedPane => base
             .w(s(252.0))
             .max_w(gpui_kit::relative(0.38))
             .h_full()
             .flex_none()
             .bg(p.inspector_bg)
             .border_l_1()
-            .border_color(p.divider)
+            .border_color(p.divider),
+        InspectorPresentation::FloatingCard => base.size_full().min_w_0(),
+    }
+}
+
+pub fn render_inspector(
+    item: Option<&UiItem>,
+    scroll_handle: &ScrollHandle,
+    presentation: InspectorPresentation,
+    lang: UiLanguage,
+    p: &Palette,
+    cx: &mut Context<SlingLauncher>,
+) -> impl IntoElement {
+    let t = strings(lang);
+    let Some(item) = item else {
+        return inspector_shell(presentation, p)
+            .test_support()
             .items_center()
             .justify_center()
             .p(s(20.0))
@@ -55,15 +78,8 @@ pub fn render_inspector(
     let pinned = item.pinned;
     let pe_summary = item.score.as_ref().map(|sc| format_pe_summary(sc, lang));
 
-    v_flex()
-        .w(s(252.0))
-        .max_w(gpui_kit::relative(0.38))
-        .h_full()
-        .flex_none()
-        .overflow_hidden()
-        .bg(p.inspector_bg)
-        .border_l_1()
-        .border_color(p.divider)
+    inspector_shell(presentation, p)
+        .test_support()
         .p(s(14.0))
         .gap(s(10.0))
         .child(
@@ -334,9 +350,11 @@ fn inspector_btn(
         .id(id)
         .test_support()
         .flex_1()
+        .min_w_0()
+        .px(s(6.0))
         .items_center()
         .justify_center()
-        .gap(s(5.0))
+        .gap(s(4.5))
         .h(s(28.0))
         .rounded(s(7.0))
         .bg(bg)
@@ -345,6 +363,16 @@ fn inspector_btn(
         .cursor_pointer()
         .hover(move |st| st.bg(hover))
         .on_click(on_click)
-        .child(Icon::new(icon).size(s(12.0)).text_color(text))
-        .child(div().text_size(s(11.0)).text_color(text).child(label))
+        .child(
+            div()
+                .flex_none()
+                .child(Icon::new(icon).size(s(12.0)).text_color(text)),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_size(s(11.0))
+                .text_color(text)
+                .child(label),
+        )
 }

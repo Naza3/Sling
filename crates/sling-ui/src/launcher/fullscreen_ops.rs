@@ -12,7 +12,7 @@ use sling_core::{LauncherLayoutMode, ProviderResult, UiLanguage, ViewMode};
 use super::{ListRow, SlingLauncher, UpdateInstallState};
 use crate::{
     grid_view::{GridSection, GridSidebarEntry, render_category_grid},
-    inspector::render_inspector,
+    inspector::{InspectorPresentation, render_inspector},
     launchpad_view::{LaunchpadSpotlight, LaunchpadViewProps, render_launchpad_view},
     model::{FilterTab, UiItem},
     theme::{Palette, s},
@@ -212,8 +212,15 @@ impl SlingLauncher {
         };
 
         let inspector_panel = self.fullscreen_show_inspector.then(|| {
-            render_inspector(active_item, &self.inspector_scroll_handle, self.lang, p, cx)
-                .into_any_element()
+            render_inspector(
+                active_item,
+                &self.inspector_scroll_handle,
+                InspectorPresentation::FloatingCard,
+                self.lang,
+                p,
+                cx,
+            )
+            .into_any_element()
         });
 
         let tab_counts = [
@@ -333,6 +340,7 @@ impl SlingLauncher {
                             row.child(render_inspector(
                                 active_item,
                                 &self.inspector_scroll_handle,
+                                InspectorPresentation::DockedPane,
                                 self.lang,
                                 p,
                                 cx,

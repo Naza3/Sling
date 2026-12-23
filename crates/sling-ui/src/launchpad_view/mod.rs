@@ -16,8 +16,9 @@ use sling_core::UiLanguage;
 pub use self::card::compute_launchpad_columns;
 pub(crate) use self::card::step_section_grid_vertical;
 use self::card::{
-    LAUNCHPAD_STAGE_MAX_W, LAUNCHPAD_STAGE_PAD_X, render_launchpad_review_banner,
-    render_launchpad_section,
+    LAUNCHPAD_INSPECTOR_MAX_RATIO, LAUNCHPAD_INSPECTOR_OUTER_W, LAUNCHPAD_INSPECTOR_PL,
+    LAUNCHPAD_INSPECTOR_PR, LAUNCHPAD_STAGE_MAX_W, LAUNCHPAD_STAGE_PAD_X,
+    render_launchpad_review_banner, render_launchpad_section,
 };
 use self::header::{render_category_ribbon, render_launchpad_top_bar, render_search_capsule};
 use crate::{
@@ -74,7 +75,7 @@ pub(crate) fn render_launchpad_view(
     let in_review = *props.active_cat_filter == GridCategoryFilter::NeedsReview;
     let has_spotlight = props.spotlight_panel.is_some();
 
-    let spotlight_shadow = BoxShadow {
+    let floating_shadow = BoxShadow {
         color: if p.is_dark {
             rgba(0x00000064).into()
         } else {
@@ -164,7 +165,7 @@ pub(crate) fn render_launchpad_view(
                             .bg(p.popover_bg)
                             .border_1()
                             .border_color(p.popover_border)
-                            .shadow(vec![spotlight_shadow])
+                            .shadow(vec![floating_shadow.clone()])
                             .p(s(10.0))
                             .gap(s(6.0))
                             .on_any_mouse_down(|_, _, cx| {
@@ -233,21 +234,29 @@ pub(crate) fn render_launchpad_view(
                     .when_some(props.inspector_panel, |row, insp| {
                         row.child(
                             div()
+                                .id("launchpad-inspector-drawer")
+                                .test_support()
                                 .flex_none()
+                                .w(s(LAUNCHPAD_INSPECTOR_OUTER_W))
+                                .max_w(relative(LAUNCHPAD_INSPECTOR_MAX_RATIO))
                                 .h_full()
                                 .py(s(8.0))
-                                .pr(s(20.0))
+                                .pl(s(LAUNCHPAD_INSPECTOR_PL))
+                                .pr(s(LAUNCHPAD_INSPECTOR_PR))
                                 .on_any_mouse_down(|_, _, cx| {
                                     cx.stop_propagation();
                                 })
                                 .child(
                                     div()
-                                        .h_full()
+                                        .id("launchpad-inspector-card")
+                                        .test_support()
+                                        .size_full()
                                         .rounded(s(14.0))
                                         .overflow_hidden()
                                         .border_1()
-                                        .border_color(p.card_border)
+                                        .border_color(p.popover_border)
                                         .bg(p.popover_bg)
+                                        .shadow(vec![floating_shadow])
                                         .child(insp),
                                 ),
                         )

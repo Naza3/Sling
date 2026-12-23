@@ -4091,10 +4091,75 @@ fn fullscreen_launchpad_roundtrip_2d_nav_inspector_and_focus_hygiene(cx: &mut Te
         window.render_frame(cx);
         window.press("ctrl-i", cx);
         window.render_frame(cx);
+        let vp_w = window.viewport_size().width;
+        let drawer_bounds = window
+            .try_find("launchpad-inspector-drawer")
+            .expect("Ctrl+I in Fullscreen Launchpad must mount floating Inspector drawer")
+            .bounds();
+        let card_bounds = window
+            .try_find("launchpad-inspector-card")
+            .expect("Ctrl+I in Fullscreen Launchpad must mount floating glass Inspector card")
+            .bounds();
+        let panel_bounds = window
+            .try_find("inspector-panel")
+            .expect("Inspector root panel must render inside Launchpad card")
+            .bounds();
+        let scroll_bounds = window
+            .try_find("inspector-scroll")
+            .expect("Ctrl+I in Fullscreen Launchpad must mount floating glass Inspector")
+            .bounds();
+        let expected_drawer_w = px((328.0_f32).min(f32::from(vp_w) * 0.36));
         assert!(
-            window.try_find("inspector-scroll").is_some(),
-            "Ctrl+I in Fullscreen Launchpad must mount floating glass Inspector"
+            (drawer_bounds.size.width - expected_drawer_w).abs() <= px(2.0),
+            "Fullscreen Launchpad Inspector drawer width mismatch at viewport {vp_w:?}: expected ~{expected_drawer_w:?}, got {:?}",
+            drawer_bounds.size.width
         );
+        assert!(
+            panel_bounds.size.width >= card_bounds.size.width - px(4.0),
+            "Inspector panel must fill its Launchpad card rather than self-squishing to 38%: panel={:?} card={:?}",
+            panel_bounds.size.width,
+            card_bounds.size.width
+        );
+        assert!(
+            scroll_bounds.size.width >= card_bounds.size.width * 0.85,
+            "Inspector scroll viewport must span the full card width: scroll={:?} card={:?}",
+            scroll_bounds.size.width,
+            card_bounds.size.width
+        );
+        for btn_id in ["insp-launch", "insp-pin", "insp-folder"] {
+            let b = window
+                .try_find(btn_id)
+                .unwrap_or_else(|| panic!("expected `{btn_id}` inside Fullscreen Inspector"))
+                .bounds();
+            assert!(
+                b.size.width > px(40.0)
+                    && b.left() >= card_bounds.left()
+                    && b.right() <= card_bounds.right()
+                    && b.bottom() <= card_bounds.bottom(),
+                "Fullscreen Inspector button `{btn_id}` clipped or squished: btn={b:?} card={card_bounds:?}"
+            );
+        }
+
+        // Empty-match Inspector state inside Fullscreen Launchpad must also fill its card cleanly.
+        window.input("zzzz_no_such_app", cx);
+        window.render_frame(cx);
+        let empty_card = window
+            .try_find("launchpad-inspector-card")
+            .expect("empty-state card")
+            .bounds();
+        let empty_panel = window
+            .try_find("inspector-panel")
+            .expect("empty-state panel")
+            .bounds();
+        assert!(
+            empty_panel.size.width >= empty_card.size.width - px(4.0),
+            "empty-state Launchpad Inspector must also fill its card cleanly: panel={:?} card={:?}",
+            empty_panel.size.width,
+            empty_card.size.width
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
         window.click("btn-inspector", cx);
         window.render_frame(cx);
         assert!(window.try_find("inspector-scroll").is_none());
@@ -4139,6 +4204,69 @@ fn fullscreen_launchpad_roundtrip_2d_nav_inspector_and_focus_hygiene(cx: &mut Te
         before_enter,
         "prepare_for_hide must cancel queued deferred on_enter_fullscreen to prevent hidden VRAM expansion"
     );
+
+    // 4. Desktop-resolution (1440x900) Fullscreen Launchpad must render the full uncapped 296px
+    //    Inspector card and fill 100% of its inner width with zero self-squishing.
+    let (wide_handle, _) = cx.update(|cx| {
+        let bounds = Bounds {
+            origin: Point::default(),
+            size: size(px(1440.0), px(900.0)),
+        };
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| {
+                let view = cx.new(|cx| {
+                    SlingLauncher::new(
+                        Arc::clone(&engine),
+                        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+                        LauncherCallbacks::default(),
+                        window,
+                        cx,
+                    )
+                });
+                view.update(cx, |l, cx| l.set_scanning(false, cx));
+                view
+            },
+        )
+        .expect("open 1440x900 fullscreen test window")
+    });
+    cx.update_window(wide_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("f11", cx);
+        window.render_frame(cx);
+        window.press("ctrl-i", cx);
+        window.render_frame(cx);
+        let card = window
+            .try_find("launchpad-inspector-card")
+            .expect("1440x900 Inspector card")
+            .bounds();
+        let panel = window
+            .try_find("inspector-panel")
+            .expect("1440x900 Inspector panel")
+            .bounds();
+        let scroll = window
+            .try_find("inspector-scroll")
+            .expect("1440x900 Inspector scroll")
+            .bounds();
+        assert!(
+            (card.size.width - px(296.0)).abs() <= px(2.0),
+            "1440x900 Launchpad Inspector card must render at 296px, got {:?}",
+            card.size.width
+        );
+        assert!(
+            panel.size.width >= card.size.width - px(4.0)
+                && scroll.size.width >= card.size.width * 0.85,
+            "1440x900 Launchpad Inspector content must fill full card: card={:?} panel={:?} scroll={:?}",
+            card.size.width,
+            panel.size.width,
+            scroll.size.width
+        );
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

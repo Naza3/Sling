@@ -23,14 +23,19 @@ pub const LAUNCHPAD_STAGE_MAX_W: f32 = 1240.0;
 pub const LAUNCHPAD_STAGE_PAD_X: f32 = 36.0;
 pub const LAUNCHPAD_CARD_W: f32 = 164.0;
 pub const LAUNCHPAD_CARD_GAP: f32 = 14.0;
+pub const LAUNCHPAD_INSPECTOR_CARD_W: f32 = 296.0;
+pub const LAUNCHPAD_INSPECTOR_PL: f32 = 8.0;
+pub const LAUNCHPAD_INSPECTOR_PR: f32 = 24.0;
+pub const LAUNCHPAD_INSPECTOR_OUTER_W: f32 =
+    LAUNCHPAD_INSPECTOR_CARD_W + LAUNCHPAD_INSPECTOR_PL + LAUNCHPAD_INSPECTOR_PR;
+pub const LAUNCHPAD_INSPECTOR_MAX_RATIO: f32 = 0.36;
 
 /// Computes how many Launchpad cards fit per row inside the centered gallery stage so
 /// `↑` / `↓` 2D keyboard navigation jumps directly to the card above/below.
 pub fn compute_launchpad_columns(viewport_w: f32, rem_px: f32, inspector_open: bool) -> usize {
     let scale = (rem_px / 16.0).clamp(0.5, 2.5);
-    // Inspector drawer = 252 * scale (inspector.rs) + 20 * scale right margin + 2px border.
     let inspector_w = if inspector_open {
-        272.0 * scale + 2.0
+        (LAUNCHPAD_INSPECTOR_OUTER_W * scale).min(viewport_w * LAUNCHPAD_INSPECTOR_MAX_RATIO)
     } else {
         0.0
     };
@@ -378,10 +383,13 @@ mod tests {
     #[test]
     fn launchpad_columns_adapt_cleanly_across_resolutions_and_inspector() {
         assert_eq!(compute_launchpad_columns(1920.0, 16.0, false), 6);
+        assert_eq!(compute_launchpad_columns(1920.0, 16.0, true), 6);
+        assert_eq!(compute_launchpad_columns(1440.0, 16.0, true), 5);
         assert_eq!(compute_launchpad_columns(1280.0, 16.0, false), 6);
         assert_eq!(compute_launchpad_columns(1280.0, 16.0, true), 5);
         assert_eq!(compute_launchpad_columns(1218.0, 16.0, true), 4);
         assert_eq!(compute_launchpad_columns(820.0, 16.0, false), 4);
+        assert_eq!(compute_launchpad_columns(820.0, 16.0, true), 2);
         assert_eq!(compute_launchpad_columns(360.0, 16.0, false), 1);
     }
 

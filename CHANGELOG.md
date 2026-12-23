@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Fullscreen Launchpad Right Inspector Layout**: Split `InspectorPresentation::{DockedPane, FloatingCard}` in `sling-ui::inspector` and moved the Fullscreen Launchpad drawer width (`296px`) and responsive `36%` viewport cap onto the direct screen-row container (`launchpad_view/mod.rs` & `compute_launchpad_columns`), fixing the Taffy percentage `max_w(relative(0.38))` self-squish that crushed Fullscreen Inspector content into the left 38% strip of its floating card while eliminating duplicate inner borders and hardening Inspector action buttons against overflow.
+
 ## [0.3.3] - 2026-12-23
 
 ### Added & Fixed

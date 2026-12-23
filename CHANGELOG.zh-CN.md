@@ -8,6 +8,9 @@
 
 ## [Unreleased]
 
+### 修复
+- **全屏启动台右侧检视栏被挤压修复**：在 `sling-ui::inspector` 拆分 `InspectorPresentation::{DockedPane, FloatingCard}` 两种容器模式，并将全屏启动台检视抽屉宽度（`296px`）与 `36%` 视口上限移至全屏横排直接子容器（同步更新 `compute_launchpad_columns`），根治原内层 `max_w(relative(0.38))` 在自适配浮卡容器内被二次折算导致右侧内容被挤压成左 38% 窄条、右侧大面积留白的问题，同时消除浮卡内双层边框并加固底部操作按钮的防溢出截断。
+
 ## [0.3.3] - 2026-12-23
 
 ### 新增与修复

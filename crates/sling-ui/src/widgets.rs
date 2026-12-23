@@ -180,6 +180,7 @@ pub fn meta_row(
     v_flex()
         .gap(s(2.0))
         .w_full()
+        .min_w_0()
         .child(
             div()
                 .text_size(s(10.5))

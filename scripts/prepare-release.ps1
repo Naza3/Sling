@@ -260,6 +260,7 @@ function Update-ChangelogFile {
 
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 $notesScript = Join-Path $PSScriptRoot "generate-release-notes.ps1"
+$readmeScript = Join-Path $PSScriptRoot "rewrite-release-readme.ps1"
 Push-Location $repoRoot
 try {
     $cleanVer = $Version.Trim() -replace '^[vV]', ''
@@ -334,12 +335,17 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "sling-win Scoop manifest version sync test failed" }
     }
 
-    Write-Host "  Verifying release notes generation..." -ForegroundColor Cyan
+    Write-Host "  Verifying release notes & packaged README rewrite..." -ForegroundColor Cyan
     $previewOut = Join-Path ([System.IO.Path]::GetTempPath()) "sling-release-notes-$tag-$PID.md"
+    $readmePreviewDir = Join-Path ([System.IO.Path]::GetTempPath()) "sling-release-readme-$tag-$PID"
     try {
         & $notesScript -Tag $tag -OutputPath $previewOut -IncludeCompareLink
+        foreach ($readme in @("README.md", "README.zh-CN.md")) {
+            & $readmeScript -InputPath $readme -OutputPath (Join-Path $readmePreviewDir $readme) -Ref $tag
+        }
     } finally {
         Remove-Item -LiteralPath $previewOut -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $readmePreviewDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 
     if ($Commit) {

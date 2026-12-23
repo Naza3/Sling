@@ -82,11 +82,20 @@ jobs:
           $stdDir = Join-Path $dist "standard"
           $portDir = Join-Path $dist "portable"
           New-Item -ItemType Directory -Force -Path $stdDir, $portDir | Out-Null
+          $repo = "${{ github.repository }}"
 
-          $commonFiles = @($exe, "README.md", "README.zh-CN.md", "LICENSE")
+          $commonFiles = @($exe, "LICENSE")
           foreach ($f in $commonFiles) {
             Copy-Item $f $stdDir
             Copy-Item $f $portDir
+          }
+          foreach ($readme in @("README.md", "README.zh-CN.md")) {
+            pwsh -NoProfile -File scripts/rewrite-release-readme.ps1 `
+              -InputPath $readme `
+              -OutputPath (Join-Path $stdDir $readme) `
+              -Repo $repo `
+              -Ref $tag
+            Copy-Item (Join-Path $stdDir $readme) (Join-Path $portDir $readme)
           }
           # Create empty marker file to activate Sling's 5A Self-Portable mode out of the box.
           New-Item -ItemType File -Force -Path (Join-Path $portDir "portable") | Out-Null
@@ -105,7 +114,6 @@ jobs:
 
           $stdHash = (Get-FileHash -Algorithm SHA256 $stdZip).Hash.ToUpperInvariant()
           $portHash = (Get-FileHash -Algorithm SHA256 $portZip).Hash.ToLowerInvariant()
-          $repo = "${{ github.repository }}"
           $releaseDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
 
           $scoop = Get-Content "packaging/scoop/sling.json" -Raw | ConvertFrom-Json

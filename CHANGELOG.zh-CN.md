@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-23
+
 ### 新增与修复
 - **带参/网页应用快捷方式隔离与零噪声 Windows `Uninstall` 兜底发现**：
   - 将 `sling-win::shortcut_classify::is_distinct_shortcut` 升级为遵循 Windows `CommandLineToArgvW` 规则的引号/反斜杠命令行 Token 解析器，统一隔离带引号的浏览器 Web 应用 / PWA / 多配置标志（`--app`、`--app-id`、`-taskbar-tab`、`-profile`、`-P`、`-ssb`、隐私窗口等）与携带 `http(s)://` 网址的浏览器快捷方式为独立 `distinct_instance`（持久化至 SQLite `discovered_apps.distinct_instance`，`user_version = 6`），既不继承宿主浏览器的别名与离线分类（重置分类后亦然），也防止右键卸载误回退到宿主浏览器/运行时卸载器。

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-23
+
 ### Added & Fixed
 - **Parameterized Web App / Profile Shortcut Isolation & Zero-Noise Windows `Uninstall` Fallback**:
   - Upgraded `sling-win::shortcut_classify::is_distinct_shortcut` to Windows `CommandLineToArgvW`-compliant quote/backslash tokenization, isolating quoted browser Web App / Taskbar Tab / PWA / profile flags (`--app`, `--app-id`, `-taskbar-tab`, `-profile`, `-P`, `-ssb`, private-window flags) and URL-bearing browser shortcuts as standalone `distinct_instance` entries (persisted in SQLite `discovered_apps.distinct_instance`, `user_version = 6`) without inheriting host-browser aliases, offline catalog categories (even across category resets), or host-browser right-click Uninstall fallbacks.

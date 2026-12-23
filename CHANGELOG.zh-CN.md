@@ -8,6 +8,15 @@
 
 ## [Unreleased]
 
+### 新增与修复
+- **全新欢迎引导页（Welcome Studio）、极简模式去提示词与多源发现/架构去重修复（M6.12）**：
+  - **无边框圆角毛玻璃欢迎向导（`SlingWelcomeWindow`）**：新增按需创建的 5 步式首次启动偏好设置窗口（`800×540`，顶部原生拖拽栏 + 胶囊进度条、纯 GPUI 矢量实时明暗/材质预览、三形态线框图、全局热键录制、支持直接拖入文件夹的便携目录投放区及快捷键肌肉记忆卡片）；仅在全新首次运行时自动打开（老版本已有 `config.toml` 自动迁移为已完成，零升级打扰），任意步骤可随时跳过（`跳过` / `Esc`），关闭即彻底销毁零常驻显存，后续可随时从系统托盘右键菜单、设置页（常规 / 关于）或主启动器命令 `欢迎向导` / `welcome` 重新打开。
+  - **极简模式纯净输入条**：在悬浮极简模式（`Compact`）下移除输入框提示词（placeholder），保持纯粹的极简光标视觉；切换至悬浮详情或按 `F11` 进入全屏启动台时自动恢复双语提示词。
+  - **重复软件与架构去重根治**：
+    - 识别并动态解析 Windows Installer（MSI）广告快捷方式（`SLDF_HAS_DARWINID` / `\Installer\{GUID}\` 假 `.exe` 图标桩），按需调用系统 `msi.dll`（`MsiGetShortcutTargetW` + `MsiGetComponentPathW`）还原真实安装程序路径写入 `resolved_target`（并保留 `.lnk` 原生启动），使 `ExactPathOnly` 策略下也能与注册表条目精准合一，同时在去重排序中降权未解析的图标桩。
+    - 收紧 `sling-win::uwp::is_uwp_aumid` 校验为严格 MSIX `<PackageName>_<13位PublisherId>!<AppId>` 格式，彻底消除 `shell:AppsFolder` 中含 `!` 的 Base85 MSI Darwin 编码串被误判为商店应用的问题。
+    - 将宿主架构 PE 兼容校验扩展至全部非便携 `.exe` 来源（`sling-engine::refresh`），过滤注册表 App Paths 中的无图标纯命令行伴生工具（如 `*-cli.exe`、`WindowsApps` 命令行桩等，同时保留 `pwsh.exe` 等带图标交互终端），并补齐 `_x32` / `i386` / `i686` / `ia32` / `x86_32` 架构后缀与目录识别，彻底修复 `cpuz_x32.exe` 与 `cpuz_x64.exe` 同存漏折叠问题。
+
 ## [0.3.2] - 2026-12-22
 
 ### 新增与变更

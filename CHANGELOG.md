@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added & Fixed
+- **First-Run Welcome Studio, Minimal Compact Input & Multi-Source Discovery Hardening (M6.12)**:
+  - **Borderless Glass Welcome Studio (`SlingWelcomeWindow`)**: Added a dedicated, on-demand 5-step first-run onboarding window (`800×540`, borderless rounded DWM glass card with custom drag bar, interactive pill stepper, live GPU-vector theme/layout previews, click-to-record global hotkey, native drag-and-drop portable root dropzone, and muscle-memory summary) that auto-launches only on fresh installs (legacy `config.toml` upgrades migrate `onboarding_completed = true` without interrupting existing users), can be skipped at any step (`Skip` / `Esc`), destroys cleanly on close for zero idle VRAM, and can be reopened anytime via the system tray menu, Settings (General & About), or the built-in `Welcome Guide` command (`welcome` / `欢迎向导`).
+  - **Zen Compact Search Bar**: Removed the search input placeholder in floating `Compact` mode for a pure distraction-free search bar while keeping localized placeholders in `Standard` and `Fullscreen` Launchpad modes (including `F11` round-trips and live language switches).
+  - **Discovery & Deduplication Fixes**:
+    - Resolved Windows Installer (MSI) advertised shortcuts (`SLDF_HAS_DARWINID` / `\Installer\{GUID}\` `.ico` stubs) via lazy-loaded `msi.dll` (`MsiGetShortcutTargetW` + `MsiGetComponentPathW`), launching via `.lnk` while exposing the true installed `.exe` as `resolved_target` so Tier-1 physical deduplication merges them even under `ExactPathOnly` and demoting unresolved installer icon stubs in dedup winner election.
+    - Hardened `sling-win::uwp::is_uwp_aumid` to require valid MSIX `<PackageName>_<13-char-PublisherId>!<AppId>` syntax, preventing Base85 MSI Darwin descriptors in `shell:AppsFolder` from being misclassified as Microsoft Store apps.
+    - Enforced host-architecture PE compatibility across all non-portable `.exe` sources (`sling-engine::refresh`), filtered headless iconless Registry App Paths CUI companions (`*-cli.exe`, `WindowsApps` CLI aliases, `iediagcmd.exe`, etc. while retaining icon-bearing interactive shells like `pwsh.exe`), and added missing `_x32` / `i386` / `i686` / `ia32` / `x86_32` arch suffixes so multi-arch portable siblings (e.g. `cpuz_x32.exe` + `cpuz_x64.exe`) collapse cleanly to the host architecture.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added & Changed

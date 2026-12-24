@@ -8,6 +8,11 @@
 
 ## [Unreleased]
 
+### 修复与新增
+- **运行中程序卸载与回收站删除安全守卫（M6.15）**：
+  - **按精准路径作用域检测与 Restart Manager 后端硬防线（`sling-core::uninstall`、`sling-win::uninstall::{process_guard,process_win32,restart_manager,portable}`）**：彻底根治 Windows NTFS 同卷 `SHFileOperationW` 回收站重命名将运行中的便携单文件 `.exe` 或无独占句柄目录静默拖入 `$Recycle.Bin` 造成“内存幽灵进程”与配置丢失的问题，并同步保护 Scoop 与已安装应用卸载链路。通过 `CreateToolhelp32Snapshot` + `PROCESS_QUERY_LIMITED_INFORMATION` + `QueryFullProcessImageNameW`（可穿透识别管理员权限进程，且仅对命中目标延后探测 `PROCESS_TERMINATE`）叠加 Windows Restart Manager（`RmStartSession`/`RmGetList`）按已校验包目录/精确路径作用域匹配（前置拒绝便携符号链接/目录联接、保留 `Program Files` 下独立应用子目录并拦截通用父目录与 OS 核心目录、严格不误伤 `distinct_instance` 独立 Web 应用的宿主浏览器），新增禁止删除运行中 `sling.exe` 与自身活跃 `data/` 目录的双重纵深防御，并在 `SHFileOperationW`、Scoop 终端及官方卸载器启动前执行 fail-closed TOCTOU 复检。
+  - **温和关闭引导弹窗与服务类应用逃生口（`sling-ui::{uninstall_modal,launcher::uninstall_ops}`）**：在后台线程执行 fail-closed 前置预检并在弹窗期间自动暂挂 `HWND_TOPMOST`（防止保存提示框与系统托盘被悬浮/全屏窗口遮挡），以应用内浮层聚合展示活动进程（精准区分「管理员 / 服务」「外部占用 / 受保护」与「后台 / 托盘」徽章），默认优先发送温和 `WM_CLOSE`（「关闭应用并继续」）等待软件保存数据后自动续接卸载，绝不静默强杀；仅当用户级进程驻留托盘或未响应关闭时才显式提供经 PID 创建时间与路径双重校验的「强制结束并继续」，并为常驻后台 Windows 服务的已安装应用（`SourceKind::Installed`）保留「交给官方卸载器」逃生口。
+
 ## [0.3.5] - 2026-12-23
 
 ### 新增

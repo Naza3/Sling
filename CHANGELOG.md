@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed & Added
+- **Running-Process Uninstall & Recycle Bin Safety Guard (M6.15)**:
+  - **Scope-Aware Live Process & Restart Manager Guard (`sling-core::uninstall`, `sling-win::uninstall::{process_guard,process_win32,restart_manager,portable}`)**: Prevents Windows NTFS same-volume `SHFileOperationW` Recycle Bin renames from silently relocating live portable executables/folders into `$Recycle.Bin` as ghost processes, and guards Scoop & Installed uninstall flows against live locked binaries. Enumerates accessible user and elevated processes via `CreateToolhelp32Snapshot` + `PROCESS_QUERY_LIMITED_INFORMATION` + `QueryFullProcessImageNameW` (deferring `OpenProcess(PROCESS_TERMINATE)` strictly to matched targets) combined with Windows Restart Manager (`RmStartSession`/`RmGetList`), matches strictly by verified package/app directory or executable scope (refusing portable symlinks/junctions before touching processes, preserving `Program Files` app folders while blocking OS-core/generic parents, and never matching shared host browsers for `distinct_instance` Web Apps/PWAs), adds explicit self-protection blocking deletion of running `sling.exe` and Sling's active `data/` root, and enforces fail-closed TOCTOU re-checks immediately before `SHFileOperationW`, Scoop uninstall, or official uninstaller launch.
+  - **Guided Graceful-Close Modal & Service Escape Hatch (`sling-ui::{uninstall_modal,launcher::uninstall_ops}`)**: Runs fail-closed off-thread pre-flight inspection, suspends `HWND_TOPMOST` while the guard modal is active so save-changes dialogs and tray exit menus stay reachable behind Floating/Fullscreen Sling, displays grouped active processes with distinct `Admin / Service`, `External / Protected`, and `Background / Tray` badges, offers gentle `WM_CLOSE` (**Close & Continue**) first with live exit polling, never silently force-kills unsaved apps, reveals explicit PID-creation-time-verified **Force Stop & Continue** only for stubborn/tray user-level processes, and provides a dedicated **Let Uninstaller Handle** escape hatch exclusively for `SourceKind::Installed` apps hosting background Windows services.
+
 ## [0.3.5] - 2026-12-23
 
 ### Added

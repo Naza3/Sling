@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-24
+
 ### Fixed & Added
 - **Running-Process Uninstall & Recycle Bin Safety Guard (M6.15)**:
   - **Scope-Aware Live Process & Restart Manager Guard (`sling-core::uninstall`, `sling-win::uninstall::{process_guard,process_win32,restart_manager,portable}`)**: Prevents Windows NTFS same-volume `SHFileOperationW` Recycle Bin renames from silently relocating live portable executables/folders into `$Recycle.Bin` as ghost processes, and guards Scoop & Installed uninstall flows against live locked binaries. Enumerates accessible user and elevated processes via `CreateToolhelp32Snapshot` + `PROCESS_QUERY_LIMITED_INFORMATION` + `QueryFullProcessImageNameW` (deferring `OpenProcess(PROCESS_TERMINATE)` strictly to matched targets) combined with Windows Restart Manager (`RmStartSession`/`RmGetList`), matches strictly by verified package/app directory or executable scope (refusing portable symlinks/junctions before touching processes, preserving `Program Files` app folders while blocking OS-core/generic parents, and never matching shared host browsers for `distinct_instance` Web Apps/PWAs), adds explicit self-protection blocking deletion of running `sling.exe` and Sling's active `data/` root, and enforces fail-closed TOCTOU re-checks immediately before `SHFileOperationW`, Scoop uninstall, or official uninstaller launch.

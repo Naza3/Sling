@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-24
+
 ### 修复与新增
 - **运行中程序卸载与回收站删除安全守卫（M6.15）**：
   - **按精准路径作用域检测与 Restart Manager 后端硬防线（`sling-core::uninstall`、`sling-win::uninstall::{process_guard,process_win32,restart_manager,portable}`）**：彻底根治 Windows NTFS 同卷 `SHFileOperationW` 回收站重命名将运行中的便携单文件 `.exe` 或无独占句柄目录静默拖入 `$Recycle.Bin` 造成“内存幽灵进程”与配置丢失的问题，并同步保护 Scoop 与已安装应用卸载链路。通过 `CreateToolhelp32Snapshot` + `PROCESS_QUERY_LIMITED_INFORMATION` + `QueryFullProcessImageNameW`（可穿透识别管理员权限进程，且仅对命中目标延后探测 `PROCESS_TERMINATE`）叠加 Windows Restart Manager（`RmStartSession`/`RmGetList`）按已校验包目录/精确路径作用域匹配（前置拒绝便携符号链接/目录联接、保留 `Program Files` 下独立应用子目录并拦截通用父目录与 OS 核心目录、严格不误伤 `distinct_instance` 独立 Web 应用的宿主浏览器），新增禁止删除运行中 `sling.exe` 与自身活跃 `data/` 目录的双重纵深防御，并在 `SHFileOperationW`、Scoop 终端及官方卸载器启动前执行 fail-closed TOCTOU 复检。

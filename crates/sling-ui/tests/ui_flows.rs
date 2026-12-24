@@ -106,6 +106,12 @@ struct RecordingExecutor {
     launched: Mutex<Vec<LaunchSpec>>,
     opened_folders: Mutex<Vec<PathBuf>>,
     uninstalled: Mutex<Vec<AppId>>,
+    uninstall_options: Mutex<Vec<sling_core::UninstallOptions>>,
+    close_calls: Mutex<Vec<sling_core::ProcessCloseMode>>,
+    running_procs: Mutex<Vec<sling_core::RunningProcessInfo>>,
+    fail_inspect_running: AtomicBool,
+    stubborn_graceful_close: AtomicBool,
+    block_next_uninstall_toctou: Mutex<Option<Vec<sling_core::RunningProcessInfo>>>,
     cancel_next_uninstall: AtomicBool,
     external_next_uninstall: AtomicBool,
 }
@@ -127,16 +133,79 @@ impl AppExecutor for RecordingExecutor {
     fn uninstall_or_trash(
         &self,
         entry: &AppEntry,
-        _portable_roots: &[sling_core::PortableRoot],
+        portable_roots: &[sling_core::PortableRoot],
     ) -> SlingResult<UninstallOutcome> {
+        self.uninstall_or_trash_with_options(
+            entry,
+            portable_roots,
+            sling_core::UninstallOptions::default(),
+        )
+    }
+
+    fn uninstall_or_trash_with_options(
+        &self,
+        entry: &AppEntry,
+        _portable_roots: &[sling_core::PortableRoot],
+        options: sling_core::UninstallOptions,
+    ) -> SlingResult<UninstallOutcome> {
+        if let Some(procs) = self.block_next_uninstall_toctou.lock().unwrap().take() {
+            return Ok(UninstallOutcome::blocked_running(
+                &entry.name,
+                procs,
+                entry.source == SourceKind::Installed,
+            ));
+        }
         self.uninstalled.lock().unwrap().push(entry.id.clone());
+        self.uninstall_options.lock().unwrap().push(options);
         if self.cancel_next_uninstall.swap(false, Ordering::SeqCst) {
             Ok(UninstallOutcome::cancelled_by_user())
         } else if self.external_next_uninstall.swap(false, Ordering::SeqCst) {
             Ok(UninstallOutcome::apps_settings_opened(&entry.name))
+        } else if entry.source == SourceKind::Installed {
+            Ok(UninstallOutcome::installer_launched(&entry.name))
         } else {
             Ok(UninstallOutcome::portable_trashed(&entry.name))
         }
+    }
+
+    fn inspect_running_processes(
+        &self,
+        _entry: &AppEntry,
+        _portable_roots: &[sling_core::PortableRoot],
+    ) -> SlingResult<Vec<sling_core::RunningProcessInfo>> {
+        if self.fail_inspect_running.load(Ordering::SeqCst) {
+            return Err(sling_core::SlingError::Platform(
+                "simulated process snapshot failure".into(),
+            ));
+        }
+        Ok(self.running_procs.lock().unwrap().clone())
+    }
+
+    fn close_running_processes(
+        &self,
+        _entry: &AppEntry,
+        _portable_roots: &[sling_core::PortableRoot],
+        processes: &[sling_core::RunningProcessInfo],
+        mode: sling_core::ProcessCloseMode,
+    ) -> SlingResult<sling_core::CloseProcessOutcome> {
+        self.close_calls.lock().unwrap().push(mode);
+        let mut live = self.running_procs.lock().unwrap();
+        if mode == sling_core::ProcessCloseMode::Graceful
+            && self.stubborn_graceful_close.load(Ordering::SeqCst)
+        {
+            return Ok(sling_core::CloseProcessOutcome {
+                signaled: processes.len(),
+                remaining: live.clone(),
+                privilege_blocked: live.iter().any(|p| !p.can_terminate),
+            });
+        }
+        live.retain(|p| !p.can_terminate);
+        let remaining = live.clone();
+        Ok(sling_core::CloseProcessOutcome {
+            signaled: processes.iter().filter(|p| p.can_terminate).count(),
+            privilege_blocked: remaining.iter().any(|p| !p.can_terminate),
+            remaining,
+        })
     }
 }
 
@@ -5867,5 +5936,478 @@ fn update_edge_cases_newer_release_mid_download_check_error_preservation_and_22p
         started_versions.lock().unwrap().last().map(String::as_str),
         Some("9.9.1"),
         "v9.9.1 download must run after superseded v9.8.0 download is reset"
+    );
+}
+
+#[gpui_kit::test]
+fn uninstall_guard_blocks_running_portable_escalates_graceful_to_force_and_supports_installed_service_escape_hatch(
+    cx: &mut TestAppContext,
+) {
+    let (_tmp, engine) = setup_engine();
+    let executor = Arc::new(RecordingExecutor::default());
+    let rescanned = Arc::new(AtomicBool::new(false));
+    let rescanned_w = Arc::clone(&rescanned);
+    let hidden = Arc::new(AtomicBool::new(false));
+    let hidden_w = Arc::clone(&hidden);
+
+    let callbacks = LauncherCallbacks {
+        on_rescan: Arc::new(move || rescanned_w.store(true, Ordering::Relaxed)),
+        on_hide: Arc::new(move || hidden_w.store(true, Ordering::Relaxed)),
+        ..LauncherCallbacks::default()
+    };
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        callbacks,
+    );
+
+    // 1. Portable app running with visible window -> pre-flight opens guard modal, never trashes yet.
+    *executor.running_procs.lock().unwrap() = vec![sling_core::RunningProcessInfo {
+        pid: 4242,
+        creation_time: 1000,
+        image_name: "PotPlayerMini64.exe".into(),
+        exe_path: PathBuf::from(r"D:\Portable\PotPlayer\PotPlayerMini64.exe"),
+        has_visible_window: true,
+        can_terminate: true,
+        is_external_lock: false,
+    }];
+    executor
+        .stubborn_graceful_close
+        .store(true, Ordering::SeqCst);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.input("pot", cx);
+        window.render_frame(cx);
+        launcher.update(cx, |l, cx| {
+            l.run_action_kind(sling_ui::AppActionKind::UninstallOrTrash, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("uninstall-guard-card").is_some(),
+            "running portable app must open the in-app uninstall guard modal"
+        );
+        assert!(
+            window.try_find("uninstall-guard-close-btn").is_some(),
+            "visible user window must offer gentle Close & Continue first"
+        );
+        assert!(
+            window.try_find("uninstall-guard-force-btn").is_none(),
+            "force stop must stay hidden before graceful escalation"
+        );
+        assert!(
+            window.try_find("uninstall-guard-delegate-btn").is_none(),
+            "portable apps must never offer official uninstaller bypass"
+        );
+        assert!(
+            executor.uninstalled.lock().unwrap().is_empty(),
+            "portable app must not be trashed while running"
+        );
+
+        // Click gentle Close & Continue -> app stays open (stubborn tray / unsaved prompt) -> escalates.
+        window.click("uninstall-guard-close-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("uninstall-guard-card").is_some(),
+            "stubborn running process must keep modal open in escalated state"
+        );
+        assert!(
+            window.try_find("uninstall-guard-status-banner").is_some(),
+            "escalated state must explain why the process is still running"
+        );
+        assert!(
+            window.try_find("uninstall-guard-force-btn").is_some(),
+            "user-terminable stubborn process must now expose explicit Force Stop & Continue"
+        );
+        assert!(executor.uninstalled.lock().unwrap().is_empty());
+
+        // Click explicit Force Stop & Continue -> clears process and proceeds to Recycle Bin + rescan.
+        window.click("uninstall-guard-force-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("uninstall-guard-card").is_none(),
+            "guard modal must close once processes clear and trash executes"
+        );
+    })
+    .unwrap();
+
+    assert_eq!(
+        executor.close_calls.lock().unwrap().as_slice(),
+        &[
+            sling_core::ProcessCloseMode::Graceful,
+            sling_core::ProcessCloseMode::Force,
+        ]
+    );
+    assert_eq!(executor.uninstalled.lock().unwrap().len(), 1);
+    assert!(rescanned.load(Ordering::Relaxed));
+
+    // 2. Installed app with elevated/service process -> opens directly in privilege-blocked state,
+    //    never offers Force Stop, and lets user delegate to official uninstaller.
+    *executor.running_procs.lock().unwrap() = vec![sling_core::RunningProcessInfo {
+        pid: 8888,
+        creation_time: 2000,
+        image_name: "cloudmusic_service.exe".into(),
+        exe_path: PathBuf::from(r"C:\Apps\CloudMusic\cloudmusic_service.exe"),
+        has_visible_window: false,
+        can_terminate: false,
+        is_external_lock: false,
+    }];
+    hidden.store(false, Ordering::Relaxed);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx);
+        window.input("cloudmusic", cx);
+        window.render_frame(cx);
+        launcher.update(cx, |l, cx| {
+            l.run_action_kind(sling_ui::AppActionKind::UninstallOrTrash, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("uninstall-guard-card").is_some());
+        assert!(
+            window.try_find("uninstall-guard-close-btn").is_none(),
+            "elevated headless service must not show ineffective WM_CLOSE button"
+        );
+        assert!(
+            window.try_find("uninstall-guard-force-btn").is_none(),
+            "elevated/service process must never expose Force Stop button"
+        );
+        assert!(
+            window.try_find("uninstall-guard-delegate-btn").is_some(),
+            "installed app must offer official uninstaller escape hatch for services"
+        );
+        assert!(
+            !hidden.load(Ordering::Relaxed),
+            "opening uninstall guard must not hide the launcher"
+        );
+
+        // Escape dismisses modal cleanly without uninstalling.
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("uninstall-guard-card").is_none());
+        assert_eq!(executor.uninstalled.lock().unwrap().len(), 1);
+
+        // Re-trigger and click Delegate to Official Uninstaller.
+        launcher.update(cx, |l, cx| {
+            l.run_action_kind(sling_ui::AppActionKind::UninstallOrTrash, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("uninstall-guard-delegate-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let opts = executor.uninstall_options.lock().unwrap();
+    assert_eq!(opts.len(), 2);
+    assert!(
+        opts[1].allow_running_installed_uninstaller,
+        "delegate button must pass allow_running_installed_uninstaller = true"
+    );
+
+    // 3. TOCTOU race defense-in-depth: pre-flight empty, backend detects late-started process ->
+    //    must NOT hide launcher, and must open the guard modal immediately.
+    executor.running_procs.lock().unwrap().clear();
+    *executor.block_next_uninstall_toctou.lock().unwrap() =
+        Some(vec![sling_core::RunningProcessInfo {
+            pid: 9999,
+            creation_time: 3000,
+            image_name: "PotPlayerMini64.exe".into(),
+            exe_path: PathBuf::from(r"D:\Portable\PotPlayer\PotPlayerMini64.exe"),
+            has_visible_window: false,
+            can_terminate: true,
+            is_external_lock: false,
+        }]);
+    hidden.store(false, Ordering::Relaxed);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx);
+        window.input("pot", cx);
+        window.render_frame(cx);
+        launcher.update(cx, |l, cx| {
+            l.run_action_kind(sling_ui::AppActionKind::UninstallOrTrash, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("uninstall-guard-card").is_some(),
+            "backend BlockedRunning TOCTOU race must open the guard modal"
+        );
+        assert!(
+            window.try_find("uninstall-guard-force-btn").is_some(),
+            "headless tray-only user process must surface Force Stop directly alongside Re-check"
+        );
+        assert!(
+            !hidden.load(Ordering::Relaxed),
+            "BlockedRunning must never be misclassified as an external uninstaller handoff"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn uninstall_guard_suspends_topmost_handles_recheck_fail_closed_shortcuts_and_22px_bounds(
+    cx: &mut TestAppContext,
+) {
+    let (_tmp, engine) = setup_engine();
+    engine.update_config_in_memory(|cfg| {
+        cfg.always_on_top = true;
+        cfg.font_size_px = 22;
+    });
+    let executor = Arc::new(RecordingExecutor::default());
+    let topmost_events = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let topmost_w = Arc::clone(&topmost_events);
+    let rescanned = Arc::new(AtomicBool::new(false));
+    let rescanned_w = Arc::clone(&rescanned);
+
+    let callbacks = LauncherCallbacks {
+        on_always_on_top_change: Arc::new(move |val| topmost_w.lock().unwrap().push(val)),
+        on_rescan: Arc::new(move || rescanned_w.store(true, Ordering::Relaxed)),
+        ..LauncherCallbacks::default()
+    };
+
+    let (handle, launcher) = open_launcher(
+        cx,
+        Arc::clone(&engine),
+        Arc::clone(&executor) as Arc<dyn AppExecutor>,
+        callbacks,
+    );
+
+    // 1. Pre-flight inspection failure must fail closed (never execute trash/uninstall).
+    executor.fail_inspect_running.store(true, Ordering::SeqCst);
+    cx.update_window(handle, |_, window, cx| {
+        window.input("pot", cx);
+        window.render_frame(cx);
+        launcher.update(cx, |l, cx| {
+            l.run_action_kind(sling_ui::AppActionKind::UninstallOrTrash, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        executor.uninstalled.lock().unwrap().is_empty(),
+        "inspection error must fail closed without executing uninstall"
+    );
+    executor.fail_inspect_running.store(false, Ordering::SeqCst);
+
+    // 2. Open guard modal with 10 diverse process groups (including external Restart Manager lock)
+    //    at 22px font size -> must suspend HWND_TOPMOST, stay inside viewport bounds, and block
+    //    background shortcuts (Ctrl+K, Ctrl+G, F11, Ctrl+E, Enter, Ctrl+,).
+    let mut many_procs = vec![sling_core::RunningProcessInfo {
+        pid: 500,
+        creation_time: 500,
+        image_name: "explorer.exe".into(),
+        exe_path: PathBuf::from(r"C:\Windows\explorer.exe"),
+        has_visible_window: false,
+        can_terminate: false,
+        is_external_lock: true,
+    }];
+    for i in 0..9u32 {
+        many_procs.push(sling_core::RunningProcessInfo {
+            pid: 600 + i,
+            creation_time: 600 + u64::from(i),
+            image_name: format!("worker_{i}_long_process_name.exe"),
+            exe_path: PathBuf::from(format!(r"D:\Portable\PotPlayer\worker_{i}.exe")),
+            has_visible_window: i == 0,
+            can_terminate: true,
+            is_external_lock: false,
+        });
+    }
+    *executor.running_procs.lock().unwrap() = many_procs;
+    topmost_events.lock().unwrap().clear();
+
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| {
+            l.run_action_kind(sling_ui::AppActionKind::UninstallOrTrash, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let card = window
+            .try_find("uninstall-guard-card")
+            .expect("guard card rendered");
+        let vp = window.viewport_size();
+        assert!(
+            card.bounds().right() <= vp.width && card.bounds().bottom() <= vp.height,
+            "22px guard card with 10 process rows must fit inside viewport ({:?} vs {:?})",
+            card.bounds(),
+            vp
+        );
+        for btn_id in [
+            "uninstall-guard-cancel-btn",
+            "uninstall-guard-recheck-btn",
+            "uninstall-guard-close-btn",
+        ] {
+            let btn = window.try_find(btn_id).expect("guard button visible");
+            assert!(
+                btn.bounds().right() <= card.bounds().right()
+                    && btn.bounds().bottom() <= card.bounds().bottom(),
+                "button {btn_id} must stay inside modal card bounds at 22px font"
+            );
+        }
+
+        // Background shortcuts must stay blocked while modal is active.
+        window.press("ctrl-k", cx);
+        window.press("ctrl-g", cx);
+        window.press("f11", cx);
+        window.press("ctrl-e", cx);
+        window.press("ctrl-,", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("actions-popover").is_none());
+        assert!(window.try_find("metadata-modal-card").is_none());
+        assert!(!launcher.read(cx).is_settings_open());
+        assert!(!launcher.read(cx).is_fullscreen());
+        assert!(executor.launched.lock().unwrap().is_empty());
+    })
+    .unwrap();
+
+    assert_eq!(
+        topmost_events.lock().unwrap().last().copied(),
+        Some(false),
+        "opening uninstall guard must suspend HWND_TOPMOST so external dialogs and tray stay reachable"
+    );
+
+    // 3. Transient Re-check failure in Prompt phase must restore Prompt (never jump to Escalated
+    //    or prematurely expose Force Stop); successful Re-check while running keeps modal open.
+    executor.fail_inspect_running.store(true, Ordering::SeqCst);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("uninstall-guard-recheck-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("uninstall-guard-close-btn").is_some(),
+            "transient Re-check failure must preserve Prompt phase and Close & Continue button"
+        );
+        assert!(
+            window.try_find("uninstall-guard-force-btn").is_none(),
+            "transient Re-check failure must not prematurely expose Force Stop"
+        );
+    })
+    .unwrap();
+    executor.fail_inspect_running.store(false, Ordering::SeqCst);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("uninstall-guard-recheck-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("uninstall-guard-card").is_some(),
+            "re-check with processes still running must keep guard modal open"
+        );
+    })
+    .unwrap();
+
+    // Middle-click on backdrop must NOT dismiss; Left-click on backdrop outside card dismisses
+    // modal and restores HWND_TOPMOST.
+    cx.update_window(handle, |_, window, cx| {
+        window.click_with_options(
+            "uninstall-guard-backdrop",
+            ClickOptions::new().with_button(MouseButton::Middle),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            window.try_find("uninstall-guard-card").is_some(),
+            "middle-click on uninstall guard backdrop must not dismiss modal"
+        );
+        window.click_at(
+            "uninstall-guard-backdrop",
+            gpui_kit::point(px(8.0), px(8.0)),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.try_find("uninstall-guard-card").is_none());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        topmost_events.lock().unwrap().last().copied(),
+        Some(true),
+        "dismissing uninstall guard must restore HWND_TOPMOST"
+    );
+
+    // Re-open with external locker only -> verify Force Stop hidden; then clear & click Re-check -> trashes.
+    *executor.running_procs.lock().unwrap() = vec![sling_core::RunningProcessInfo {
+        pid: 500,
+        creation_time: 500,
+        image_name: "explorer.exe".into(),
+        exe_path: PathBuf::from(r"C:\Windows\explorer.exe"),
+        has_visible_window: false,
+        can_terminate: false,
+        is_external_lock: true,
+    }];
+    cx.update_window(handle, |_, window, cx| {
+        launcher.update(cx, |l, cx| {
+            l.run_action_kind(sling_ui::AppActionKind::UninstallOrTrash, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("uninstall-guard-card").is_some());
+        assert!(
+            window.try_find("uninstall-guard-force-btn").is_none(),
+            "external Restart Manager locker must never offer Force Stop"
+        );
+    })
+    .unwrap();
+
+    executor.running_procs.lock().unwrap().clear();
+    cx.update_window(handle, |_, window, cx| {
+        window.click("uninstall-guard-recheck-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("uninstall-guard-card").is_none());
+    })
+    .unwrap();
+    assert_eq!(executor.uninstalled.lock().unwrap().len(), 1);
+    assert!(rescanned.load(Ordering::Relaxed));
+    assert_eq!(
+        topmost_events.lock().unwrap().last().copied(),
+        Some(true),
+        "completing trash after re-check must restore HWND_TOPMOST"
     );
 }

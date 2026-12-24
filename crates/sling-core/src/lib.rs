@@ -9,6 +9,7 @@ mod error;
 mod model;
 mod storage;
 mod traits;
+mod uninstall;
 mod update;
 mod update_install;
 mod update_speed;
@@ -42,7 +43,11 @@ pub use storage::{
 pub use traits::{
     AppDiscoverer, AppExecutor, FileSearchBackend, FileSearchItem, FileSearchOutcome,
     IconExtractor, JsonHttpClient, ProviderAction, ProviderResult, ResultProvider, SearchHit,
-    SecretStore, UninstallKind, UninstallOutcome, UpdateInstaller,
+    SecretStore, UpdateInstaller,
+};
+pub use uninstall::{
+    CloseProcessOutcome, ProcessCloseMode, ProcessDisplayGroup, RunningProcessInfo, UninstallKind,
+    UninstallOptions, UninstallOutcome, group_running_processes,
 };
 pub use update::{
     GITHUB_RELEASES_LATEST_API, GITHUB_RELEASES_PAGE_URL, GITHUB_REPO_SLUG, ReleaseInfo, SemVer,

@@ -202,7 +202,7 @@ impl Render for SlingLauncher {
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectUp, _, cx| {
-                if this.metadata_editor.is_some() {
+                if this.has_blocking_modal() {
                     cx.propagate();
                     return;
                 }
@@ -215,7 +215,7 @@ impl Render for SlingLauncher {
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectDown, _, cx| {
-                if this.metadata_editor.is_some() {
+                if this.has_blocking_modal() {
                     cx.propagate();
                     return;
                 }
@@ -228,7 +228,7 @@ impl Render for SlingLauncher {
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectLeft, _, cx| {
-                if this.metadata_editor.is_some() {
+                if this.has_blocking_modal() {
                     cx.propagate();
                     return;
                 }
@@ -242,7 +242,7 @@ impl Render for SlingLauncher {
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectRight, _, cx| {
-                if this.metadata_editor.is_some() {
+                if this.has_blocking_modal() {
                     cx.propagate();
                     return;
                 }
@@ -259,13 +259,13 @@ impl Render for SlingLauncher {
                 this.confirm_current(window, cx);
             }))
             .on_action(cx.listener(|this, _: &RunAsAdminAction, window, cx| {
-                if this.metadata_editor.is_some() || this.is_compact_collapsed(cx) {
+                if this.has_blocking_modal() || this.is_compact_collapsed(cx) {
                     return;
                 }
                 this.run_action_kind(AppActionKind::RunAsAdmin, window, cx);
             }))
             .on_action(cx.listener(|this, _: &NextFilter, window, cx| {
-                if this.metadata_editor.is_some() {
+                if this.has_blocking_modal() {
                     cx.propagate();
                     return;
                 }
@@ -280,7 +280,7 @@ impl Render for SlingLauncher {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &PrevFilter, window, cx| {
-                if this.metadata_editor.is_some() {
+                if this.has_blocking_modal() {
                     cx.propagate();
                     return;
                 }
@@ -295,7 +295,7 @@ impl Render for SlingLauncher {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleActions, _, cx| {
-                if this.metadata_editor.is_some() || this.is_compact_collapsed(cx) {
+                if this.has_blocking_modal() || this.is_compact_collapsed(cx) {
                     return;
                 }
                 if this.current_actions(cx).is_empty() {
@@ -310,58 +310,61 @@ impl Render for SlingLauncher {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| {
-                if this.metadata_editor.is_some() {
+                if this.has_blocking_modal() {
                     return;
                 }
                 this.toggle_inspector(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleGrid, window, cx| {
-                if this.metadata_editor.is_some() {
+                if this.has_blocking_modal() {
                     return;
                 }
                 this.toggle_view_mode(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleFullscreen, window, cx| {
-                if this.metadata_editor.is_some() {
+                if this.has_blocking_modal() {
                     return;
                 }
                 this.toggle_fullscreen(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                if this.uninstall_guard.is_some() {
+                    return;
+                }
                 this.open_settings(window, cx);
             }))
             .on_action(cx.listener(|this, _: &TogglePin, window, cx| {
-                if this.metadata_editor.is_some() || this.is_compact_collapsed(cx) {
+                if this.has_blocking_modal() || this.is_compact_collapsed(cx) {
                     return;
                 }
                 this.run_action_kind(AppActionKind::TogglePin, window, cx);
             }))
             .on_action(cx.listener(|this, _: &EditMetadata, window, cx| {
-                if this.metadata_editor.is_some() || this.is_compact_collapsed(cx) {
+                if this.has_blocking_modal() || this.is_compact_collapsed(cx) {
                     return;
                 }
                 this.run_action_kind(AppActionKind::EditMetadata, window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenFolderAction, window, cx| {
-                if this.metadata_editor.is_some() || this.is_compact_collapsed(cx) {
+                if this.has_blocking_modal() || this.is_compact_collapsed(cx) {
                     return;
                 }
                 this.run_action_kind(AppActionKind::OpenFolder, window, cx);
             }))
             .on_action(cx.listener(|this, _: &HideAppAction, window, cx| {
-                if this.metadata_editor.is_some() || this.is_compact_collapsed(cx) {
+                if this.has_blocking_modal() || this.is_compact_collapsed(cx) {
                     return;
                 }
                 this.run_action_kind(AppActionKind::HideFromIndex, window, cx);
             }))
             .on_action(cx.listener(|this, _: &CopyPathAction, window, cx| {
-                if this.metadata_editor.is_some() || this.is_compact_collapsed(cx) {
+                if this.has_blocking_modal() || this.is_compact_collapsed(cx) {
                     return;
                 }
                 this.run_action_kind(AppActionKind::CopyPath, window, cx);
             }))
             .on_action(cx.listener(|this, _: &UninstallAppAction, window, cx| {
-                if this.metadata_editor.is_some() || this.is_compact_collapsed(cx) {
+                if this.has_blocking_modal() || this.is_compact_collapsed(cx) {
                     return;
                 }
                 this.run_action_kind(AppActionKind::UninstallOrTrash, window, cx);
@@ -398,6 +401,15 @@ impl Render for SlingLauncher {
             })
             .when_some(self.metadata_editor.as_ref(), |this, editor| {
                 this.child(self.render_metadata_overlay(editor, &active_categories, &p, cx))
+            })
+            .when_some(self.uninstall_guard.as_ref(), |this, guard| {
+                this.child(crate::uninstall_modal::render_uninstall_guard(
+                    guard,
+                    &self.modal_focus_handle,
+                    self.lang,
+                    &p,
+                    cx,
+                ))
             })
     }
 }

@@ -16,6 +16,28 @@ pub fn format_uninstall_outcome(outcome: &UninstallOutcome, lang: UiLanguage) ->
         }
         (UninstallKind::Cancelled, UiLanguage::ZhCn) => "已取消删除操作".into(),
         (UninstallKind::Cancelled, UiLanguage::EnUs) => "Deletion cancelled".into(),
+        (
+            UninstallKind::BlockedRunning {
+                app_name,
+                processes,
+                ..
+            },
+            UiLanguage::ZhCn,
+        ) => format!(
+            "已拦截卸载：{app_name} 仍有 {} 个进程正在运行",
+            processes.len()
+        ),
+        (
+            UninstallKind::BlockedRunning {
+                app_name,
+                processes,
+                ..
+            },
+            UiLanguage::EnUs,
+        ) => format!(
+            "Blocked uninstall: {app_name} still has {} running process(es)",
+            processes.len()
+        ),
         (UninstallKind::InstallerLaunched { app_name }, UiLanguage::ZhCn) => {
             format!("已启动 {app_name} 的官方卸载程序")
         }
@@ -165,6 +187,7 @@ mod tests {
         let outcomes = [
             UninstallOutcome::portable_trashed("WizTree"),
             UninstallOutcome::cancelled_by_user(),
+            UninstallOutcome::blocked_running("WizTree", Vec::new(), false),
             UninstallOutcome::installer_launched("7-Zip"),
             UninstallOutcome::apps_settings_opened("Calculator"),
             UninstallOutcome::scoop_terminal_opened("ripgrep", true),

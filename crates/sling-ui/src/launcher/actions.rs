@@ -1,19 +1,14 @@
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use gpui_kit::{
     AppContext as _, ClipboardItem, Context, SharedString, Window,
     component::{Theme, ThemeMode, input::InputState},
 };
-use sling_core::{LaunchSpec, ResidencyMode, SourceKind, ThemePreference, UiLanguage};
+use sling_core::{LaunchSpec, SourceKind, ThemePreference, UiLanguage};
 use sling_engine::{CMD_GRID_ID, CMD_RESCAN_ID, CMD_SETTINGS_ID, CMD_WELCOME_ID, eval_quick_calc};
 
 use super::SlingLauncher;
-use crate::{
-    editor_modal::MetadataEditorState,
-    i18n::{format_uninstall_outcome, strings},
-    model::AppActionKind,
-};
+use crate::{editor_modal::MetadataEditorState, i18n::strings, model::AppActionKind};
 
 impl SlingLauncher {
     pub fn set_action_index(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -195,6 +190,8 @@ impl SlingLauncher {
                 .detach();
             }
             AppActionKind::EditMetadata => {
+                // Cancel any in-flight uninstall pre-flight check so it cannot stack over the editor.
+                self.uninstall_guard_gen = self.uninstall_guard_gen.wrapping_add(1);
                 let t = strings(self.lang);
                 let initial_aliases = item.custom_aliases.join(", ");
                 let initial_category = if item.category_id.as_ref() == sling_core::UNCATEGORIZED_ID
@@ -259,88 +256,12 @@ impl SlingLauncher {
                 .detach();
             }
             AppActionKind::UninstallOrTrash => {
-                if self.native_dialog_count > 0 {
-                    return;
-                }
                 let Some(indexed) = self.snapshot.entries.iter().find(|a| a.entry.id == item.id)
                 else {
                     return;
                 };
-                let entry = indexed.entry.clone();
-                let portable_roots = self.engine.config().portable_roots;
-                let executor = Arc::clone(&self.executor);
-                let on_rescan = Arc::clone(&self.callbacks.on_rescan);
-                let on_topmost = Arc::clone(&self.callbacks.on_always_on_top_change);
-                let on_focus_window = Arc::clone(&self.callbacks.on_focus_window);
-                let suspend_topmost = self.always_on_top || self.is_fullscreen;
-                self.native_dialog_count += 1;
-
-                cx.spawn_in(window, async move |this, cx| {
-                    // Temporarily suspend HWND_TOPMOST strictly outside `&mut App` borrow BEFORE
-                    // spawning the Recycle Bin / uninstaller confirmation dialog so it never
-                    // hides behind Sling or re-enters WndProc while GPUI holds a mutable borrow.
-                    if suspend_topmost {
-                        (on_topmost)(false);
-                    }
-                    let outcome = cx
-                        .background_executor()
-                        .spawn(async move { executor.uninstall_or_trash(&entry, &portable_roots) })
-                        .await;
-                    let mut should_restore_topmost = false;
-                    let mut should_reclaim_focus = false;
-                    let _ = this.update_in(cx, |view, window, cx| {
-                        view.native_dialog_count = view.native_dialog_count.saturating_sub(1);
-                        view.suppress_blur_until =
-                            Some(Instant::now() + Duration::from_millis(450));
-                        let mut launched_external = false;
-                        match outcome {
-                            Ok(res) => {
-                                launched_external = !res.removed && !res.cancelled;
-                                let msg = format_uninstall_outcome(&res, view.lang);
-                                view.status_toast = Some((msg.into(), !res.cancelled));
-                                if res.removed {
-                                    (on_rescan)();
-                                }
-                            }
-                            Err(err) => {
-                                let msg = match view.lang {
-                                    UiLanguage::ZhCn => format!("卸载/删除失败: {err}"),
-                                    UiLanguage::EnUs => format!("Uninstall/remove failed: {err}"),
-                                };
-                                view.status_toast = Some((msg.into(), false));
-                            }
-                        }
-                        if view.native_dialog_count == 0 {
-                            if launched_external {
-                                if view.residency_mode != ResidencyMode::OnDemand {
-                                    view.prepare_for_hide(cx);
-                                    let on_hide = Arc::clone(&view.callbacks.on_hide);
-                                    cx.foreground_executor()
-                                        .spawn(async move {
-                                            (on_hide)();
-                                        })
-                                        .detach();
-                                } else if view.always_on_top || view.is_fullscreen {
-                                    // Keep HWND_TOPMOST suspended while the external uninstaller is
-                                    // active; `observe_window_activation` restores it on return.
-                                    view.topmost_suspended_for_external = true;
-                                }
-                            } else {
-                                should_restore_topmost = view.always_on_top || view.is_fullscreen;
-                                should_reclaim_focus = true;
-                                view.reconcile_focus(window, cx);
-                            }
-                        }
-                        cx.notify();
-                    });
-                    if should_restore_topmost {
-                        (on_topmost)(true);
-                    }
-                    if should_reclaim_focus {
-                        (on_focus_window)();
-                    }
-                })
-                .detach();
+                self.start_uninstall_or_trash(indexed.entry.clone(), window, cx);
+                return;
             }
         }
 
@@ -349,6 +270,9 @@ impl SlingLauncher {
     }
 
     pub(super) fn confirm_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.uninstall_guard.is_some() {
+            return;
+        }
         if self.metadata_editor.is_some() {
             self.save_metadata_editor(window, cx);
             return;

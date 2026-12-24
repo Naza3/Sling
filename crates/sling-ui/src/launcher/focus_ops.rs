@@ -16,12 +16,25 @@ pub(super) enum FocusDomain {
     MainSearch,
     /// Metadata (aliases / category) editor modal.
     MetadataEditor,
+    /// Running-process uninstall/trash guard modal.
+    UninstallGuard,
 }
 
 impl SlingLauncher {
+    /// Returns `true` when any modal overlay currently owns user focus and blocks background actions.
+    pub(super) fn has_blocking_modal(&self) -> bool {
+        self.metadata_editor.is_some() || self.uninstall_guard.is_some()
+    }
+
+    pub(crate) fn has_open_overlay(&self) -> bool {
+        self.show_actions || self.has_blocking_modal()
+    }
+
     /// Returns the authoritative focus domain for the current Launcher UI state.
     pub(super) fn focus_domain(&self) -> FocusDomain {
-        if self.metadata_editor.is_some() {
+        if self.uninstall_guard.is_some() {
+            FocusDomain::UninstallGuard
+        } else if self.metadata_editor.is_some() {
             FocusDomain::MetadataEditor
         } else {
             FocusDomain::MainSearch
@@ -58,6 +71,9 @@ impl SlingLauncher {
         match self.focus_domain() {
             FocusDomain::MainSearch => {
                 self.focus_search_input(window, cx);
+            }
+            FocusDomain::UninstallGuard => {
+                self.focus_modal_container(window, cx);
             }
             FocusDomain::MetadataEditor => {
                 let valid = self.modal_focus_handle.is_focused(window)
@@ -106,6 +122,12 @@ impl SlingLauncher {
 
     /// Layered `Esc` step-back handler: modal -> popover -> query -> grid sub-category -> source filter -> hide.
     pub(super) fn handle_escape_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.uninstall_guard.is_some() {
+            self.close_uninstall_guard(window, cx);
+            return;
+        }
+        // Cancel any in-flight background uninstall pre-flight check so it never pops up after Esc.
+        self.uninstall_guard_gen = self.uninstall_guard_gen.wrapping_add(1);
         if self.metadata_editor.is_some() {
             self.close_metadata_editor(window, cx);
             return;

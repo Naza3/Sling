@@ -65,7 +65,7 @@ impl SlingLauncher {
             && self.query(cx).trim().is_empty()
             && self.view_mode == ViewMode::SearchList
             && self.filter == FilterTab::All
-            && self.metadata_editor.is_none()
+            && !self.has_blocking_modal()
             && !self.show_actions
     }
 
@@ -279,6 +279,39 @@ impl SlingLauncher {
             .detach();
     }
 
+    pub fn prepare_for_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_dirty_config_async(cx);
+        self.show_actions = false;
+        self.actions_anchor = None;
+        self.metadata_editor = None;
+        self.uninstall_guard = None;
+        self.uninstall_guard_gen = self.uninstall_guard_gen.wrapping_add(1);
+        self.status_toast = None;
+        self.filter = FilterTab::All;
+        self.grid_category_filter = super::GridCategoryFilter::All;
+        self.topmost_suspended_for_external = false;
+        self.pre_fullscreen_view_mode = None;
+        self.is_fullscreen = self.layout_mode.is_fullscreen();
+        self.fullscreen_show_inspector = false;
+        if self.is_fullscreen {
+            self.view_mode = ViewMode::CategoryGrid;
+        } else if self.layout_mode == LauncherLayoutMode::Compact {
+            self.view_mode = ViewMode::SearchList;
+        } else {
+            self.view_mode = self.engine.config().default_view;
+        }
+        self.selected_idx = 0;
+        self.file_search_gen.fetch_add(1, Ordering::SeqCst);
+        self.file_search_state = super::file_search_ops::FileSearchUiState::Inactive;
+        self.reset_list_scroll();
+        self.reset_inspector_scroll();
+        self.sync_search_placeholder(window, cx);
+        self.search_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.focus_search_input(window, cx);
+        cx.notify();
+    }
+
     /// Clears transient UI overlays/results and flushes pending config writes whenever the
     /// launcher hides via any path (`Esc`, blur, launch, tray toggle, or opening Settings).
     pub fn prepare_for_hide(&mut self, cx: &mut Context<Self>) {
@@ -287,6 +320,8 @@ impl SlingLauncher {
         self.actions_anchor = None;
         self.status_toast = None;
         self.metadata_editor = None;
+        self.uninstall_guard = None;
+        self.uninstall_guard_gen = self.uninstall_guard_gen.wrapping_add(1);
         self.resize_gen.fetch_add(1, Ordering::SeqCst);
         self.file_search_gen.fetch_add(1, Ordering::SeqCst);
         self.file_search_state = super::file_search_ops::FileSearchUiState::Inactive;

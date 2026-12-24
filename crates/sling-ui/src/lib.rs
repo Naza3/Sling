@@ -12,6 +12,7 @@ mod launchpad_view;
 mod model;
 mod settings_window;
 mod theme;
+mod uninstall_modal;
 mod welcome_window;
 mod widgets;
 

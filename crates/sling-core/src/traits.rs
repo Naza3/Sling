@@ -2,9 +2,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use crate::{
-    AppEntry, AppId, IconKey, LaunchSpec, NetworkRouteInfo, PackageManagerKind, PortableRoot,
-    SlingError, SlingResult, StagedUpdate, TransferProgressTracker, UpdateProxyMode,
-    UpdateTransferError,
+    AppEntry, AppId, CloseProcessOutcome, IconKey, LaunchSpec, NetworkRouteInfo,
+    PackageManagerKind, PortableRoot, ProcessCloseMode, RunningProcessInfo, SlingError,
+    SlingResult, StagedUpdate, TransferProgressTracker, UninstallOptions, UninstallOutcome,
+    UpdateProxyMode, UpdateTransferError,
 };
 
 /// Discovers applications from a single source (Start Menu, UWP, Scoop, Portable roots, etc.).
@@ -16,121 +17,6 @@ pub trait AppDiscoverer: Send + Sync {
 /// Extracts raw PNG/WebP icon bytes for a target path or UWP AUMID.
 pub trait IconExtractor: Send + Sync {
     fn extract_png(&self, target: &Path, key: &IconKey) -> SlingResult<Option<Vec<u8>>>;
-}
-
-/// Structured classification of an uninstall / Recycle Bin action so the UI can render
-/// fully localized status messages independent of the Win32 backend crate.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UninstallKind {
-    PortableTrashed { label: String },
-    Cancelled,
-    InstallerLaunched { app_name: String },
-    AppsSettingsOpened { app_name: String },
-    ScoopTerminalOpened { package: String, is_global: bool },
-    ScoopFallbackSettings,
-    Custom,
-}
-
-/// Structured outcome of an uninstall or Recycle Bin trash request so the UI can distinguish
-/// actual removal (triggers rescan), user cancellation (no rescan), and external uninstaller launch.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UninstallOutcome {
-    pub kind: UninstallKind,
-    pub message: String,
-    pub removed: bool,
-    pub cancelled: bool,
-}
-
-impl UninstallOutcome {
-    pub fn portable_trashed(label: impl Into<String>) -> Self {
-        let label = label.into();
-        let message = format!("Moved {label} to Recycle Bin");
-        Self {
-            kind: UninstallKind::PortableTrashed { label },
-            message,
-            removed: true,
-            cancelled: false,
-        }
-    }
-
-    pub fn cancelled_by_user() -> Self {
-        Self {
-            kind: UninstallKind::Cancelled,
-            message: "Deletion cancelled".into(),
-            removed: false,
-            cancelled: true,
-        }
-    }
-
-    pub fn installer_launched(app_name: impl Into<String>) -> Self {
-        let app_name = app_name.into();
-        let message = format!("Launched official uninstaller for {app_name}");
-        Self {
-            kind: UninstallKind::InstallerLaunched { app_name },
-            message,
-            removed: false,
-            cancelled: false,
-        }
-    }
-
-    pub fn apps_settings_opened(app_name: impl Into<String>) -> Self {
-        let app_name = app_name.into();
-        let message = format!("Opened Windows Installed Apps to uninstall {app_name}");
-        Self {
-            kind: UninstallKind::AppsSettingsOpened { app_name },
-            message,
-            removed: false,
-            cancelled: false,
-        }
-    }
-
-    pub fn scoop_terminal_opened(package: impl Into<String>, is_global: bool) -> Self {
-        let package = package.into();
-        let flag = if is_global { " -g" } else { "" };
-        let message = format!("Opened terminal to confirm scoop uninstall{flag} {package}");
-        Self {
-            kind: UninstallKind::ScoopTerminalOpened { package, is_global },
-            message,
-            removed: false,
-            cancelled: false,
-        }
-    }
-
-    pub fn scoop_fallback_settings() -> Self {
-        Self {
-            kind: UninstallKind::ScoopFallbackSettings,
-            message: "Could not identify Scoop package; opened Windows Installed Apps".into(),
-            removed: false,
-            cancelled: false,
-        }
-    }
-
-    pub fn removed(message: impl Into<String>) -> Self {
-        Self {
-            kind: UninstallKind::Custom,
-            message: message.into(),
-            removed: true,
-            cancelled: false,
-        }
-    }
-
-    pub fn cancelled(message: impl Into<String>) -> Self {
-        Self {
-            kind: UninstallKind::Custom,
-            message: message.into(),
-            removed: false,
-            cancelled: true,
-        }
-    }
-
-    pub fn launched(message: impl Into<String>) -> Self {
-        Self {
-            kind: UninstallKind::Custom,
-            message: message.into(),
-            removed: false,
-            cancelled: false,
-        }
-    }
 }
 
 /// Launches applications with Windows portable-safe CWD and optional elevation.
@@ -147,6 +33,38 @@ pub trait AppExecutor: Send + Sync {
         Err(SlingError::Platform(
             "uninstall/trash is not supported by the active executor".into(),
         ))
+    }
+
+    /// Safely uninstalls an app or sends a portable package to Recycle Bin with explicit options.
+    /// Defaults to [`Self::uninstall_or_trash`] for simple mock executors.
+    fn uninstall_or_trash_with_options(
+        &self,
+        entry: &AppEntry,
+        portable_roots: &[PortableRoot],
+        _options: UninstallOptions,
+    ) -> SlingResult<UninstallOutcome> {
+        self.uninstall_or_trash(entry, portable_roots)
+    }
+
+    /// Inspects live OS processes occupying or belonging to `entry`'s uninstall scope.
+    fn inspect_running_processes(
+        &self,
+        _entry: &AppEntry,
+        _portable_roots: &[PortableRoot],
+    ) -> SlingResult<Vec<RunningProcessInfo>> {
+        Ok(Vec::new())
+    }
+
+    /// Attempts to close or explicitly terminate verified running processes in `entry`'s scope,
+    /// then re-inspects remaining live processes.
+    fn close_running_processes(
+        &self,
+        _entry: &AppEntry,
+        _portable_roots: &[PortableRoot],
+        _processes: &[RunningProcessInfo],
+        _mode: ProcessCloseMode,
+    ) -> SlingResult<CloseProcessOutcome> {
+        Ok(CloseProcessOutcome::default())
     }
 }
 

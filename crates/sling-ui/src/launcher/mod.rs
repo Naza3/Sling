@@ -21,6 +21,7 @@ mod query;
 mod render;
 mod roots_ops;
 mod settings_ops;
+mod uninstall_ops;
 mod update_install_ops;
 mod update_ops;
 mod update_state;
@@ -64,6 +65,7 @@ use crate::{
     model::{FilterTab, UiItem},
     settings_window::SlingSettingsWindow,
     theme::{BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH, compact_bar_logical_height},
+    uninstall_modal::UninstallGuardState,
     welcome_window::SlingWelcomeWindow,
 };
 
@@ -114,6 +116,8 @@ pub struct SlingLauncher {
     actions_anchor: Option<Point<Pixels>>,
     action_idx: usize,
     metadata_editor: Option<MetadataEditorState>,
+    uninstall_guard: Option<UninstallGuardState>,
+    uninstall_guard_gen: u64,
     settings_window: Option<(AnyWindowHandle, WeakEntity<SlingSettingsWindow>)>,
     welcome_window: Option<(AnyWindowHandle, WeakEntity<SlingWelcomeWindow>)>,
     dark_mode: bool,
@@ -219,9 +223,12 @@ impl SlingLauncher {
 
         let blur_sub = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
-                if this.topmost_suspended_for_external {
+                if this.topmost_suspended_for_external
+                    && this.uninstall_guard.is_none()
+                    && this.native_dialog_count == 0
+                {
                     this.topmost_suspended_for_external = false;
-                    if (this.always_on_top || this.is_fullscreen) && this.native_dialog_count == 0 {
+                    if this.always_on_top || this.is_fullscreen {
                         this.schedule_always_on_top_sync(true, cx);
                     }
                 }
@@ -232,7 +239,7 @@ impl SlingLauncher {
                 || this
                     .suppress_blur_until
                     .is_some_and(|until| Instant::now() < until);
-            if this.metadata_editor.is_none() && !blur_suppressed {
+            if !this.has_blocking_modal() && !blur_suppressed {
                 this.show_actions = false;
                 this.actions_anchor = None;
                 if this.is_settings_open() || this.is_welcome_open() {
@@ -309,6 +316,8 @@ impl SlingLauncher {
             actions_anchor: None,
             action_idx: 0,
             metadata_editor: None,
+            uninstall_guard: None,
+            uninstall_guard_gen: 0,
             settings_window: None,
             welcome_window: None,
             dark_mode: cfg.theme != ThemePreference::Light,
@@ -355,38 +364,6 @@ impl SlingLauncher {
         }
     }
 
-    pub fn prepare_for_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.flush_dirty_config_async(cx);
-        self.show_actions = false;
-        self.actions_anchor = None;
-        self.metadata_editor = None;
-        self.status_toast = None;
-        self.filter = FilterTab::All;
-        self.grid_category_filter = GridCategoryFilter::All;
-        self.topmost_suspended_for_external = false;
-        self.pre_fullscreen_view_mode = None;
-        self.is_fullscreen = self.layout_mode.is_fullscreen();
-        self.fullscreen_show_inspector = false;
-        if self.is_fullscreen {
-            self.view_mode = ViewMode::CategoryGrid;
-        } else if self.layout_mode == LauncherLayoutMode::Compact {
-            self.view_mode = ViewMode::SearchList;
-        } else {
-            self.view_mode = self.engine.config().default_view;
-        }
-        self.selected_idx = 0;
-        self.file_search_gen
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.file_search_state = FileSearchUiState::Inactive;
-        self.reset_list_scroll();
-        self.reset_inspector_scroll();
-        self.sync_search_placeholder(window, cx);
-        self.search_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.focus_search_input(window, cx);
-        cx.notify();
-    }
-
     pub fn view_mode(&self) -> ViewMode {
         self.view_mode
     }
@@ -421,10 +398,6 @@ impl SlingLauncher {
 
     pub(crate) fn has_ai_key(&self) -> bool {
         self.has_ai_key
-    }
-
-    pub(crate) fn has_open_overlay(&self) -> bool {
-        self.show_actions || self.metadata_editor.is_some()
     }
 
     pub(super) fn persist_config_change(

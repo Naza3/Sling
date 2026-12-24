@@ -264,6 +264,33 @@ impl AppExecutor for WindowsPlatform {
     ) -> SlingResult<sling_core::UninstallOutcome> {
         uninstall::uninstall_or_trash(entry, portable_roots)
     }
+
+    fn uninstall_or_trash_with_options(
+        &self,
+        entry: &AppEntry,
+        portable_roots: &[sling_core::PortableRoot],
+        options: sling_core::UninstallOptions,
+    ) -> SlingResult<sling_core::UninstallOutcome> {
+        uninstall::uninstall_or_trash_with_options(entry, portable_roots, options)
+    }
+
+    fn inspect_running_processes(
+        &self,
+        entry: &AppEntry,
+        portable_roots: &[sling_core::PortableRoot],
+    ) -> SlingResult<Vec<sling_core::RunningProcessInfo>> {
+        uninstall::inspect_running_processes(entry, portable_roots)
+    }
+
+    fn close_running_processes(
+        &self,
+        entry: &AppEntry,
+        portable_roots: &[sling_core::PortableRoot],
+        processes: &[sling_core::RunningProcessInfo],
+        mode: sling_core::ProcessCloseMode,
+    ) -> SlingResult<sling_core::CloseProcessOutcome> {
+        uninstall::close_running_processes(entry, portable_roots, processes, mode)
+    }
 }
 
 #[cfg(test)]

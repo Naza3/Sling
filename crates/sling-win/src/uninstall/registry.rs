@@ -5,6 +5,7 @@ use sling_core::{AppEntry, SlingError, SlingResult, normalize_windows_path};
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
 
+use super::portable::clean_local_drive_path;
 use super::{resolve_system_binary, shell_open, system32_dir};
 use crate::uninstall_discovery::extract_display_icon_exe;
 
@@ -31,6 +32,12 @@ const UNINSTALL_HIVES: &[(winreg::HKEY, &str, u32)] = &[
     ),
 ];
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MatchedUninstall {
+    pub command: String,
+    pub install_location: Option<PathBuf>,
+}
+
 struct UninstallKeyCandidate {
     display_name: String,
     display_icon: String,
@@ -38,7 +45,7 @@ struct UninstallKeyCandidate {
     uninstall_cmd: String,
 }
 
-pub(super) fn find_installed_uninstall_command(entry: &AppEntry) -> Option<String> {
+pub(super) fn find_installed_uninstall_match(entry: &AppEntry) -> Option<MatchedUninstall> {
     let mut candidates = Vec::new();
     for &(hive, subkey, flags) in UNINSTALL_HIVES {
         let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(subkey, flags) else {
@@ -66,16 +73,24 @@ pub(super) fn find_installed_uninstall_command(entry: &AppEntry) -> Option<Strin
             });
         }
     }
-    select_uninstall_command(entry, &candidates)
+    select_uninstall_match(entry, &candidates)
 }
 
-fn select_uninstall_command(
+fn validated_install_location(raw: &str) -> Option<PathBuf> {
+    let expanded = expand_env_vars(raw);
+    let cleaned_str = expanded.trim().trim_matches('"');
+    let local = clean_local_drive_path(Path::new(cleaned_str))?;
+    let norm = normalize_windows_path(&local);
+    (!is_disallowed_install_location(&norm)).then_some(local)
+}
+
+fn select_uninstall_match(
     entry: &AppEntry,
     candidates: &[UninstallKeyCandidate],
-) -> Option<String> {
+) -> Option<MatchedUninstall> {
     let target_lower = normalize_windows_path(entry.effective_target_path());
     let name_lower = entry.name.trim().to_lowercase();
-    let mut best_fallback: Option<((bool, usize), String)> = None;
+    let mut best_fallback: Option<((bool, usize), MatchedUninstall)> = None;
 
     for cand in candidates {
         let uninstall = cand.uninstall_cmd.trim();
@@ -83,7 +98,10 @@ fn select_uninstall_command(
             continue;
         }
         if !name_lower.is_empty() && cand.display_name.trim().to_lowercase() == name_lower {
-            return Some(uninstall.to_string());
+            return Some(MatchedUninstall {
+                command: uninstall.to_string(),
+                install_location: validated_install_location(&cand.install_loc),
+            });
         }
         // Distinct parameterized instances (browser Web Apps / PWAs / profiles / script wrappers)
         // share a host binary like `firefox.exe` or `python.exe`: allow exact `DisplayName`
@@ -99,10 +117,16 @@ fn select_uninstall_command(
                 .as_ref()
                 .is_none_or(|(best_rank, _)| rank > *best_rank)
         {
-            best_fallback = Some((rank, uninstall.to_string()));
+            best_fallback = Some((
+                rank,
+                MatchedUninstall {
+                    command: uninstall.to_string(),
+                    install_location: validated_install_location(&cand.install_loc),
+                },
+            ));
         }
     }
-    best_fallback.map(|(_, cmd)| cmd)
+    best_fallback.map(|(_, m)| m)
 }
 
 pub(crate) fn match_uninstall_fallback_rank(
@@ -153,6 +177,26 @@ pub(crate) fn is_generic_install_parent(loc_norm: &str) -> bool {
     rest.ends_with("\\appdata\\local")
         || rest.ends_with("\\appdata\\local\\programs")
         || rest.ends_with("\\appdata\\roaming")
+}
+
+/// Validates an installed app's `InstallLocation` for directory-scoped process detection:
+/// blocks generic parent folders (`C:\Program Files`, `Common Files`, `ProgramData`, `AppData\Local`)
+/// and OS-core trees (`\Windows`, `\$Recycle.Bin`, `\System Volume Information` + all subpaths),
+/// while allowing dedicated app subfolders like `C:\Program Files\7-Zip` or `C:\Program Files (x86)\App`.
+pub(crate) fn is_disallowed_install_location(loc_norm: &str) -> bool {
+    if is_generic_install_parent(loc_norm) {
+        return true;
+    }
+    let clean = loc_norm.strip_prefix(r"\\?\").unwrap_or(loc_norm);
+    let bytes = clean.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' {
+        return true;
+    }
+    let rest = &clean[2..];
+    const OS_CORE_TREES: &[&str] = &["\\windows", "\\$recycle.bin", "\\system volume information"];
+    OS_CORE_TREES
+        .iter()
+        .any(|tree| rest == *tree || rest.starts_with(&format!("{tree}\\")))
 }
 
 /// Expands `%VAR%` environment placeholders cleanly using live process environment variables.
@@ -319,6 +363,13 @@ pub(super) fn launch_uninstall_command(cmd: &str) -> SlingResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn select_uninstall_command(
+        entry: &AppEntry,
+        candidates: &[UninstallKeyCandidate],
+    ) -> Option<String> {
+        select_uninstall_match(entry, candidates).map(|m| m.command)
+    }
 
     #[test]
     fn matches_display_icon_with_env_vars_and_comma_dirs_for_cleaned_uninstall_entries() {

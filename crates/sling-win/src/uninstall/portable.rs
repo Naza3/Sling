@@ -14,11 +14,11 @@ const DE_OPCANCELLED: i32 = 0x75;
 const ERROR_CANCELLED: i32 = 1223;
 
 /// Resolves and verifies a safe portable Recycle Bin target using live mounted volume serials,
-/// checking on-disk reparse-point / canonical containment before calling `SHFileOperationW`.
-pub(super) fn resolve_and_trash_portable(
+/// checking on-disk reparse-point / canonical containment and self-protection before deletion.
+pub(super) fn resolve_verified_portable_trash_target(
     target_path: &Path,
     portable_roots: &[PortableRoot],
-) -> SlingResult<Option<(PathBuf, bool)>> {
+) -> SlingResult<Option<PathBuf>> {
     let mounts = crate::volume::enumerate_drive_volumes();
     let Some((live_root, trash_target)) =
         resolve_safe_portable_trash_target_with_mounts(target_path, portable_roots, &mounts)
@@ -26,8 +26,27 @@ pub(super) fn resolve_and_trash_portable(
         return Ok(None);
     };
     verify_disk_target_before_trash(&live_root, &trash_target)?;
-    let deleted = send_to_recycle_bin(&trash_target)?;
-    Ok(Some((trash_target, deleted)))
+    Ok(Some(trash_target))
+}
+
+/// Returns `true` if `trash_target` equals or encloses the running `self_exe` binary.
+pub(crate) fn is_self_protected_target(trash_target: &Path, self_exe: &Path) -> bool {
+    let target_norm = normalize_win_path(trash_target);
+    let self_norm = normalize_win_path(self_exe);
+    if target_norm.is_empty() || self_norm.is_empty() {
+        return false;
+    }
+    self_norm == target_norm
+        || self_norm
+            .strip_prefix(&target_norm)
+            .is_some_and(|rest| rest.starts_with('\\') && rest.len() > 1)
+}
+
+/// Returns `true` if `trash_target` equals, encloses, or lies inside Sling's active data root
+/// (protecting portable `data/`, `config.toml`, `sling.db`, and `%LOCALAPPDATA%\Sling`).
+pub(crate) fn is_self_data_protected_target(trash_target: &Path, data_root: &Path) -> bool {
+    is_self_protected_target(trash_target, data_root)
+        || is_self_protected_target(data_root, trash_target)
 }
 
 /// Pure helper (tested directly) resolving `(matched_live_root, clean_candidate_path)`:
@@ -200,10 +219,26 @@ pub(crate) fn verify_disk_target_before_trash(
             "safety guardrail: canonical containment check failed; deletion rejected".into(),
         ));
     }
+    if let Ok(self_exe) = std::env::current_exe() {
+        let self_canon = fs::canonicalize(&self_exe).unwrap_or(self_exe);
+        if is_self_protected_target(&canon_cand, &self_canon) {
+            return Err(SlingError::Platform(
+                "safety guardrail: refusing to delete running Sling application directory".into(),
+            ));
+        }
+    }
+    if let Ok(paths) = sling_core::StoragePaths::detect() {
+        let data_canon = fs::canonicalize(&paths.root_dir).unwrap_or(paths.root_dir);
+        if is_self_data_protected_target(&canon_cand, &data_canon) {
+            return Err(SlingError::Platform(
+                "safety guardrail: refusing to delete active Sling data directory".into(),
+            ));
+        }
+    }
     Ok(())
 }
 
-fn send_to_recycle_bin(path: &Path) -> SlingResult<bool> {
+pub(super) fn send_to_recycle_bin(path: &Path) -> SlingResult<bool> {
     let _com = crate::start_menu::ComApartmentGuard::enter();
     let Some(clean) = clean_local_drive_path(path) else {
         return Err(SlingError::Platform(
@@ -245,13 +280,7 @@ fn send_to_recycle_bin(path: &Path) -> SlingResult<bool> {
 }
 
 pub(crate) fn normalize_win_path(path: &Path) -> String {
-    let s = path
-        .to_string_lossy()
-        .trim()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_ascii_lowercase();
-    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+    sling_core::normalize_windows_path(path)
 }
 
 /// Drive-agnostic protection covering drive roots, system directories (and all their subpaths),
@@ -438,6 +467,49 @@ mod tests {
         assert!(
             missing_err.is_ascii(),
             "missing-path error must stay locale-neutral ASCII: {missing_err}"
+        );
+    }
+
+    #[test]
+    fn self_protection_blocks_deleting_running_sling_exe_or_enclosing_dir() {
+        let self_exe = Path::new(r"D:\Portable\Sling\sling.exe");
+        assert!(is_self_protected_target(
+            Path::new(r"D:\Portable\Sling"),
+            self_exe
+        ));
+        assert!(is_self_protected_target(self_exe, self_exe));
+        assert!(!is_self_protected_target(
+            Path::new(r"D:\Portable\SlingBackup"),
+            self_exe
+        ));
+        assert!(!is_self_protected_target(
+            Path::new(r"D:\Portable\OtherApp"),
+            self_exe
+        ));
+
+        // Active Sling `data/` root protection (both direct match, enclosing dir, and inner subdir).
+        let data_root = Path::new(r"D:\Portable\data");
+        assert!(is_self_data_protected_target(
+            Path::new(r"D:\Portable\data"),
+            data_root
+        ));
+        assert!(is_self_data_protected_target(
+            Path::new(r"D:\Portable\data\updates"),
+            data_root
+        ));
+        assert!(is_self_data_protected_target(
+            Path::new(r"D:\Portable"),
+            data_root
+        ));
+        assert!(!is_self_data_protected_target(
+            Path::new(r"D:\Portable\data_backup"),
+            data_root
+        ));
+
+        // Non-ASCII Unicode case folding aligns with NTFS semantics.
+        assert_eq!(
+            normalize_win_path(Path::new(r"D:\Übungen\App.exe")),
+            normalize_win_path(Path::new(r"d:\übungen\app.exe"))
         );
     }
 }
